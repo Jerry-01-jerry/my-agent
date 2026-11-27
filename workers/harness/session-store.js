@@ -22,7 +22,7 @@ const SCHEMA_VERSION = 1;
 
 const SESSION_ROLES = Object.freeze(['writer', 'reviewer', 'chat']);
 const LOAD_MODES = Object.freeze(['acp-resume', 'native-resume', 'new-from-notes']);
-const CAPABILITIES = Object.freeze(['acp-resume', 'native-resume']);
+const CAPABILITIES = LOAD_MODES;
 const KEY_FIELDS = Object.freeze([
   'spaceId', 'bindingEpoch', 'bindingIdentity', 'memberId', 'role', 'verifiedFamily',
 ]);
@@ -36,7 +36,7 @@ const REASON_RE = /^[A-Z][A-Z0-9_]{0,63}$/;
 const QODER_1_1_96_ADMISSION = Object.freeze({
   cliVersion: '1.1.96',
   protocolVersion: 1,
-  capability: 'acp-resume',
+  capability: 'new-from-notes',
   evidenceRef: 'docs/test-r9-p6b.md#qoderclicn-1.1.96',
   meta: Object.freeze({
     cliBin: 'qoderclicn',
@@ -303,6 +303,8 @@ function openSessionStore(options = {}) {
     rootDir,
     now = Date.now,
     appendEvent = null,
+    auditSpaceId = null,
+    onAuditError = null,
     removeDir = null,
   } = options;
 
@@ -315,6 +317,12 @@ function openSessionStore(options = {}) {
   const sessionsDir = ensurePrivateDir(path.join(root, 'sessions'));
   const quarantineRoot = ensurePrivateDir(path.join(root, 'quarantine'));
   const admissionsDir = ensurePrivateDir(path.join(root, 'admissions'));
+  const deletionsDir = ensurePrivateDir(path.join(root, 'deletions'));
+  if (auditSpaceId !== null && (!SPACE_ID_RE.test(auditSpaceId) || typeof appendEvent !== 'function')) {
+    fail('INVALID_ARGUMENT', '会话审计需要合法的 spaceId 和 appendEvent');
+  }
+  const auditFile = auditSpaceId === null ? null
+    : path.join(ensurePrivateDir(path.join(root, 'audit')), auditSpaceId + '.json');
 
   const doRemoveDir = removeDir || ((dir) => fs.rmSync(dir, { recursive: true, force: true }));
 
@@ -338,11 +346,11 @@ function openSessionStore(options = {}) {
     return record;
   }
 
-  function listRecords() {
+  function listRecords(dir = indexDir) {
     const out = [];
-    for (const name of fs.readdirSync(indexDir)) {
+    for (const name of fs.readdirSync(dir)) {
       if (!name.endsWith('.json')) continue;
-      const file = path.join(indexDir, name);
+      const file = path.join(dir, name);
       try {
         out.push(readJsonPrivate(file));
       } catch (err) {
@@ -367,19 +375,56 @@ function openSessionStore(options = {}) {
     }
     let restartBlocked = null;
     let deleteBlocked = null;
+    const matches = record => record.spaceId === spaceId && record.memberId === memberId && record.role === role;
     for (const record of listRecords()) {
-      if (record.spaceId !== spaceId || record.memberId !== memberId || record.role !== role) continue;
+      if (!matches(record)) continue;
       if (record.restartBlocked) restartBlocked = record.restartBlocked;
       if (record.state === 'invalidated-pending') deleteBlocked = record.deleteError || 'SESSION_DIR_DELETE_FAILED';
     }
     if (restartBlocked) return { allowed: false, reason: restartBlocked };
+    if (!deleteBlocked && listRecords(deletionsDir).some(matches)) deleteBlocked = 'SESSION_DELETE_PENDING';
     if (deleteBlocked) return { allowed: false, reason: 'SESSION_DIR_DELETE_FAILED', detail: deleteBlocked };
     return { allowed: true, reason: 'OK' };
   }
 
+  function readPendingEvents() {
+    try { return readJsonPrivate(auditFile); } catch (err) {
+      if (err.code === 'ENOENT') return [];
+      throw err;
+    }
+  }
+
+  function flushPendingEvents() {
+    if (!auditFile) return;
+    try {
+      const pending = readPendingEvents();
+      while (pending.length) {
+        const entry = pending[0];
+        appendEvent(entry.input, entry.afterSeq, afterSeq => {
+          entry.afterSeq = afterSeq;
+          writeJsonPrivate(auditFile, pending);
+        });
+        pending.shift();
+        writeJsonPrivate(auditFile, pending);
+      }
+    } catch (_) {
+      onAuditError?.();
+    }
+  }
+
   function appendSafe(input) {
-    if (!appendEvent) return null;
-    return appendEvent(input);
+    if (!auditFile) return appendEvent?.(input) ?? null;
+    try {
+      if (input.scope.spaceId !== auditSpaceId) fail('OUT_OF_SCOPE', '会话审计不能跨群');
+      const pending = readPendingEvents();
+      pending.push({ input, afterSeq: null });
+      writeJsonPrivate(auditFile, pending);
+    } catch (_) {
+      onAuditError?.();
+      return null;
+    }
+    flushPendingEvents();
+    return null;
   }
 
   const eventScopeProject = (parts) => ({
@@ -413,10 +458,11 @@ function openSessionStore(options = {}) {
     const prevCheckpointId = record.lastCheckpointId ?? null;
     const from = record.sessionDataDir;
     let quarantinedDir = null;
-    if (from && fs.existsSync(from)) {
+    const source = from && existingSessionDir(from, 'SESSION_DATA');
+    if (source) {
       const seq = (record.quarantineCount || 0) + 1;
-      const dest = path.join(quarantineRoot, `${record.keyId}-${seq}`);
-      moveDir(from, dest);
+      const dest = path.join(assertNoSymlinkChain(quarantineRoot, 'SESSION_QUARANTINE'), `${record.keyId}-${seq}`);
+      moveDir(source, dest);
       quarantinedDir = dest;
       record.quarantineCount = seq;
     }
@@ -442,6 +488,13 @@ function openSessionStore(options = {}) {
       },
     });
     return { mode: 'new-from-notes', reason, record: clone(record) };
+  }
+
+  function existingSessionDir(dir, label) {
+    try { return assertNoSymlinkChain(dir, label); } catch (error) {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    }
   }
 
   const api = {
@@ -713,7 +766,10 @@ function openSessionStore(options = {}) {
       }
 
       return Object.assign(base, {
-        mode: admission.capability,
+        // L9b 实测会重放历史工具帧。旧准入文件也不能开启此版本的续接。
+        mode: record.cli.version === QODER_1_1_96_ADMISSION.cliVersion
+          ? QODER_1_1_96_ADMISSION.capability
+          : admission.capability,
         reason: 'OK',
         record: clone(record),
         admission,
@@ -726,9 +782,12 @@ function openSessionStore(options = {}) {
       return quarantine(record, reason, checkpointRef);
     },
 
-    deleteSessionData({ key } = {}) {
+    deleteSessionData({ key, reason = null } = {}) {
       const { keyId, parts } = makeSessionKey(key);
       const appDataRoot = path.dirname(root);
+      // Independent of the index so a busy writer cannot overwrite a pending deletion.
+      const pendingFile = path.join(deletionsDir, keyId + '.json');
+      if (reason) writeJsonPrivate(pendingFile, parts);
       let copyLock;
       if (parts.role === 'writer') {
         const { dev, ino } = fs.statSync(appDataRoot);
@@ -743,9 +802,16 @@ function openSessionStore(options = {}) {
         }
       }
       try {
-        const { record } = mustRecord(key);
+        if (!reason) writeJsonPrivate(pendingFile, parts);
+        let record = readRecordById(keyId);
+        if (record?.state === 'open' || record?.restartBlocked || record?.orphanCheckPassed === false) {
+          return { deleted: false, blocked: true, error: record.restartBlocked || 'SESSION_STILL_OPEN' };
+        }
         const dirs = [];
         try {
+          if (record && reason && !['quarantined', 'deleted', 'invalidated-pending'].includes(record.state)) {
+            record = api.invalidate({ key, reason }).record;
+          }
           if (copyLock) {
             // 写手副本与索引同属一个 app-data，只清理完整会话键对应的直属目录。
             const copiesRoot = path.join(appDataRoot, 'copies');
@@ -759,29 +825,38 @@ function openSessionStore(options = {}) {
               if (err.code !== 'ENOENT') throw err;
             }
           }
-          const sessionDir = record.sessionDataDir || record.quarantinedDir;
-          if (sessionDir) dirs.push(sessionDir);
-          for (const dir of dirs) {
+          for (const dir of [record?.sessionDataDir, path.join(sessionsDir, keyId)]) {
+            const sessionDir = dir && existingSessionDir(dir, 'SESSION_DATA');
+            if (sessionDir) dirs.push(sessionDir);
+          }
+          const realQuarantine = assertNoSymlinkChain(quarantineRoot, 'SESSION_QUARANTINE');
+          const sameKey = new RegExp(`^${keyId}-[1-9][0-9]*$`);
+          for (const name of fs.readdirSync(realQuarantine)) {
+            if (!sameKey.test(name)) continue;
+            const dir = existingSessionDir(path.join(realQuarantine, name), 'QUARANTINED_SESSION');
+            if (!dir) continue;
+            if (path.dirname(dir) !== realQuarantine) fail('INVALID_PATH', '隔离目录必须是直属子目录');
+            dirs.push(dir);
+          }
+          for (const dir of new Set(dirs)) {
             doRemoveDir(dir);
             if (fs.lstatSync(dir, { throwIfNoEntry: false })) fail('DIR_STILL_PRESENT', '会话目录仍存在');
           }
         } catch (err) {
-          record.state = 'invalidated-pending';
-          record.deleteError = err.code || 'EUNKNOWN';
-          writeRecord(record);
-          return { deleted: false, blocked: true, error: record.deleteError };
+          const error = err.code || 'EUNKNOWN';
+          if (record) {
+            // invalidate may already have committed before its audit callback failed.
+            record = readRecordById(keyId);
+            record.state = 'invalidated-pending';
+            record.deleteError = error;
+            writeRecord(record);
+          }
+          return { deleted: false, blocked: true, error };
         }
-        record.state = 'deleted';
-        record.sessionDataDir = null;
-        record.sessionDirHash = null;
-        writeRecord(record);
-        try {
-          fs.unlinkSync(recordPath(keyId));
-        } catch (err) {
-          if (err.code !== 'ENOENT') throw err;
-        }
-        appendSafe({
-          scope: eventScopeProject(record),
+        fs.rmSync(recordPath(keyId), { force: true });
+        fs.rmSync(pendingFile, { force: true });
+        if (record) appendSafe({
+          scope: eventScopeProject(parts),
           to: null,
           action: 'session.invalidated',
           causationId: null,
@@ -848,6 +923,7 @@ function openSessionStore(options = {}) {
     },
 
     isDispatchAllowed,
+    flushPendingEvents,
 
     // R9-P6W：孤儿扫描通过后方可从宿主冻结暂存重建副本，旧副本一律丢弃。
     rebuildCopyAfterOrphanCheck({ key, frozenStaging, targetDir, discardExisting = false, verifier } = {}) {

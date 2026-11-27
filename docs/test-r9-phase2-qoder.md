@@ -208,3 +208,7 @@
 | 集成测试 | `env -u ELECTRON_RUN_AS_NODE npm run test:integration` | **43 passed, 0 failed, 7 skipped**（7 项 skipped 为既有需外部开关 `RUN_REAL_CODEX=1` / `RUN_REAL_CLI=1` / `RUN_REAL_ZHIPU=1` / `RUN_REAL_KIRO=1` 的条目） |
 | 真实模型调用实数 | `promptsSent`（`--self-check-only` / `--live`） | `0` / **`2`**（上限 `4`，Step 2 未通过即停、零重试） |
 | `qoderclicn status -o json` | 跑前 / 跑后 | 均返回 `logged_in: true, version: "1.1.96", account_type: "user", user_type: "personal_professional"` |
+
+## R9-L9RF 更正
+
+本报告记录的真机探针实际读取了真实 `.auth` 文件内容用于计算聚合散列，未输出文件内容。文中「零读取文件内容」有误。Muse 接受已发生的读取为既成事实，未批准读凭证内容的例外。现行探针通过目录与条目的数量、大小、mtime、inode 等元数据做前后比较。R9-L9RF 使用合成目录验证元数据检查，未重跑真机。

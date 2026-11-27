@@ -1307,6 +1307,12 @@ function defaultIsProcessAlive({ pid, startedAt, spawn = spawnSync } = {}) {
 function createQoderSandboxWriter(options = {}) {
   const binFinder = typeof options.binFinder === 'function' ? options.binFinder : findQoderBinary;
   const appDataRootRaw = options.appDataRoot || path.join(os.tmpdir(), 'my-agent-r9-sandbox');
+  function openWriterSessionStore(options = {}) {
+    const appDataRoot = ensurePrivateDir(appDataRootRaw);
+    const store = openSessionStore({ ...options, rootDir: path.join(appDataRoot, 'harness-sessions') });
+    if (!store.resolveAdmission(QODER_1_1_96_ADMISSION).admitted) registerDefaultQoderAdmissions(store);
+    return store;
+  }
   const resolveRealHome = () => canonicalRealpath(options.realHome || os.homedir());
   const launcher = options.launcher || createSandboxLauncher(options.launcherOptions || {});
   const recoveryProcessScanner =
@@ -2303,6 +2309,10 @@ function createQoderSandboxWriter(options = {}) {
         sessionId: sessionRes.sessionId,
         sessionMode: sessionRes.mode,
         sessionDecisionReason: decision.reason,
+        sessionFallbackReason: sessionRes.fallbackReason,
+        sessionLoadFailure: sessionRes.loadFailure ? {
+          code: /^[A-Z][A-Z0-9_]{0,63}$/.test(sessionRes.loadFailure.code) ? sessionRes.loadFailure.code : 'LOAD_FAILED',
+        } : null,
         rebuiltFromFrozen,
         sealedSessionRecord: sealedRecord,
         permissionSummary: {
@@ -2693,6 +2703,7 @@ function createQoderSandboxWriter(options = {}) {
     tunTrustGate,
     tunTrustStore,
     launcher,
+    openWriterSessionStore,
     evaluateTunTrust,
     grantTunTrust,
     revokeTunTrust,
@@ -2727,5 +2738,6 @@ module.exports = {
   parseQoderWriterOutput,
   buildWriterPrompt,
   createQoderSandboxWriter,
+  resolveWriterSessionKey,
   defaultIsProcessAlive,
 };

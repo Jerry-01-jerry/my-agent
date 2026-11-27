@@ -902,6 +902,36 @@ async function runR9SessionTests(test) {
     }
   });
 
+  await test('R9-L9RF P2-2 两次失效后撤销清理同键全部隔离目录', async () => {
+    const base = makeBase();
+    const rootDir = path.join(base, 'harness-sessions');
+    const store = sessionStore.openSessionStore({ rootDir });
+    try {
+      const sessionDataDir = store.sessionDirFor(KEY_A);
+      function invalidate(reason) {
+        store.openSession(baseOpenArgs({ sessionDataDir }));
+        fs.writeFileSync(path.join(sessionDataDir, 'state.json'), '{}\n');
+        store.sealSession({ key: KEY_A });
+        return store.invalidate({ key: KEY_A, reason }).record.quarantinedDir;
+      }
+      const first = invalidate('LOAD_FAILED');
+      const second = invalidate('OWNER_UNDO');
+      assert.notEqual(first, second);
+      const other = path.join(store.quarantineDir, store.keyOf({ ...KEY_A, memberId: 'other' }).keyId + '-1');
+      fs.mkdirSync(other);
+      const reopened = sessionStore.openSessionStore({ rootDir });
+      try {
+        assert.equal(reopened.deleteSessionData({ key: KEY_A }).deleted, true);
+        assert.equal(fs.existsSync(first), false, '第一份隔离目录也必须删除');
+        assert.equal(fs.existsSync(second), false);
+        assert.equal(fs.existsSync(other), true);
+      } finally { reopened.close(); }
+    } finally {
+      store.close();
+      rmTree(base);
+    }
+  });
+
   // ---------------- 16. 只读冻结暂存重建
   await test('R9P3-16 重建只读冻结暂存的候选：散列一致、源不可变、拒覆盖已有目录', async () => {
     const fx = makeStagingFixture();

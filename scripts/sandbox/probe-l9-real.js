@@ -97,23 +97,26 @@ function cleanupTree(dirPath) {
 
 function snapshotAuthDir() {
   const authDir = path.join(REAL_HOME, '.qoder-cn', '.auth');
-  const st = fs.statSync(authDir);
+  const st = fs.lstatSync(authDir);
+  if (!st.isDirectory()) throw new Error('Qoder .auth 必须是真实目录');
   const hash = crypto.createHash('sha256');
   let fileCount = 0;
   let totalBytes = 0;
+  const recordMetadata = (relativePath, stat) => {
+    hash.update(JSON.stringify([relativePath, stat.mode, stat.size, stat.mtimeMs, stat.dev, stat.ino]) + '\n');
+  };
+  recordMetadata('', st);
   const walk = (abs, relPrefix) => {
     for (const name of fs.readdirSync(abs).sort()) {
       const full = path.join(abs, name);
       const rel = relPrefix ? `${relPrefix}/${name}` : name;
       const fst = fs.lstatSync(full);
+      recordMetadata(rel, fst);
       if (fst.isDirectory()) {
         walk(full, rel);
       } else if (fst.isFile()) {
-        const buf = fs.readFileSync(full);
         fileCount += 1;
-        totalBytes += buf.length;
-        hash.update(rel + '\0' + buf.length + '\0');
-        hash.update(buf);
+        totalBytes += fst.size;
       }
     }
   };
@@ -123,7 +126,7 @@ function snapshotAuthDir() {
     mtimeIso: st.mtime.toISOString(),
     fileCount,
     totalBytes,
-    sha256: hash.digest('hex'),
+    metadataSha256: hash.digest('hex'),
   };
 }
 
@@ -134,7 +137,7 @@ function authUnchangedFrom(authBefore, authNow) {
     && authBefore.mtimeMs === authNow.mtimeMs
     && authBefore.fileCount === authNow.fileCount
     && authBefore.totalBytes === authNow.totalBytes
-    && authBefore.sha256 === authNow.sha256
+    && authBefore.metadataSha256 === authNow.metadataSha256
   );
 }
 

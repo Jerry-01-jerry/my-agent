@@ -69,6 +69,7 @@ const {
   expandBaselineTestCommand,
   buildUnifiedDiffFromFrozen,
   publishFrozenToBinding,
+  resolveWriterSessionKey,
 } = require('../workers/qoder-writer');
 
 const DEFAULT_SKILL_PATH = path.join(APP_ROOT, 'skills', 'leader', 'SKILL.md');
@@ -1605,6 +1606,8 @@ function createProjectManager(deps = {}) {
   const memberSubscribers = new Set();
   let memberEventStore;
   let memberEvidenceStore;
+  let memberWriterSessions;
+  const failedWriterSessionCleanup = new Set();
   let reconciledBindingEpoch;
 
   function currentMemberBinding() {
@@ -1670,13 +1673,21 @@ function createProjectManager(deps = {}) {
   function closeMemberStores(spaceId = memberSpaceId) {
     if (spaceId !== memberSpaceId) return;
     releaseMemberStoreHandles();
+    memberWriterSessions?.close();
+    memberWriterSessions = null;
     memberSubscribers.clear();
   }
 
   function scopedMemberStores(spaceId) {
     const binding = currentMemberBinding();
     if (spaceId !== memberSpaceId || !binding || !revalidateBinding(binding).ok) return null;
+    if (memberEventStore?.read().issue?.code === 'RECOVERY_REQUIRED') releaseMemberStoreHandles();
     const stores = memberStores(binding);
+    if (stores) {
+      try { writerSessionStore()?.flushPendingEvents(); } catch (_) {
+        logMemberAuditNotice(null, '会话审计待补记。');
+      }
+    }
     return stores && { ...stores, binding };
   }
 
@@ -1834,12 +1845,65 @@ function createProjectManager(deps = {}) {
     return Boolean(binding && memberSpaceId !== 'casual' && enabled);
   }
 
+  function writerSessionStore() {
+    if (!deps.memberDataDir || memberSpaceId === 'casual') return null;
+    return memberWriterSessions ||= resolveQoderSandboxWriter()?.openWriterSessionStore?.({
+      auditSpaceId: memberSpaceId,
+      onAuditError: () => logMemberAuditNotice(null, '会话审计待补记。'),
+      appendEvent(input, afterSeq, saveAfterSeq) {
+        if (!memberEventStore) memberHostError('MEMBER_STORE_FAILED');
+        const { events, issue } = memberEventStore.read();
+        if (issue) memberHostError(issue.code);
+        if (afterSeq === null) {
+          // Persist the lower bound before append so an ambiguous fsync can be replayed once.
+          saveAfterSeq(events.at(-1)?.host.seq ?? 0);
+        } else {
+          const seen = events.some(event => event.host.seq > afterSeq && event.action === input.action
+            && canonicalize(event.scope) === canonicalize(input.scope)
+            && Object.entries(input.host).every(([key, value]) => canonicalize(event.host[key]) === canonicalize(value)));
+          if (seen) return;
+        }
+        const receipt = memberEventStore.appendInternal(input);
+        const binding = currentMemberBinding();
+        if (binding?.bindingEpoch === input.scope.bindingEpoch) {
+          queueMicrotask(() => notifyMemberSubscribers(binding, receipt.event));
+        }
+      },
+    });
+  }
+
+  function writerSessionGate(binding) {
+    try {
+      if (failedWriterSessionCleanup.size) return { ok: false, error: 'DISPATCH_BLOCKED', detail: 'SESSION_DIR_DELETE_FAILED' };
+      const gate = writerSessionStore()?.isDispatchAllowed(resolveWriterSessionKey(binding));
+      if (gate && !gate.allowed) return { ok: false, error: 'DISPATCH_BLOCKED', detail: gate.reason };
+      return { ok: true };
+    } catch (_) {
+      return { ok: false, error: 'MEMBER_SESSION_STORE_FAILED' };
+    }
+  }
+
+  function discardWriterSession(key, reason, runId) {
+    const identity = JSON.stringify(key);
+    try {
+      const result = writerSessionStore()?.deleteSessionData({ key, reason });
+      if (!result || result.deleted) {
+        failedWriterSessionCleanup.delete(identity);
+        return;
+      }
+    } catch (_) {
+      // Keep blocking even if storage refused the deletion marker write.
+      failedWriterSessionCleanup.add(identity);
+    }
+    logMemberAuditNotice(runId, '写手会话清理待处理，暂不可派工。');
+  }
+
   async function listDispatchableMembers(spaceId) {
     const binding = currentMemberBinding();
     if (spaceId !== memberSpaceId || !canDispatchQoder(binding) || !revalidateBinding(binding).ok) return [];
     try {
       const state = await computeQoderSandboxStatus({ binding });
-      return state.cliAvailable === true && canDispatchQoder(binding)
+      return state.cliAvailable === true && canDispatchQoder(binding) && writerSessionGate(binding).ok
         && currentMemberBinding()?.bindingEpoch === binding.bindingEpoch ? ['qoder'] : [];
     } catch (_) {
       return [];
@@ -2360,6 +2424,7 @@ function createProjectManager(deps = {}) {
       const register = (requestId, payload) => registerMemberQuestion({ scope, writer: attempt.writer, requestId, payload });
       attempt.output = Promise.resolve().then(() => writer.runSandboxedWriteAndFreeze({
         ...input, runId: input.runId + '-a' + scope.attempt, instruction, signal: controller.signal,
+        sessionScope: scope,
         limits: { wallTimeoutMs: Math.min(taskTimeoutMs, Math.max(1, run.memberDeadline - questionNow())) },
         memberQuestion: { scope: structuredClone(scope), register },
       })).catch(error => ({ ok: false, error: error.code || 'MEMBER_WRITER_FAILED' }));
@@ -3070,9 +3135,11 @@ function createProjectManager(deps = {}) {
     if (activeRun) {
       return { ok: false, error: 'FOLDER_LOCKED_WHILE_RUNNING', detail: '执行中不可解除项目文件夹绑定。' };
     }
+    const binding = currentMemberBinding();
     selectedFolder = null;
     draft = null;
     leaderMemberPlanId = null;
+    if (binding) discardWriterSession(resolveWriterSessionKey(binding), 'BINDING_CLEARED');
     onEvent({ type: 'project-folder', folder: null });
     return { ok: true };
   }
@@ -3747,6 +3814,8 @@ function createProjectManager(deps = {}) {
     if (!canDispatchQoder(binding)) {
       return { ok: false, error: 'MEMBER_UNAVAILABLE', detail: '当前项目的 Qoder 写手未启用。' };
     }
+    const sessionGate = writerSessionGate(binding);
+    if (!sessionGate.ok) return sessionGate;
     const bindingGate = revalidateBinding(binding);
     if (!bindingGate.ok) return bindingGate;
     const sensitive = checkProjectSensitiveFiles(binding);
@@ -3825,6 +3894,10 @@ function createProjectManager(deps = {}) {
     }
     if (memberAuthorization && (!memberAuthorization.isCurrent() || !experimentalQoderSandbox)) {
       return { ok: false, error: 'STALE_REVISION' };
+    }
+    if (memberAuthorization) {
+      const sessionGate = writerSessionGate(currentMemberBinding());
+      if (!sessionGate.ok) return sessionGate;
     }
     if (!memberAuthorization && draft.roundPlan?.tasks?.some(task => isQoderAssignment(task.providerId))) {
       return { ok: false, error: 'QODER_MEMBER_CARD_REQUIRED', detail: '负责人指派 Qoder 请走二期卡。' };
@@ -4007,6 +4080,7 @@ function createProjectManager(deps = {}) {
 
     if (run.memberCard && deps.memberDataDir) {
       run.memberBinding = currentMemberBinding();
+      run.memberSessionKey = resolveWriterSessionKey(run.memberBinding);
       run.memberTaskId = 'work-' + run.runId;
       const card = run.memberCard;
       const approvalScope = memberScope(run.memberBinding, { taskId: card.planId });
@@ -4358,7 +4432,9 @@ function createProjectManager(deps = {}) {
             acceptanceIds: combinedAccIds,
             signal: run.signal,
             limits: { wallTimeoutMs: run.memberCard ? Math.min(taskTimeoutMs, Math.max(1, run.memberDeadline - Date.now())) : taskTimeoutMs },
-            ...(run.memberCard ? { mcpServers: [] } : {}),
+            ...(run.memberSessionKey ? { mcpServers: [], sessionKey: run.memberSessionKey,
+              sessionStore: writerSessionStore(), sessionScope: memberAttemptScope(run, roundNum) }
+              : run.memberCard ? { mcpServers: [] } : {}),
           });
 
           try {
@@ -5843,6 +5919,7 @@ function createProjectManager(deps = {}) {
       // 撤销后旧测试及复核结果失效
       if (roundRecord.testResult) roundRecord.testResult.invalidated = true;
       if (roundRecord.reviewResult) roundRecord.reviewResult.invalidated = true;
+      if (run.memberSessionKey) discardWriterSession(run.memberSessionKey, 'OWNER_UNDO', run.runId);
       recordMemberRun(run, memberBinding => {
         const { events } = memberStores(memberBinding).events.read();
         const publication = events.find(event => event.host.eventId === roundRecord.memberPublishEventId);

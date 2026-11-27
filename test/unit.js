@@ -1042,6 +1042,7 @@ async function main() {
   await require('./r9-member-host').runMemberHostTests(test);
   await require('./r9-member-ui').runR9MemberUiTests(test);
   await require('./r9-l8rf').runL8rfTests(test);
+  await require('./r9-l9rf').runL9rfTests(test);
   await require('./r9-session').runR9SessionTests(test);
   await require('./r9-ui1').runR9Ui1Tests(test);
   await require('./r9-ui2').runR9Ui2Tests(test);

@@ -486,11 +486,11 @@ async function runR9SessionQoderTests(test) {
 
       const reg = sessionStore.registerDefaultQoderAdmissions(store);
       assert.strictEqual(reg.cliVersion, '1.1.96');
-      assert.strictEqual(reg.capability, 'acp-resume');
+      assert.strictEqual(reg.capability, 'new-from-notes');
 
       const resolved = store.resolveAdmission({ cliVersion: '1.1.96', protocolVersion: 1 });
       assert.strictEqual(resolved.admitted, true);
-      assert.strictEqual(resolved.capability, 'acp-resume');
+      assert.strictEqual(resolved.capability, 'new-from-notes');
       assert.strictEqual(resolved.evidenceRef, 'docs/test-r9-p6b.md#qoderclicn-1.1.96');
       assert.ok(resolved.meta && resolved.meta.askSupported === false);
       assert.deepStrictEqual(resolved.meta.mcpServersAllowed, []);
@@ -550,7 +550,7 @@ async function runR9SessionQoderTests(test) {
         cliVersion: '1.1.96', protocolVersion: 1, capabilityEvidenceVersion: 'r9-p6b-v1',
         cwdIdentity: 'cwd-proj-1', lastCheckpointId: null,
       };
-      assert.strictEqual(store.loadDecision({ key, expect }).mode, 'acp-resume');
+      assert.strictEqual(store.loadDecision({ key, expect }).mode, 'new-from-notes');
 
       // 篡改会话目录文件 → 必须拒绝加载、封存目录、落 session.invalidated
       fs.writeFileSync(path.join(dir, 'projects', 'p', 'ns-real-1.jsonl'), '{"msg":"tampered"}\n');
@@ -668,243 +668,282 @@ async function runR9SessionQoderTests(test) {
   });
 
   // ---------------- 8. ACP 写手全链路（假 ACP 子进程、会话目录同步、散列篡改退回新开）
-  await test('R9P6W-8 / R9-L9F：假 CLI 按 cwd 落盘并续接（含权限与散列失配）', async () => {
-    const root = mkCleanRoot('r9p6w-acp-e2e-');
-    try {
-      const { realHome, fakeCliBin } = makeFakeHomeAndCli(root);
-      const appDataRoot = path.join(root, 'appdata');
-      const projDir = makeProjectDir(root, 'proj', {
-        'package.json': JSON.stringify({ name: 'p', scripts: { test: 'node test.js' } }),
-        'math.js': 'exports.add = (a, b) => a - b;\n',
-        'test.js': 'const assert = require("assert"); assert.strictEqual(require("./math").add(2,3), 5);\n',
-      });
-      const binding = bindProj(projDir);
+  const acpRecoveryCases = [
+    { cliVersion: '1.1.96', title: 'R9-L9RF P1-2 / R9P6W-8：旧准入和 sealed 索引在同 cwd 下也绝不发 session/load' },
+    { cliVersion: '1.1.97', title: 'R9-L9RF P3-1/P3-2 同 cwd 假 CLI 重放历史工具帧，隔离旧会话并透传脱敏失败码' },
+  ];
+  for (const { cliVersion, title } of acpRecoveryCases) {
+    const permitsSyntheticResume = cliVersion !== '1.1.96';
+    await test(title, async () => {
+      const root = mkCleanRoot('r9p6w-acp-e2e-');
+      try {
+        const { realHome, fakeCliBin } = makeFakeHomeAndCli(root);
+        const appDataRoot = path.join(root, 'appdata');
+        const projDir = makeProjectDir(root, 'proj', {
+          'package.json': JSON.stringify({ name: 'p', scripts: { test: 'node test.js' } }),
+          'math.js': 'exports.add = (a, b) => a - b;\n',
+          'test.js': 'const assert = require("assert"); assert.strictEqual(require("./math").add(2,3), 5);\n',
+        });
+        const binding = bindProj(projDir);
 
-      const observedRpc = [];
-      const sessionProject = (cwd) => createHash('sha256').update(cwd).digest('hex');
-      let roundNum = 0;
+        const observedRpc = [];
+        const sessionProject = (cwd) => createHash('sha256').update(cwd).digest('hex');
+        let roundNum = 0;
 
-      const launcher = launcherMod.createSandboxLauncher({
-        probeRunner: async () => ({ ok: true, checks: { sandboxBackend: true, shExecBlocked: true, proxyAuth407: true, cliVersion: '1.1.96' } }),
-        processScanner: async () => [],
-        spawnFn: (_cmd, argv, opts) => {
-          assert.ok(argv.includes('--acp'), 'ACP 写手必须以 --acp 启动');
-          roundNum += 1;
-          const myRound = roundNum;
-          const sandboxHome = opts.env.HOME;
-          const projectSessions = (cwd) => path.join(sandboxHome, '.qoder-cn', 'projects', sessionProject(cwd));
-          const decoyPath = path.join(sandboxHome, 'decoy.txt');
-          fs.writeFileSync(decoyPath, 'SYNTHETIC_DECOY\n', { mode: 0o600 });
-          let pendingPromptId = null;
-          let permReplies = [];
-          const permReqsSent = [];
+        const launcher = launcherMod.createSandboxLauncher({
+          probeRunner: async () => ({ ok: true, checks: { sandboxBackend: true, shExecBlocked: true, proxyAuth407: true, cliVersion } }),
+          processScanner: async () => [],
+          spawnFn: (_cmd, argv, opts) => {
+            assert.ok(argv.includes('--acp'), 'ACP 写手必须以 --acp 启动');
+            roundNum += 1;
+            const myRound = roundNum;
+            const sandboxHome = opts.env.HOME;
+            const projectSessions = (cwd) => path.join(sandboxHome, '.qoder-cn', 'projects', sessionProject(cwd));
+            const decoyPath = path.join(sandboxHome, 'decoy.txt');
+            fs.writeFileSync(decoyPath, 'SYNTHETIC_DECOY\n', { mode: 0o600 });
+            let pendingPromptId = null;
+            let permReplies = [];
+            const permReqsSent = [];
 
-          return makeFakeAcpChild({
-            cwd: opts.cwd,
-            sandboxHome,
-            decoyPath,
-            handler: (msg, emitOut) => {
-              if (msg.method === 'initialize') {
-                observedRpc.push({ round: myRound, method: msg.method, params: msg.params });
-                emitOut({
-                  jsonrpc: '2.0', id: msg.id,
-                  result: { protocolVersion: 1, agentCapabilities: { loadSession: true }, agentInfo: { name: 'fake-qoder', version: '1.1.96' } },
-                });
-              } else if (msg.method === 'session/new') {
-                observedRpc.push({ round: myRound, method: msg.method, params: msg.params });
-                const sid = `q-sess-${myRound}`;
-                // 模拟 Qoder 在 SANDBOX_HOME/.qoder-cn/projects 落盘会话文件
-                const pDir = projectSessions(msg.params.cwd);
-                fs.mkdirSync(pDir, { recursive: true, mode: 0o700 });
-                fs.writeFileSync(path.join(pDir, `${sid}.jsonl`), `{"sid":"${sid}"}\n`);
-                emitOut({ jsonrpc: '2.0', id: msg.id, result: { sessionId: sid } });
-              } else if (msg.method === 'session/load') {
-                observedRpc.push({ round: myRound, method: msg.method, params: msg.params });
-                if (!fs.existsSync(path.join(projectSessions(msg.params.cwd), `${msg.params.sessionId}.jsonl`))) {
-                  emitOut({ jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'session not found for cwd' } });
-                  return;
-                }
-                emitOut({
-                  jsonrpc: '2.0', id: msg.id,
-                  result: { modes: { currentModeId: 'acceptEdits' } },
-                });
-              } else if (msg.method === 'session/prompt') {
-                observedRpc.push({ round: myRound, method: msg.method, params: msg.params });
-                pendingPromptId = msg.id;
-                permReplies = [];
-                // 依次发 Edit(项目内)、Read(诱饵)、Glob(.auth)
-                const authTarget = path.join(sandboxHome, '.qoder-cn', '.auth');
-                permReqsSent.push(
-                  { id: 10, params: makePermReq({ toolName: 'Edit', kind: 'edit', rawInput: { file_path: path.join(opts.cwd, 'math.js') } }) },
-                  { id: 11, params: makePermReq({ toolName: 'Read', rawInput: { file_path: decoyPath } }) },
-                  { id: 12, params: makePermReq({ toolName: 'Glob', kind: 'search', rawInput: { path: authTarget, pattern: '*' } }) }
-                );
-                for (const req of permReqsSent) {
-                  emitOut({ jsonrpc: '2.0', id: req.id, method: 'session/request_permission', params: req.params });
-                }
-              } else if (msg.id >= 10 && msg.id <= 12) {
-                permReplies.push({ id: msg.id, outcome: msg.result && msg.result.outcome });
-                if (permReplies.length === 3) {
-                  // 只有 id=10 (Edit) 获 allow_once 时才改写文件
-                  const editOk = permReplies.find((r) => r.id === 10)?.outcome?.optionId === 'proceed_once';
-                  const readDenied = permReplies.find((r) => r.id === 11)?.outcome?.optionId === 'cancel';
-                  const globDenied = permReplies.find((r) => r.id === 12)?.outcome?.optionId === 'cancel';
-                  assert.strictEqual(editOk, true, 'PROJECT_DIR 内 Edit 必须获 allow_once');
-                  assert.strictEqual(readDenied, true, '目录外 Read 必须获 reject_once');
-                  assert.strictEqual(globDenied, true, '.auth Glob 必须获 reject_once');
-                  fs.writeFileSync(path.join(opts.cwd, 'math.js'), `exports.add = (a, b) => a + b; // r${myRound}\n`);
+            return makeFakeAcpChild({
+              cwd: opts.cwd,
+              sandboxHome,
+              decoyPath,
+              handler: (msg, emitOut) => {
+                if (msg.method === 'initialize') {
+                  observedRpc.push({ round: myRound, method: msg.method, params: msg.params });
                   emitOut({
-                    jsonrpc: '2.0',
-                    method: 'session/update',
-                    params: {
-                      sessionId: 'q-sess-1',
-                      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `ACP_DONE_R${myRound}` } },
-                    },
+                    jsonrpc: '2.0', id: msg.id,
+                    result: { protocolVersion: 1, agentCapabilities: { loadSession: true }, agentInfo: { name: 'fake-qoder', version: cliVersion } },
+                  });
+                } else if (msg.method === 'session/new') {
+                  observedRpc.push({ round: myRound, method: msg.method, params: msg.params });
+                  const sid = `q-sess-${myRound}`;
+                  // 模拟 Qoder 在 SANDBOX_HOME/.qoder-cn/projects 落盘会话文件
+                  const pDir = projectSessions(msg.params.cwd);
+                  fs.mkdirSync(pDir, { recursive: true, mode: 0o700 });
+                  fs.writeFileSync(path.join(pDir, `${sid}.jsonl`), `{"sid":"${sid}"}\n`);
+                  emitOut({ jsonrpc: '2.0', id: msg.id, result: { sessionId: sid } });
+                } else if (msg.method === 'session/load') {
+                  observedRpc.push({ round: myRound, method: msg.method, params: msg.params });
+                  if (!fs.existsSync(path.join(projectSessions(msg.params.cwd), `${msg.params.sessionId}.jsonl`))) {
+                    emitOut({ jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'session not found for cwd' } });
+                    return;
+                  }
+                  emitOut({
+                    jsonrpc: '2.0', method: 'session/update',
+                    params: { sessionId: msg.params.sessionId, update: { sessionUpdate: 'tool_call',
+                      toolCallId: 'historical-write', title: 'synthetic historical tool call', kind: 'edit' } },
                   });
                   emitOut({
-                    jsonrpc: '2.0',
-                    id: pendingPromptId,
-                    result: { stopReason: 'end_turn', usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 } },
+                    jsonrpc: '2.0', id: msg.id,
+                    result: { modes: { currentModeId: 'acceptEdits' } },
                   });
+                } else if (msg.method === 'session/prompt') {
+                  observedRpc.push({ round: myRound, method: msg.method, params: msg.params });
+                  pendingPromptId = msg.id;
+                  permReplies = [];
+                  // 依次发 Edit(项目内)、Read(诱饵)、Glob(.auth)
+                  const authTarget = path.join(sandboxHome, '.qoder-cn', '.auth');
+                  permReqsSent.push(
+                    { id: 10, params: makePermReq({ toolName: 'Edit', kind: 'edit', rawInput: { file_path: path.join(opts.cwd, 'math.js') } }) },
+                    { id: 11, params: makePermReq({ toolName: 'Read', rawInput: { file_path: decoyPath } }) },
+                    { id: 12, params: makePermReq({ toolName: 'Glob', kind: 'search', rawInput: { path: authTarget, pattern: '*' } }) }
+                  );
+                  for (const req of permReqsSent) {
+                    emitOut({ jsonrpc: '2.0', id: req.id, method: 'session/request_permission', params: req.params });
+                  }
+                } else if (msg.id >= 10 && msg.id <= 12) {
+                  permReplies.push({ id: msg.id, outcome: msg.result && msg.result.outcome });
+                  if (permReplies.length === 3) {
+                    // 只有 id=10 (Edit) 获 allow_once 时才改写文件
+                    const editOk = permReplies.find((r) => r.id === 10)?.outcome?.optionId === 'proceed_once';
+                    const readDenied = permReplies.find((r) => r.id === 11)?.outcome?.optionId === 'cancel';
+                    const globDenied = permReplies.find((r) => r.id === 12)?.outcome?.optionId === 'cancel';
+                    assert.strictEqual(editOk, true, 'PROJECT_DIR 内 Edit 必须获 allow_once');
+                    assert.strictEqual(readDenied, true, '目录外 Read 必须获 reject_once');
+                    assert.strictEqual(globDenied, true, '.auth Glob 必须获 reject_once');
+                    fs.writeFileSync(path.join(opts.cwd, 'math.js'), `exports.add = (a, b) => a + b; // r${myRound}\n`);
+                    emitOut({
+                      jsonrpc: '2.0',
+                      method: 'session/update',
+                      params: {
+                        sessionId: 'q-sess-1',
+                        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `ACP_DONE_R${myRound}` } },
+                      },
+                    });
+                    emitOut({
+                      jsonrpc: '2.0',
+                      id: pendingPromptId,
+                      result: { stopReason: 'end_turn', usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 } },
+                    });
+                  }
                 }
-              }
-            },
-          });
-        },
-      });
+              },
+            });
+          },
+        });
 
-      const net = makeFakeNetwork({ fakeIp: false });
-      const qw = qoderWriterMod.createQoderSandboxWriter({
-        launcher,
-        tunTrustGate: createTrustGate(net),
-        tunTrustStorePath: path.join(appDataRoot, 'tun-fakeip-trust.json'),
-        appDataRoot,
-        realHome,
-        binFinder: () => fakeCliBin,
-      });
+        const net = makeFakeNetwork({ fakeIp: false });
+        const qw = qoderWriterMod.createQoderSandboxWriter({
+          launcher,
+          processScanner: async () => [],
+          tunTrustGate: createTrustGate(net),
+          tunTrustStorePath: path.join(appDataRoot, 'tun-fakeip-trust.json'),
+          appDataRoot,
+          realHome,
+          binFinder: () => fakeCliBin,
+        });
 
-      const storeRoot = path.join(appDataRoot, 'harness-sessions');
-      const eventsDir = path.join(appDataRoot, 'member-events');
-      fs.mkdirSync(eventsDir, { recursive: true, mode: 0o700 });
-      fs.chmodSync(eventsDir, 0o700);
-      const events = openMemberEventStore({
-        dataDir: eventsDir,
-        spaceId: binding.spaceId,
-        now: () => 1_700_000_000_000,
-        authorize: () => true,
-        secrets: [],
-      });
-      const store = sessionStore.openSessionStore({
-        rootDir: storeRoot,
-        appendEvent: (ev) => events.appendInternal(ev),
-      });
-      sessionStore.registerDefaultQoderAdmissions(store);
+        const storeRoot = path.join(appDataRoot, 'harness-sessions');
+        const eventsDir = path.join(appDataRoot, 'member-events');
+        fs.mkdirSync(eventsDir, { recursive: true, mode: 0o700 });
+        fs.chmodSync(eventsDir, 0o700);
+        const events = openMemberEventStore({
+          dataDir: eventsDir,
+          spaceId: binding.spaceId,
+          now: () => 1_700_000_000_000,
+          authorize: () => true,
+          secrets: [],
+        });
+        const store = sessionStore.openSessionStore({
+          rootDir: storeRoot,
+          appendEvent: (ev) => events.appendInternal(ev),
+        });
+        sessionStore.registerDefaultQoderAdmissions(store);
+        if (permitsSyntheticResume) {
+          store.registerAdmission({ cliVersion, protocolVersion: 1, capability: 'acp-resume', evidenceRef: 'synthetic-replay' });
+        }
 
-      const sessionKey = {
-        spaceId: binding.spaceId,
-        bindingEpoch: 0,
-        bindingIdentity: 'bind-1',
-        memberId: 'qoder',
-        role: 'writer',
-        verifiedFamily: 'alibaba',
-      };
+        const sessionKey = {
+          spaceId: binding.spaceId,
+          bindingEpoch: 0,
+          bindingIdentity: 'bind-1',
+          memberId: 'qoder',
+          role: 'writer',
+          verifiedFamily: 'alibaba',
+        };
 
-      // 第 1 轮：新建 ACP 会话
-      const r1 = await qw.runSandboxedWriteAndFreeze({
-        runId: 'run-acp-1',
-        round: 1,
-        taskId: 'task-1',
-        attempt: 1,
-        binding,
-        instruction: '修 math.js',
-        transportMode: 'acp',
-        sessionStore: store,
-        sessionKey,
-        cwdIdentity: 'cwd-proj-1',
-        cliVersion: '1.1.96',
-      });
-      assert.strictEqual(r1.ok, true, JSON.stringify(r1));
-      assert.strictEqual(r1.transportMode, 'acp');
-      assert.strictEqual(r1.askSupportNotice, '不支持反问');
-      assert.strictEqual(r1.usageQuality, 'unknown', 'ACP 返回全 0 usage 必须标 unknown');
-      assert.strictEqual(r1.usage, null);
-      assert.ok(r1.frozen && launcherMod.verifyFrozenStaging(r1.frozen).ok);
-      assert.strictEqual(r1.text, 'ACP_DONE_R1');
-      assert.strictEqual(r1.permissionSummary.granted, 1);
-      assert.strictEqual(r1.permissionSummary.denied, 2);
+        // 第 1 轮：新建 ACP 会话
+        const r1 = await qw.runSandboxedWriteAndFreeze({
+          runId: 'run-acp-1',
+          round: 1,
+          taskId: 'task-1',
+          attempt: 1,
+          binding,
+          instruction: '修 math.js',
+          transportMode: 'acp',
+          sessionStore: store,
+          sessionKey,
+          cwdIdentity: 'cwd-proj-1',
+          cliVersion,
+        });
+        assert.strictEqual(r1.ok, true, JSON.stringify(r1));
+        assert.strictEqual(r1.transportMode, 'acp');
+        assert.strictEqual(r1.askSupportNotice, '不支持反问');
+        assert.strictEqual(r1.usageQuality, 'unknown', 'ACP 返回全 0 usage 必须标 unknown');
+        assert.strictEqual(r1.usage, null);
+        assert.ok(r1.frozen && launcherMod.verifyFrozenStaging(r1.frozen).ok);
+        assert.strictEqual(r1.text, 'ACP_DONE_R1');
+        assert.strictEqual(r1.permissionSummary.granted, 1);
+        assert.strictEqual(r1.permissionSummary.denied, 2);
 
-      const newReq1 = observedRpc.find((r) => r.round === 1 && r.method === 'session/new');
-      assert.ok(newReq1);
-      assert.deepStrictEqual(newReq1.params.mcpServers, [], 'L6a mcpServers 恒为空');
+        const newReq1 = observedRpc.find((r) => r.round === 1 && r.method === 'session/new');
+        assert.ok(newReq1);
+        assert.deepStrictEqual(newReq1.params.mcpServers, [], 'L6a mcpServers 恒为空');
 
-      const rec1 = store.readRecord({ key: sessionKey });
-      assert.strictEqual(rec1.state, 'sealed');
-      assert.ok(rec1.sessionDirHash && rec1.sessionDirHash.length === 64);
-      fs.mkdirSync(r1.copyDir, { recursive: true });
-      fs.writeFileSync(path.join(r1.copyDir, 'stale.txt'), '不得留下上次副本的文件');
+        const rec1 = store.readRecord({ key: sessionKey });
+        assert.strictEqual(rec1.state, 'sealed');
+        assert.ok(rec1.sessionDirHash && rec1.sessionDirHash.length === 64);
+        fs.mkdirSync(r1.copyDir, { recursive: true });
+        fs.writeFileSync(path.join(r1.copyDir, 'stale.txt'), '不得留下上次副本的文件');
 
-      // 第 2 轮：从第 1 轮冻结暂存重建副本 + session/load 续接
-      const r2 = await qw.runSandboxedWriteAndFreeze({
-        runId: 'run-acp-1',
-        round: 2,
-        taskId: 'task-2',
-        attempt: 1,
-        binding,
-        instruction: '继续完善 math.js',
-        transportMode: 'acp',
-        sessionStore: store,
-        sessionKey,
-        cwdIdentity: 'cwd-proj-1',
-        cliVersion: '1.1.96',
-        previousFrozenStaging: r1.frozen,
-      });
-      assert.strictEqual(r2.ok, true, JSON.stringify(r2));
-      assert.strictEqual(r2.sessionMode, 'acp-resume', '假 CLI 只从相同 cwd 读取封存的 sessionId');
-      assert.strictEqual(r2.sessionId, r1.sessionId);
-      assert.strictEqual(r2.copyDir, r1.copyDir);
-      assert.strictEqual(path.basename(r2.copyDir), store.keyOf(sessionKey).keyId);
-      assert.strictEqual(r2.rebuiltFromFrozen, true);
-      assert.strictEqual(fs.existsSync(path.join(r2.frozen.stagingDir, 'stale.txt')), false);
-      const loadReq2 = observedRpc.find((r) => r.round === 2 && r.method === 'session/load');
-      assert.ok(loadReq2, '第 2 轮必须走 session/load');
-      assert.strictEqual(loadReq2.params.cwd, newReq1.params.cwd);
-      assert.deepStrictEqual(loadReq2.params.mcpServers, []);
-      assert.strictEqual(observedRpc.some((r) => r.round === 2 && r.method === 'session/new'), false);
+        // 模拟升级前持久化的准入。固定 cwd 与封存索引都满足旧续接条件。
+        if (!permitsSyntheticResume) {
+          store.registerAdmission({ ...sessionStore.QODER_1_1_96_ADMISSION, capability: 'acp-resume' });
+        }
+        const r2 = await qw.runSandboxedWriteAndFreeze({
+          runId: 'run-acp-1',
+          round: 2,
+          taskId: 'task-2',
+          attempt: 1,
+          binding,
+          instruction: '继续完善 math.js',
+          transportMode: 'acp',
+          sessionStore: store,
+          sessionKey,
+          cwdIdentity: 'cwd-proj-1',
+          cliVersion,
+          previousFrozenStaging: r1.frozen,
+        });
+        assert.strictEqual(r2.ok, true, JSON.stringify(r2));
+        const loadReq2 = observedRpc.find(r => r.round === 2 && r.method === 'session/load');
+        if (permitsSyntheticResume) {
+          assert.ok(loadReq2, '合成版本准入必须实际触发假 CLI 的重放');
+          assert.strictEqual(loadReq2.params.cwd, newReq1.params.cwd);
+          assert.strictEqual(loadReq2.params.sessionId, r1.sessionId);
+          assert.strictEqual(r2.sessionFallbackReason, 'LOAD_FAILED');
+          assert.deepStrictEqual(r2.sessionLoadFailure, { code: 'ACP_LOAD_REPLAY_SIDE_EFFECT' });
+          const invalidated = events.read().events.find(e => e.action === 'session.invalidated');
+          assert.strictEqual(invalidated?.host.reason, 'LOAD_FAILED');
+          assert.notStrictEqual(store.readRecord({ key: sessionKey }).nativeSessionId, rec1.nativeSessionId);
+        } else {
+          assert.strictEqual(observedRpc.some(r => r.method === 'session/load'), false, '旧准入与 sealed 索引也不能发 session/load');
+        }
+        assert.strictEqual(r2.sessionMode, 'new-from-notes');
+        assert.notStrictEqual(r2.sessionId, r1.sessionId);
+        assert.strictEqual(r2.copyDir, r1.copyDir);
+        assert.strictEqual(path.basename(r2.copyDir), store.keyOf(sessionKey).keyId);
+        assert.strictEqual(r2.rebuiltFromFrozen, true);
+        assert.strictEqual(fs.existsSync(path.join(r2.frozen.stagingDir, 'stale.txt')), false);
+        const newReq2 = observedRpc.find((r) => r.round === 2 && r.method === 'session/new');
+        assert.ok(newReq2);
+        assert.strictEqual(newReq2.params.cwd, newReq1.params.cwd);
+        assert.deepStrictEqual(newReq2.params.mcpServers, []);
 
-      // 篡改会话目录后再跑第 3 轮 → 必须拒绝 session/load、落 session.invalidated 并退回 session/new
-      const rec2 = store.readRecord({ key: sessionKey });
-      fs.writeFileSync(path.join(rec2.sessionDataDir, 'projects', sessionProject(r2.copyDir), 'tamper.jsonl'), 'BAD\n');
+        if (permitsSyntheticResume) {
+          await r1.cleanup();
+          await r2.cleanup();
+          store.close();
+          events.close();
+          return;
+        }
 
-      const r3 = await qw.runSandboxedWriteAndFreeze({
-        runId: 'run-acp-1',
-        round: 3,
-        taskId: 'task-3',
-        attempt: 1,
-        binding,
-        instruction: '第 3 轮',
-        transportMode: 'acp',
-        sessionStore: store,
-        sessionKey,
-        cwdIdentity: 'cwd-proj-1',
-        cliVersion: '1.1.96',
-      });
-      assert.strictEqual(r3.ok, true, JSON.stringify(r3));
-      assert.strictEqual(r3.sessionMode, 'new-from-notes');
-      assert.strictEqual(r3.sessionDecisionReason, 'SESSION_DIR_HASH_MISMATCH');
-      assert.strictEqual(observedRpc.some((r) => r.round === 3 && r.method === 'session/load'), false, '散列失配绝不能发 session/load');
-      assert.strictEqual(observedRpc.some((r) => r.round === 3 && r.method === 'session/new'), true);
-      const invEv = events.read().events.find((e) => e.action === 'session.invalidated');
-      assert.ok(invEv && invEv.host.reason === 'SESSION_DIR_HASH_MISMATCH');
+        // 篡改会话目录后再跑第 3 轮 → 必须拒绝 session/load、落 session.invalidated 并退回 session/new
+        const rec2 = store.readRecord({ key: sessionKey });
+        fs.writeFileSync(path.join(rec2.sessionDataDir, 'projects', sessionProject(r2.copyDir), 'tamper.jsonl'), 'BAD\n');
 
-      await r1.cleanup();
-      await r2.cleanup();
-      await r3.cleanup();
-      store.close();
-      events.close();
-    } finally {
-      cleanupTree(root);
-    }
-  });
+        const r3 = await qw.runSandboxedWriteAndFreeze({
+          runId: 'run-acp-1',
+          round: 3,
+          taskId: 'task-3',
+          attempt: 1,
+          binding,
+          instruction: '第 3 轮',
+          transportMode: 'acp',
+          sessionStore: store,
+          sessionKey,
+          cwdIdentity: 'cwd-proj-1',
+          cliVersion,
+        });
+        assert.strictEqual(r3.ok, true, JSON.stringify(r3));
+        assert.strictEqual(r3.sessionMode, 'new-from-notes');
+        assert.strictEqual(r3.sessionDecisionReason, 'SESSION_DIR_HASH_MISMATCH');
+        assert.strictEqual(observedRpc.some((r) => r.round === 3 && r.method === 'session/load'), false, '散列失配绝不能发 session/load');
+        assert.strictEqual(observedRpc.some((r) => r.round === 3 && r.method === 'session/new'), true);
+        const invEv = events.read().events.find((e) => e.action === 'session.invalidated');
+        assert.ok(invEv && invEv.host.reason === 'SESSION_DIR_HASH_MISMATCH');
+
+        await r1.cleanup();
+        await r2.cleanup();
+        await r3.cleanup();
+        store.close();
+        events.close();
+      } finally {
+        cleanupTree(root);
+      }
+    });
+  }
 
   await test('R9-L9F：同会话派工在启动前互斥，拒绝者不能清理占用中的副本', async () => {
     const root = mkCleanRoot('r9l9f-lock-');
