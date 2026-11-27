@@ -1645,27 +1645,31 @@ function createProjectManager(deps = {}) {
         secrets: [...collectHostSecrets(), ...resolveAllHostSecrets()] };
       memberEventStore = openMemberEventStore({ ...options, authorize: authorizeMemberEvent });
       try { memberEvidenceStore = openEvidenceStore(options); } catch (error) {
-        closeMemberStores();
+        releaseMemberStoreHandles();
         throw error;
       }
     }
     if (reconciledBindingEpoch !== binding.bindingEpoch) {
       reconciledBindingEpoch = binding.bindingEpoch;
       try { reconcileMemberStores(binding); } catch (error) {
-        closeMemberStores();
+        releaseMemberStoreHandles();
         throw error;
       }
     }
     return { events: memberEventStore, evidence: memberEvidenceStore };
   }
 
-  function closeMemberStores(spaceId = memberSpaceId) {
-    if (spaceId !== memberSpaceId) return;
+  function releaseMemberStoreHandles() {
     memberEventStore?.close();
     memberEvidenceStore?.close();
     memberEventStore = null;
     memberEvidenceStore = null;
     reconciledBindingEpoch = undefined;
+  }
+
+  function closeMemberStores(spaceId = memberSpaceId) {
+    if (spaceId !== memberSpaceId) return;
+    releaseMemberStoreHandles();
     memberSubscribers.clear();
   }
 
@@ -1688,12 +1692,28 @@ function createProjectManager(deps = {}) {
     }
   }
 
+  function refreshPendingMemberAudit(stores) {
+    const { binding, events } = stores;
+    const pending = new Set([activeRun, lastRun].filter(run => run?.memberAuditPending
+      && run.memberBinding?.bindingEpoch === binding.bindingEpoch).map(run => run.runId));
+    if (!pending.size) return stores;
+
+    if (events.read().issue?.code === 'RECOVERY_REQUIRED') {
+      // Reopen the writer for its existing tail recovery. Keep view subscribers.
+      releaseMemberStoreHandles();
+      return scopedMemberStores(binding.spaceId);
+    }
+    reconcileMemberUndos(stores, readMemberEvents(stores), pending);
+    return stores;
+  }
+
   function readView(spaceId, view, version) {
     return memberResult(() => {
-      const stores = scopedMemberStores(spaceId);
+      let stores = scopedMemberStores(spaceId);
       if (!stores) return { ok: false, error: 'MEMBER_SPACE_UNAVAILABLE' };
       const build = view === 'chat' ? buildChatView : view === 'task' ? buildTaskView : null;
       if (!build) return { ok: false, error: 'INVALID_VIEW' };
+      if (version === undefined) stores = refreshPendingMemberAudit(stores);
       const events = readMemberEvents(stores);
       const latest = events.at(-1)?.host.seq ?? 0;
       if (version !== undefined && (version !== 0 && !events.some(event => event.host.seq === version))) {
@@ -1879,11 +1899,20 @@ function createProjectManager(deps = {}) {
     });
   }
 
+  function logMemberAuditNotice(runId, text) {
+    // A log sink can fail for the same reason as the audit store.
+    try { appendLog({ kind: 'notice', runId, text }); } catch (_) {}
+  }
+
+  function markMemberAuditPending(run, text = '成员执行事件待核对。') {
+    run.memberAuditPending = true;
+    logMemberAuditNotice(run.runId, text);
+  }
+
   function recordMemberRun(run, fn) {
     if (!run.memberCard || !deps.memberDataDir || run.memberAuditPending) return;
-    try { fn(run.memberBinding); } catch (error) {
-      run.memberAuditPending = true;
-      appendLog({ kind: 'notice', runId: run.runId, text: '成员执行事件待核对。' });
+    try { fn(run.memberBinding); } catch (_) {
+      markMemberAuditPending(run);
     }
   }
 
@@ -1892,7 +1921,7 @@ function createProjectManager(deps = {}) {
     try {
       const info = fs.fstatSync(fd);
       if (!info.isFile() || info.nlink !== 1 || (info.mode & 0o022) !== 0 || info.size > 16 * 1024 * 1024
-        || (typeof process.getuid === 'function' && info.uid !== process.getuid())) return null;
+        || (typeof process.getuid === 'function' && info.uid !== process.getuid())) memberHostError('UNSAFE_STORAGE');
       return JSON.parse(fs.readFileSync(fd, 'utf8'));
     } finally {
       fs.closeSync(fd);
@@ -1904,19 +1933,29 @@ function createProjectManager(deps = {}) {
     if (!/^[a-zA-Z0-9_-]+$/.test(runId) || !/^[a-zA-Z0-9_-]+$/.test(snapshotId)) return null;
     try {
       const dir = path.join(fs.realpathSync(backupBaseDir), binding.projectId, runId, `r${round}-${snapshotId}`);
-      if (fs.realpathSync(dir) !== dir) return null;
-      const journal = readUndoRecord(dir, 'undo-journal.json');
+      if (fs.realpathSync(dir) !== dir) memberHostError('UNSAFE_STORAGE');
+      let journal;
+      try {
+        journal = readUndoRecord(dir, 'undo-journal.json');
+      } catch (error) {
+        // A published round that has never been undone has no journal.
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      }
+      if (journal?.snapshotId === snapshotId && journal.completedAt === null) return null;
       if (journal?.snapshotId !== snapshotId || !Number.isSafeInteger(journal.completedAt)
         || journal.completedAt <= 0 || !Array.isArray(journal.ops)
-        || journal.ops.some(op => op?.status !== 'done' || !['restore', 'remove'].includes(op.op))) return null;
+        || journal.ops.some(op => op?.status !== 'done' || !['restore', 'remove'].includes(op.op))) {
+        memberHostError('INVALID_UNDO_JOURNAL');
+      }
       const snapshot = readUndoRecord(dir, 'manifest.json');
       if (snapshot?.snapshotId !== snapshotId || snapshot.runId !== runId || snapshot.round !== round
         || snapshot.projectId !== binding.projectId || snapshot.realPath !== binding.realPath
-        || !/^[a-f0-9]{64}$/.test(snapshot.treeHash)) return null;
+        || !/^[a-f0-9]{64}$/.test(snapshot.treeHash)) memberHostError('INVALID_UNDO_MANIFEST');
       return snapshot;
-    } catch (error) {
-      if (['ENOENT', 'ENOTDIR', 'ELOOP'].includes(error.code)) return null;
-      throw error;
+    } catch (_) {
+      logMemberAuditNotice(runId, '无法核验一期撤销备份，已跳过该轮事件补写。');
+      return null;
     }
   }
 
@@ -1960,12 +1999,17 @@ function createProjectManager(deps = {}) {
       closed.add(event.host.draftId);
     }
 
+    reconcileMemberUndos(stores, events);
+  }
+
+  function reconcileMemberUndos(stores, events, runIds) {
+    const { binding } = stores;
     const starts = new Map(events.filter(event => event.action === 'round.started')
       .map(event => [`${event.scope.runId}:${event.scope.round}`, event]));
     const invalidated = new Set(events.filter(event => event.action === 'result.invalidated').map(event => event.host.targetEventId));
     for (const publication of events) {
       if (publication.action !== 'publish.finished' || publication.host.outcome !== 'ok'
-        || invalidated.has(publication.host.eventId)) continue;
+        || invalidated.has(publication.host.eventId) || (runIds && !runIds.has(publication.scope.runId))) continue;
       const start = starts.get(`${publication.scope.runId}:${publication.scope.round}`);
       if (!start) continue;
       const context = { authorized: true, spaceId: binding.spaceId, bindingEpoch: binding.bindingEpoch, runId: publication.scope.runId };
@@ -3699,7 +3743,7 @@ function createProjectManager(deps = {}) {
 
   // ── 派发与多轮循环主控（程序控制，AI 改不了）────────────────────────────
 
-  async function prepareMemberDraft({ input, proposal, binding }) {
+  async function prepareMemberDraft({ proposal, binding }) {
     if (!canDispatchQoder(binding)) {
       return { ok: false, error: 'MEMBER_UNAVAILABLE', detail: '当前项目的 Qoder 写手未启用。' };
     }
@@ -3708,25 +3752,15 @@ function createProjectManager(deps = {}) {
     const sensitive = checkProjectSensitiveFiles(binding);
     if (!sensitive.ok) return sensitive;
     const testCandidates = discoverTestCandidates(binding);
-    let testCommand;
-    if (proposal.source === 'leader') {
-      // The current trusted baseline defines the test. A member proposal
-      // cannot supply a command or change its round budget.
-      const baseline = expandBaselineTestCommand({ baselineDir: binding.realPath });
-      if (!baseline.ok) return baseline;
-      testCommand = 'npm test';
-    } else {
-      testCommand = typeof input.testCommand === 'string' && input.testCommand.trim()
-        ? input.testCommand.trim() : (testCandidates[0]?.command || '');
-    }
+    // The trusted baseline defines the test and the host fixes the round budget.
+    const baseline = expandBaselineTestCommand({ baselineDir: binding.realPath });
+    if (!baseline.ok) return baseline;
+    const testCommand = 'npm test';
     const parsed = parseTestCommand(testCommand);
     if (!parsed.ok) return parsed;
     const testFingerprint = computeTestConfigFingerprint(binding, parsed.steps);
     if (!testFingerprint.ok) return testFingerprint;
-    const maxRounds = proposal.source === 'leader' ? 1 : (input.maxRounds ?? 1);
-    if (!Number.isInteger(maxRounds) || maxRounds < MIN_BUDGET_ROUNDS || maxRounds > MAX_BUDGET_ROUNDS) {
-      return { ok: false, error: 'INVALID_BUDGET' };
-    }
+    const maxRounds = 1;
     const roundPlan = validateRoundPlan({ tasks: [{ id: 'T1', title: proposal.goal, instruction: proposal.goal,
       providerId: 'qoder', capability: 'projectWrite', acceptanceIds: proposal.acceptance.map(a => a.id) }] },
     { workerRegistry, readyIds: ['qoder'], experimentalQoderSandbox: true, memberCard: true });
@@ -5859,7 +5893,7 @@ function createProjectManager(deps = {}) {
           result: { targetId: run.runId, reason: 'owner-stop' }, host: { targetRef } });
         return { ok: true };
       });
-      if (!audit.ok && payload.requestId !== undefined) return audit;
+      if (!audit.ok) markMemberAuditPending(run, '成员取消请求事件待核对。');
     }
     return groupChat.stop({ runId: run.runId });
   }

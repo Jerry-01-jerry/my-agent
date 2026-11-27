@@ -161,7 +161,10 @@ function appendMissingBubbles({ events, append } = {}) {
 const TERMINALS = [
   ['publish.finished', task => (task.publishOutcome === 'ok' ? 'published' : 'failed')],
   ['undo.finished', () => 'undone'],
-  ['run.finished', task => (task.runOutcome === 'ok' ? 'finished' : 'failed')],
+  ['run.finished', task => {
+    if (task.runOutcome === 'cancelled') return 'cancelled';
+    return task.runOutcome === 'ok' ? 'finished' : 'failed';
+  }],
   ['run.failed', () => 'failed'],
   ['cancel.requested', () => 'cancelled'],
   ['task.delivered', () => 'delivered'],
