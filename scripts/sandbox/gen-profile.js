@@ -442,12 +442,27 @@ function renderAncestorMetadataBlock(ancestors) {
   return lines.join('\n');
 }
 
-function validatePort(port, label = 'PROXY_PORT') {
+function validatePort(port, label = 'PROXY_PORT', { min = 1, max = 65535 } = {}) {
+  if (typeof port === 'boolean' || port === null || port === undefined) {
+    throw makeError(`${label}: invalid TCP port (${port})`, 'INVALID_PORT');
+  }
+  if (typeof port === 'string' && !/^\d+$/.test(port)) {
+    throw makeError(`${label}: invalid TCP port (${port})`, 'INVALID_PORT');
+  }
   const n = Number(port);
-  if (!Number.isInteger(n) || n < 1 || n > 65535) {
+  if (!Number.isInteger(n) || n < min || n > max) {
     throw makeError(`${label}: invalid TCP port (${port})`, 'INVALID_PORT');
   }
   return n;
+}
+
+function validateMcpPort(mcpPort, proxyPort) {
+  const validProxy = validatePort(proxyPort, 'PROXY_PORT', { min: 1, max: 65535 });
+  const validMcp = validatePort(mcpPort, 'MCP_PORT', { min: 1024, max: 65535 });
+  if (validMcp === validProxy) {
+    throw makeError(`MCP_PORT (${validMcp}) must not equal PROXY_PORT (${validProxy})`, 'INVALID_PORT');
+  }
+  return validMcp;
 }
 
 function generateQoderProfile({
@@ -458,6 +473,7 @@ function generateQoderProfile({
   projectDir,
   sandboxTmp,
   proxyPort,
+  mcpPort = undefined,
   baseProfilePath = DEFAULT_QODER_PROFILE,
   outputPath = null,
 } = {}) {
@@ -485,6 +501,9 @@ function generateQoderProfile({
   ]);
 
   const validPort = validatePort(proxyPort, 'PROXY_PORT');
+  const validMcpPort = (mcpPort !== undefined && mcpPort !== null)
+    ? validateMcpPort(mcpPort, validPort)
+    : null;
   const baseText = fs.readFileSync(baseProfilePath, 'utf8');
   assertDenyDefaultProfile(baseText, baseProfilePath);
 
@@ -503,6 +522,9 @@ function generateQoderProfile({
     SANDBOX_TMP: stRes.path,
     PROXY_PORT: String(validPort),
   };
+  if (validMcpPort !== null) {
+    params.MCP_PORT = String(validMcpPort);
+  }
   const sbArgs = [];
   if (outputPath) sbArgs.push('-f', outputPath);
   for (const [k, v] of Object.entries(params)) {
@@ -604,6 +626,8 @@ module.exports = {
   assertDenyDefaultProfile,
   collectAncestorDirs,
   renderAncestorMetadataBlock,
+  validatePort,
+  validateMcpPort,
   generateQoderProfile,
   generateTestRunnerProfile,
 };

@@ -36,10 +36,12 @@ const {
 } = require('./sandbox/launcher');
 const {
   ACP_PROTOCOL_VERSION,
+  assertMcpSurface,
   createAcpClient,
   createStdioTransport,
   openWriterSession,
 } = require('./harness/acp');
+const { createMemberAskServer } = require('../project/member-ask-server');
 const {
   QODER_1_1_96_ADMISSION,
   registerDefaultQoderAdmissions,
@@ -1406,6 +1408,8 @@ function createQoderSandboxWriter(options = {}) {
       previousFrozenStaging = null,
       fallbackToSingleShot = false,
       mcpServers = [],
+      enableAskA1 = false,
+      askOptions = null,
     } = opts;
 
     if (Array.isArray(mcpServers) && mcpServers.length > 0) {
@@ -1467,6 +1471,7 @@ function createQoderSandboxWriter(options = {}) {
 
     const stages = [];
     let handle = null;
+    let askServer = null;
     let client = null;
     let frozen = null;
     let stopResult = null;
@@ -1497,8 +1502,14 @@ function createQoderSandboxWriter(options = {}) {
       }
       if (handle) {
         try { await launcher.dispose(handle, { cleanupStaging: true }); } catch (_) {}
-      } else if (frozen && frozen.stagingDir) {
-        cleanupReadOnlyStagingDir(frozen.stagingDir);
+      } else {
+        if (askServer) {
+          try { await askServer.close({ force: true }); } catch (_) {}
+          askServer = null;
+        }
+        if (frozen && frozen.stagingDir) {
+          cleanupReadOnlyStagingDir(frozen.stagingDir);
+        }
       }
       for (const dir of [copyDir, baselineDir, sandboxTmp]) {
         try { cleanupReadOnlyStagingDir(dir); } catch (_) {}
@@ -1779,6 +1790,36 @@ function createQoderSandboxWriter(options = {}) {
       tunPublic = sanitizeTunDecisionForUi(tunDecision);
       const realHome = resolveRealHome();
 
+      let hostMcpServers = [];
+      if (enableAskA1) {
+        const earlyAdmission = store.resolveAdmission({
+          cliVersion: declaredCliVersion || QODER_1_1_96_ADMISSION.cliVersion,
+          protocolVersion: ACP_PROTOCOL_VERSION,
+        });
+        if (!earlyAdmission || !earlyAdmission.admitted || !earlyAdmission.meta || earlyAdmission.meta.askSupported !== true) {
+          await cleanup();
+          return {
+            ok: false,
+            error: 'ASK_A1_NOT_ADMITTED',
+            detail: '当前 CLI 版本准入记录未批准 A1 反问能力（meta.askSupported !== true），保持方案 C 且绝不放行。',
+            stages,
+            tunDecision: tunPublic,
+            frozen: null,
+          };
+        }
+        const askOpts = askOptions && typeof askOptions === 'object' ? askOptions : {};
+        askServer = createMemberAskServer({
+          scope: { ...scope, memberId: sessionKey.memberId },
+          memberQuestions: askOpts.memberQuestions || null,
+          registerQuestion: askOpts.registerQuestion || null,
+          onQuestionRegistered: askOpts.onQuestionRegistered || null,
+          isScopeActive: askOpts.isScopeActive || null,
+          requireOrphanScanBeforeClose: true,
+        });
+        await askServer.listen();
+        hostMcpServers = [askServer.buildAcpMcpServerConfig()];
+      }
+
       const baseSpec = {
         realHome,
         appDataRoot: layout.appDataRoot,
@@ -1793,6 +1834,7 @@ function createQoderSandboxWriter(options = {}) {
         model,
         allowedDomains,
         limits,
+        ...(askServer ? { askServer } : {}),
       };
       const spec = applyTrustToLauncherSpec(baseSpec, tunDecision);
 
@@ -1871,6 +1913,18 @@ function createQoderSandboxWriter(options = {}) {
           frozen: null,
         };
       }
+      if (enableAskA1 && (!preLaunchAdmission.meta || preLaunchAdmission.meta.askSupported !== true)) {
+        await cleanup();
+        return {
+          ok: false,
+          error: 'ASK_A1_NOT_ADMITTED',
+          detail: `探针实测版本 ${observedCliVersion} 未取得 A1 反问准入（meta.askSupported !== true），已拒绝启动。`,
+          observedCliVersion,
+          stages,
+          tunDecision: tunPublic,
+          frozen: null,
+        };
+      }
 
       // 准备 SANDBOX_HOME 会话子目录（仅 projects / tasks）：续接时恢复，新开时清空防串项目
       const sandboxQoderDir = path.join(layout.sandboxHome, '.qoder-cn');
@@ -1919,6 +1973,7 @@ function createQoderSandboxWriter(options = {}) {
 
       client = createAcpClient({
         transport: createStdioTransport(runHandle.child),
+        allowStdioMcp: false,
         permissionPolicy: {
           projectDir: copyDir,
           allowedTools: [...ALLOWED_WRITER_TOOLS],
@@ -1949,7 +2004,7 @@ function createQoderSandboxWriter(options = {}) {
           cli: { bin: cliBin, version: observedCliVersion, protocolVersion: ACP_PROTOCOL_VERSION },
           cliProcess,
           cwd: copyDir,
-          mcpServers: [],
+          mcpServers: hostMcpServers,
           sessionDataDir,
         });
         currentSessionId = sessionRes.sessionId;
@@ -2026,6 +2081,66 @@ function createQoderSandboxWriter(options = {}) {
           errorDetail: `prompt 前核对 CLI 版本 ${observedCliVersion} 未命中已登记准入记录，已拒绝发送 prompt`,
         });
       }
+      if (askServer) {
+        if (!promptAdmission.meta || promptAdmission.meta.askSupported !== true) {
+          return await finalizeAbnormalExit({
+            reason: 'ASK_A1_NOT_ADMITTED',
+            errorCode: 'ASK_A1_NOT_ADMITTED',
+            errorDetail: 'prompt 前核对准入记录未批准 A1 反问能力，已拒绝发送 prompt',
+          });
+        }
+        try {
+          const checked = assertMcpSurface(hostMcpServers, { allowStdio: false });
+          if (checked.length !== 1 || checked[0].headers[0].value !== `Bearer ${askServer.getAuthToken()}`) {
+            throw makeError('MCP 配置或令牌不符', 'MCP_TOKEN_MISMATCH');
+          }
+        } catch (surfErr) {
+          return await finalizeAbnormalExit({
+            reason: (surfErr && surfErr.code) || 'MCP_SURFACE_VIOLATION',
+            errorCode: (surfErr && surfErr.code) || 'MCP_SURFACE_VIOLATION',
+            errorDetail: sanitizeErrorDetail(redactProxyCredentials((surfErr && surfErr.message) || 'MCP 配置校验失败', [askServer.getAuthToken()])),
+          });
+        }
+        const ctrs = askServer.getCounters();
+        if (ctrs.auth_failed > 0) {
+          return await finalizeAbnormalExit({
+            reason: 'MCP_TOKEN_MISMATCH',
+            errorCode: 'MCP_TOKEN_MISMATCH',
+            errorDetail: 'MCP 握手期间发生令牌认证失败，已拒绝发送 prompt',
+          });
+        }
+        if (ctrs.tool_rejected > 0) {
+          return await finalizeAbnormalExit({
+            reason: 'MCP_SURFACE_VIOLATION',
+            errorCode: 'MCP_SURFACE_VIOLATION',
+            errorDetail: '检测到非白名单 MCP 工具调用，已拒绝发送 prompt',
+          });
+        }
+        const handshakeMode = (askOptions && askOptions.handshakeMode) || 'eager';
+        const handshakeWaitMs = (askOptions && Number.isFinite(askOptions.handshakeWaitMs))
+          ? askOptions.handshakeWaitMs
+          : 2000;
+        if (handshakeMode === 'eager') {
+          const deadlineMs = Date.now() + handshakeWaitMs;
+          while (!askServer.getHandshakeState().handshakeCompleted && Date.now() < deadlineMs) {
+            if (askServer.getCounters().auth_failed > 0) {
+              return await finalizeAbnormalExit({
+                reason: 'MCP_TOKEN_MISMATCH',
+                errorCode: 'MCP_TOKEN_MISMATCH',
+                errorDetail: 'MCP 握手期间发生令牌认证失败，已拒绝发送 prompt',
+              });
+            }
+            await new Promise((r) => setTimeout(r, 20));
+          }
+          if (!askServer.getHandshakeState().handshakeCompleted) {
+            return await finalizeAbnormalExit({
+              reason: 'MCP_HANDSHAKE_MISSING',
+              errorCode: 'MCP_HANDSHAKE_MISSING',
+              errorDetail: '在发送 prompt 前未收到合法的 my_agent MCP 握手（initialize + tools/list）',
+            });
+          }
+        }
+      }
 
       activeCallId = requestedCallId || `acp-${safeRunTag}-${crypto.randomBytes(3).toString('hex')}`.slice(0, 64);
       store.notePendingCall({ key: sessionKey, callId: activeCallId, purpose: 'prompt' });
@@ -2082,11 +2197,15 @@ function createQoderSandboxWriter(options = {}) {
         });
       }
 
-      // 将 SANDBOX_HOME/.qoder-cn/{projects,tasks} 回写到受保护会话目录并算散列封存
+      // 将 SANDBOX_HOME/.qoder-cn/{projects,tasks} 回写到受保护会话目录并先扫令牌脱敏后再算散列封存
       let sealedRecord;
       try {
         syncQoderSessionDirs({ srcDir: sandboxQoderDir, dstDir: sessionDataDir, cleanDst: true });
-        sealedRecord = store.sealSession({ key: sessionKey, sessionDataDir });
+        sealedRecord = store.sealSession({
+          key: sessionKey,
+          sessionDataDir,
+          redactTokens: askServer ? [askServer.getAuthToken()] : [],
+        });
       } catch (sealErr) {
         return await finalizeAbnormalExit({
           reason: 'SEAL_FAILED',

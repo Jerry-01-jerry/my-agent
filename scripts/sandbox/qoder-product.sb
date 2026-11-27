@@ -288,3 +288,8 @@
 (allow network-outbound
   (remote ip (string-append "localhost:" (param "PROXY_PORT")))
 )
+(if (param "MCP_PORT")
+  (allow network-outbound
+    (remote ip (string-append "localhost:" (param "MCP_PORT")))
+  )
+)

@@ -178,6 +178,124 @@ function clone(value) {
   return value === null || value === undefined ? value : JSON.parse(JSON.stringify(value));
 }
 
+const O_NOFOLLOW = typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0;
+
+function escapeRegExp(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// 封存会话目录前扫描并脱敏 MCP Bearer 令牌残留（P6M §4.4 / P1-4）；无法扫描时拒绝封存。
+function scanAndRedactSessionDir(dir, tokens = [], { redact = true } = {}) {
+  if (typeof dir !== 'string' || !dir) fail('SESSION_TOKEN_SCAN_FAILED', 'sessionDataDir 必填');
+  const tokenList = [...new Set((Array.isArray(tokens) ? tokens : [tokens])
+    .filter((t) => typeof t === 'string' && t.length >= 16))];
+  const findings = [];
+  let scannedFiles = 0;
+  let redactedFiles = 0;
+  let totalHits = 0;
+
+  let rootSt;
+  try {
+    rootSt = fs.lstatSync(dir);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return { scannedFiles: 0, redactedFiles: 0, totalHits: 0, findings };
+    fail('SESSION_TOKEN_SCAN_FAILED', `无法读取会话目录 ${dir}: ${err.code || err.message}`);
+  }
+  if (rootSt.isSymbolicLink() || !rootSt.isDirectory()) {
+    fail('SESSION_TOKEN_SCAN_FAILED', `会话目录非真实目录: ${dir}`);
+  }
+
+  const patterns = [];
+  for (const tok of tokenList) {
+    patterns.push(new RegExp(escapeRegExp(tok), 'g'));
+    const enc = encodeURIComponent(tok);
+    if (enc !== tok) patterns.push(new RegExp(escapeRegExp(enc), 'g'));
+    const b64 = Buffer.from(tok, 'utf8').toString('base64');
+    patterns.push(new RegExp(escapeRegExp(b64), 'g'));
+  }
+
+  const walk = (absDir, relPrefix) => {
+    let names;
+    try {
+      names = fs.readdirSync(absDir).sort();
+    } catch (err) {
+      fail('SESSION_TOKEN_SCAN_FAILED', `无法列出目录 ${relPrefix || '.'}: ${err.code || err.message}`);
+    }
+    for (const name of names) {
+      const full = path.join(absDir, name);
+      const rel = relPrefix ? `${relPrefix}/${name}` : name;
+      let st;
+      try {
+        st = fs.lstatSync(full);
+      } catch (err) {
+        fail('SESSION_TOKEN_SCAN_FAILED', `无法 stat ${rel}: ${err.code || err.message}`);
+      }
+      if (st.isSymbolicLink()) {
+        fail('SESSION_TOKEN_SCAN_FAILED', `会话目录内禁止符号链接: ${rel}`);
+      }
+      if (st.isDirectory()) {
+        walk(full, rel);
+      } else if (st.isFile()) {
+        if (st.nlink > 1) {
+          fail('SESSION_TOKEN_SCAN_FAILED', `会话目录内禁止硬链接: ${rel}`);
+        }
+        let text;
+        let fd;
+        try {
+          fd = fs.openSync(full, fs.constants.O_RDONLY | O_NOFOLLOW);
+          const fst = fs.fstatSync(fd);
+          if (!fst.isFile() || fst.nlink > 1) {
+            fail('SESSION_TOKEN_SCAN_FAILED', `会话条目非常规文件: ${rel}`);
+          }
+          text = fs.readFileSync(fd, 'utf8');
+        } catch (err) {
+          if (err && err.code === 'SESSION_TOKEN_SCAN_FAILED') throw err;
+          fail('SESSION_TOKEN_SCAN_FAILED', `无法扫描文件 ${rel}: ${err.code || err.message}`);
+        } finally {
+          if (fd !== undefined) { try { fs.closeSync(fd); } catch (_) {} }
+        }
+        scannedFiles += 1;
+
+        let fileHits = 0;
+        let nextText = text;
+        for (const re of patterns) {
+          const matches = nextText.match(re);
+          if (matches && matches.length > 0) {
+            fileHits += matches.length;
+            nextText = nextText.replace(re, '[REDACTED_MCP_TOKEN]');
+          }
+        }
+        if (fileHits > 0) {
+          totalHits += fileHits;
+          findings.push({ relPath: rel, count: fileHits });
+          if (redact) {
+            const tmp = `${full}.redact-${crypto.randomBytes(6).toString('hex')}`;
+            let outFd;
+            try {
+              outFd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW, 0o600);
+              fs.writeFileSync(outFd, nextText, 'utf8');
+              fs.fsyncSync(outFd);
+            } finally {
+              if (outFd !== undefined) { try { fs.closeSync(outFd); } catch (_) {} }
+            }
+            fs.renameSync(tmp, full);
+            fs.chmodSync(full, 0o600);
+            for (const re of patterns) {
+              if (re.test(nextText)) fail('SESSION_TOKEN_SCAN_FAILED', `脱敏后仍检测到令牌残留: ${rel}`);
+            }
+            redactedFiles += 1;
+          }
+        }
+      } else {
+        fail('SESSION_TOKEN_SCAN_FAILED', `会话目录内出现非常规文件: ${rel}`);
+      }
+    }
+  };
+
+  walk(dir, '');
+  return { scannedFiles, redactedFiles, totalHits, findings };
+}
+
 // ---------------------------------------------------------------- 索引存储
 
 function openSessionStore(options = {}) {
@@ -426,12 +544,15 @@ function openSessionStore(options = {}) {
       return clone(record);
     },
 
-    sealSession({ key, sessionDataDir } = {}) {
+    sealSession({ key, sessionDataDir, redactTokens = [] } = {}) {
       const { record, keyId } = mustRecord(key);
       const dir = sessionDataDir || record.sessionDataDir;
       if (!dir) fail('INVALID_ARGUMENT', 'sessionDataDir 必填');
       if (record.state === 'quarantined' || record.state === 'invalidated-pending') {
         fail('SESSION_INVALIDATED', `会话已失效: ${keyId}`);
+      }
+      if (Array.isArray(redactTokens) && redactTokens.some((t) => typeof t === 'string' && t.length > 0)) {
+        scanAndRedactSessionDir(dir, redactTokens, { redact: true });
       }
       const hash = computeSessionDirHash(dir);
       record.sessionDataDir = dir;
@@ -823,6 +944,7 @@ module.exports = {
   QODER_1_1_96_ADMISSION,
   makeSessionKey,
   computeSessionDirHash,
+  scanAndRedactSessionDir,
   rebuildFromFrozenStaging,
   registerDefaultQoderAdmissions,
   openSessionStore,

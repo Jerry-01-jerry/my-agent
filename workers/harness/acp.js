@@ -5,8 +5,8 @@
 //   initialize / session/new / session/load / session/prompt / session/cancel，
 // 以及 agent → client 的 session/update 通知与 session/request_permission 请求。
 //
-// 安全增量（docs/round9-phase2-arch.md §2.1）：
-//   · 只允许 0 或 1 个 stdio MCP 服务，名字必须是 my_agent，工具只放行 my_agent_ask
+// 安全增量（docs/round9-phase2-arch.md §2.1、docs/review-r9-p6m.md §4.4）：
+//   · 只允许 0 或 1 个 MCP 服务（A1：宿主 127.0.0.1 HTTP 服务；L3 兼容：stdio），名字必须是 my_agent，工具只放行 my_agent_ask
 //   · 逐条回答 session/request_permission，默认选项是拒绝项，不扩大授权
 //   · 加载历史必须零副作用：重放里出现写类 tool_call 帧即判历史污染，直接失败
 //   · 取消后到达的迟到帧一律丢弃并计数，不投递给调用方
@@ -68,15 +68,80 @@ function assertText(text, label, maxBytes = MAX_TEXT_BYTES) {
   if (Buffer.byteLength(text, 'utf8') > maxBytes) fail('INVALID_ARGUMENT', `${label} 超过 ${maxBytes} 字节`);
 }
 
-function assertMcpSurface(mcpServers) {
+function redactBearerTokens(text) {
+  return String(text || '').replace(/\bBearer\s+[0-9a-f]{32,}\b/gi, 'Bearer [REDACTED_MCP_TOKEN]');
+}
+
+function assertMcpSurface(mcpServers, { allowStdio = true } = {}) {
   const list = mcpServers === undefined || mcpServers === null ? [] : mcpServers;
   if (!Array.isArray(list)) fail('ACP_MCP_SURFACE_REJECTED', 'mcpServers 必须是数组');
   if (list.length > 1) fail('ACP_MCP_SURFACE_REJECTED', `只允许一个 MCP 服务，实际 ${list.length} 个`);
   if (list.length === 0) return [];
   const server = list[0];
-  if (!server || typeof server !== 'object') fail('ACP_MCP_SURFACE_REJECTED', 'MCP 服务必须是对象');
+  if (!server || typeof server !== 'object' || Array.isArray(server)) {
+    fail('ACP_MCP_SURFACE_REJECTED', 'MCP 服务必须是对象');
+  }
   if (server.name !== MCP_SERVER_NAME) fail('ACP_MCP_SURFACE_REJECTED', `MCP 服务名必须是 ${MCP_SERVER_NAME}`);
-  if (server.type !== 'stdio') fail('ACP_MCP_SURFACE_REJECTED', 'MCP 服务必须是 stdio');
+
+  if (server.type === 'http') {
+    const allowedKeys = new Set(['name', 'type', 'url', 'headers', 'tools']);
+    for (const k of Object.keys(server)) {
+      if (!allowedKeys.has(k)) fail('ACP_MCP_SURFACE_REJECTED', `HTTP MCP 包含未放行字段: ${k}`);
+    }
+    if (typeof server.url !== 'string' || !server.url) {
+      fail('ACP_MCP_SURFACE_REJECTED', 'HTTP MCP 缺少 url');
+    }
+    let parsed;
+    try {
+      parsed = new URL(server.url);
+    } catch (_) {
+      fail('ACP_MCP_SURFACE_REJECTED', 'HTTP MCP url 非法');
+    }
+    const portNum = Number(parsed.port);
+    if (
+      parsed.protocol !== 'http:'
+      || parsed.hostname !== '127.0.0.1'
+      || parsed.username
+      || parsed.password
+      || parsed.search
+      || parsed.hash
+      || parsed.pathname !== '/mcp'
+      || !Number.isInteger(portNum)
+      || portNum < 1024
+      || portNum > 65535
+      || server.url !== `http://127.0.0.1:${portNum}/mcp`
+    ) {
+      fail('ACP_MCP_SURFACE_REJECTED', 'HTTP MCP url 必须严格为 http://127.0.0.1:<1024-65535>/mcp');
+    }
+    if (!Array.isArray(server.headers) || server.headers.length !== 1) {
+      fail('ACP_MCP_SURFACE_REJECTED', 'HTTP MCP headers 必须仅含单个 Authorization Bearer 头');
+    }
+    const hdr = server.headers[0];
+    if (!hdr || typeof hdr !== 'object' || Array.isArray(hdr)) {
+      fail('ACP_MCP_SURFACE_REJECTED', 'HTTP MCP header 必须是对象');
+    }
+    const hdrKeys = Object.keys(hdr).sort();
+    if (hdrKeys.length !== 2 || hdrKeys[0] !== 'name' || hdrKeys[1] !== 'value') {
+      fail('ACP_MCP_SURFACE_REJECTED', 'HTTP MCP header 字段必须仅为 name/value');
+    }
+    if (hdr.name !== 'Authorization' || typeof hdr.value !== 'string' || !/^Bearer [0-9a-f]{64}$/.test(hdr.value)) {
+      fail('ACP_MCP_SURFACE_REJECTED', 'HTTP MCP Authorization 必须是 256 位 hex Bearer 令牌');
+    }
+    if (server.tools !== undefined) {
+      if (!Array.isArray(server.tools) || server.tools.length !== 1 || server.tools[0] !== ALLOWED_MCP_TOOLS[0]) {
+        fail('ACP_MCP_SURFACE_REJECTED', 'MCP 工具白名单只允许 my_agent_ask');
+      }
+    }
+    return [{
+      type: 'http',
+      name: MCP_SERVER_NAME,
+      url: server.url,
+      headers: [{ name: 'Authorization', value: hdr.value }],
+    }];
+  }
+
+  if (server.type !== 'stdio') fail('ACP_MCP_SURFACE_REJECTED', 'MCP 服务类型必须是 http 或 stdio');
+  if (!allowStdio) fail('ACP_MCP_SURFACE_REJECTED', '当前目标不允许 stdio MCP 服务');
   if (typeof server.command !== 'string' || !server.command) fail('ACP_MCP_SURFACE_REJECTED', 'MCP 服务缺少 command');
   if (server.args !== undefined && !Array.isArray(server.args)) fail('ACP_MCP_SURFACE_REJECTED', 'MCP args 必须是数组');
   const tools = server.tools === undefined ? [] : server.tools;
@@ -594,6 +659,7 @@ function createAcpClient(options = {}) {
     cancelTimeoutHard = true,
     permissionPolicy = null,
     onPermissionDecision = null,
+    allowStdioMcp = true,
   } = options;
   if (!transport || typeof transport.write !== 'function') fail('INVALID_ARGUMENT', 'transport.write 必填');
 
@@ -755,7 +821,7 @@ function createAcpClient(options = {}) {
     const error = msg.error;
     if (error) {
       settle(msg.id, (entry) => entry.reject(makeError(
-        `${entry.method} 失败: ${error.message || 'agent error'}`,
+        `${entry.method} 失败: ${redactBearerTokens(error.message || 'agent error')}`,
         'ACP_AGENT_ERROR',
         { rpcCode: error.code, data: error.data === undefined ? null : error.data })));
       return;
@@ -785,6 +851,9 @@ function createAcpClient(options = {}) {
         agentInfo = {
           protocolVersion: result.protocolVersion,
           loadSession: result.agentCapabilities ? result.agentCapabilities.loadSession === true : false,
+          mcpCapabilities: result.agentCapabilities && result.agentCapabilities.mcpCapabilities
+            ? result.agentCapabilities.mcpCapabilities
+            : null,
           name: (result.agentInfo && result.agentInfo.name) || 'unknown',
           version: (result.agentInfo && result.agentInfo.version) || null,
         };
@@ -799,7 +868,7 @@ function createAcpClient(options = {}) {
     newSession({ cwd, mcpServers } = {}) {
       if (!initialized) fail('ACP_NOT_INITIALIZED', '必须先 initialize');
       if (typeof cwd !== 'string' || !cwd) fail('INVALID_ARGUMENT', 'cwd 必填');
-      const servers = assertMcpSurface(mcpServers);
+      const servers = assertMcpSurface(mcpServers, { allowStdio: allowStdioMcp });
       return request('session/new', { cwd, mcpServers: servers }).then((result) => {
         if (!result || typeof result.sessionId !== 'string' || !result.sessionId) {
           fail('ACP_PROTOCOL_ERROR', 'session/new 没有返回 sessionId');
@@ -815,7 +884,7 @@ function createAcpClient(options = {}) {
       if (agentInfo && agentInfo.loadSession !== true) {
         fail('ACP_LOAD_UNSUPPORTED', '该 agent 未声明 loadSession 能力');
       }
-      const servers = assertMcpSurface(mcpServers);
+      const servers = assertMcpSurface(mcpServers, { allowStdio: allowStdioMcp });
       loading = { sessionId, replayedUpdates: [], violation: null };
       const state = loading;
       return request('session/load', { sessionId, cwd, mcpServers: servers })

@@ -1048,6 +1048,7 @@ async function main() {
   await require('./r9-ui3').runR9Ui3Tests(test);
   await require('./r9-w6f').runR9W6fTests(test);
   await require('./r9-session-qoder').runR9SessionQoderTests(test);
+  await require('./r9-ask-server').runR9AskServerTests(test);
 
   // 还原环境变量
   for (const [k, v] of Object.entries(savedEnv)) {

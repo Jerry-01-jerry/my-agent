@@ -570,6 +570,7 @@ function redactProxyCredentials(text, credentials = []) {
   // 通用兜底：URL 内嵌 user:pass@host 与 Proxy-Authorization / Authorization Basic/Bearer 头
   out = out.replace(/(https?:\/\/[^/\s:@]+):([^@\s/]+)@/gi, '$1:[REDACTED_PROXY_CRED]@');
   out = out.replace(/(Proxy-Authorization|Authorization)\s*:\s*(Basic|Bearer)\s+[A-Za-z0-9+/=._-]+/gi, '$1: $2 [REDACTED_PROXY_AUTH]');
+  out = out.replace(/(\bBearer\s+)[0-9a-f]{32,}\b/gi, '$1[REDACTED_MCP_TOKEN]');
   return out;
 }
 
@@ -1115,6 +1116,9 @@ function createSandboxLauncher(launcherOpts = {}) {
       limits = {},
       handleTtlMs = DEFAULT_HANDLE_TTL_MS,
       baseProfilePath = undefined,
+      askServer = null,
+      mcpPort = null,
+      redactTokens = [],
     } = spec;
 
     // ⑤ 强制 requireAuth 与连接/排队上限联动（R9-H 遗留）
@@ -1197,6 +1201,26 @@ function createSandboxLauncher(launcherOpts = {}) {
       ...(dial ? { dial } : {}),
     });
 
+    let effectiveMcpPort = null;
+    let mcpToken = null;
+    if (askServer !== null && askServer !== undefined) {
+      if (
+        typeof askServer !== 'object'
+        || !Number.isInteger(askServer.port)
+        || askServer.port < 1024
+        || askServer.port > 65535
+        || typeof askServer.revoke !== 'function'
+        || typeof askServer.close !== 'function'
+        || typeof askServer.getAuthToken !== 'function'
+      ) {
+        throw makeError('Invalid askServer in launcher spec', 'INVALID_ASK_SERVER');
+      }
+      effectiveMcpPort = askServer.port;
+      mcpToken = askServer.getAuthToken();
+    } else if (mcpPort !== null && mcpPort !== undefined) {
+      effectiveMcpPort = mcpPort;
+    }
+
     const handleId = 'r9-' + crypto.randomBytes(12).toString('hex');
     const profilePath = path.join(stRes.path, `qoder-${handleId}.sb`);
     let proxyPort;
@@ -1211,6 +1235,7 @@ function createSandboxLauncher(launcherOpts = {}) {
         projectDir: rpProjectDir,
         sandboxTmp: stRes.path,
         proxyPort,
+        ...(effectiveMcpPort !== null ? { mcpPort: effectiveMcpPort } : {}),
         ...(baseProfilePath ? { baseProfilePath } : {}),
         outputPath: profilePath,
       });
@@ -1242,6 +1267,7 @@ function createSandboxLauncher(launcherOpts = {}) {
       trustFakeIp: trustFakeIp === true,
       requireAuth: true,
       proxyPort,
+      mcpPort: effectiveMcpPort,
       dirIdentities: generated.dirIdentities,
     }));
 
@@ -1262,6 +1288,10 @@ function createSandboxLauncher(launcherOpts = {}) {
       limits: effectiveLimits,
       proxy,
       proxyPort,
+      askServer: askServer || null,
+      mcpPort: effectiveMcpPort,
+      mcpToken,
+      redactTokens: Array.isArray(redactTokens) ? redactTokens.filter((t) => typeof t === 'string' && t) : [],
       profilePath,
       sbArgs: Object.freeze([...generated.sbArgs]),
       dirIdentities: generated.dirIdentities,
@@ -1482,8 +1512,11 @@ function createSandboxLauncher(launcherOpts = {}) {
       rec.wallTimer = null;
     }
 
-    // ⑦ 第一步：先撤销代理（立刻切断所有活跃隧道，但保持监听并拒绝新连接，防止端口被抢占）
+    // ⑦ 第一步：先撤销代理与反问监听（立刻切断所有活跃连接，但保持监听并拒绝新请求，防止端口被抢占）
     rec.proxy.revoke();
+    if (rec.askServer) {
+      try { rec.askServer.revoke(); } catch (_) {}
+    }
 
     // 第二步：终止并等待整个进程组退出
     if (rec.child && rec.running) {
@@ -1499,6 +1532,12 @@ function createSandboxLauncher(launcherOpts = {}) {
     if (scan.passed) {
       rec.stopped = true;
       await rec.proxy.close();
+      if (rec.askServer) {
+        if (typeof rec.askServer.markOrphanScanPassed === 'function') {
+          rec.askServer.markOrphanScanPassed();
+        }
+        await rec.askServer.close();
+      }
       rec.portReleased = true;
       return {
         stopped: true,
@@ -1554,7 +1593,12 @@ function createSandboxLauncher(launcherOpts = {}) {
 
   function readSanitizedLogs(handle, opts = {}) {
     const rec = requireRecord(handle);
-    const creds = [rec.proxy.credential, ...(Array.isArray(opts.credentials) ? opts.credentials : [])].filter(Boolean);
+    const creds = [
+      rec.proxy.credential,
+      rec.mcpToken,
+      ...(rec.redactTokens || []),
+      ...(Array.isArray(opts.credentials) ? opts.credentials : []),
+    ].filter(Boolean);
     return readSandboxLogsSanitized(rec.rpSandboxHome, { ...opts, credentials: creds });
   }
 
@@ -1570,12 +1614,20 @@ function createSandboxLauncher(launcherOpts = {}) {
     } else if (!rec.portReleased) {
       rec.proxy.revoke();
       await rec.proxy.close();
+      if (rec.askServer) {
+        rec.askServer.revoke();
+        if (typeof rec.askServer.markOrphanScanPassed === 'function') rec.askServer.markOrphanScanPassed();
+        await rec.askServer.close({ force: true });
+      }
       rec.portReleased = true;
     }
 
     if (rec.launched && !rec.orphanCheckPassed) {
       if (forceReleasePort) {
         await rec.proxy.close();
+        if (rec.askServer) {
+          await rec.askServer.close({ force: true });
+        }
         rec.portReleased = true;
       } else {
         // F-P2-7：孤儿未清前不释放端口，也不删除句柄记录以便再次 stopAndWait / dispose
