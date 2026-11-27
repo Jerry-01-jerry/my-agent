@@ -35,6 +35,9 @@ const HTTP_TIMEOUT_MS = 8000;
 const CODEX_PROBE_TIMEOUT_MS = 6000;
 const CNY_WARN_THRESHOLD = 1;
 const CODEX_WARN_PERCENT = 80;
+const NEAR_RESET_FIVE_HOUR_MS = 60 * 60 * 1000;
+const NEAR_RESET_WEEKLY_MS = 24 * 60 * 60 * 1000;
+const NEAR_RESET_SURPLUS_PERCENT = 20;
 const ALL_PROVIDER_IDS = ['deepseek', 'openai', 'kimi', 'gemini', 'doubao', 'qoder', 'codebuddy', 'zhipu', 'kiro', 'autoclaw', 'copilot'];
 const ESTIMATED_PROVIDER_IDS = new Set(['gemini', 'doubao', 'qoder', 'codebuddy', 'zhipu', 'kiro', 'autoclaw', 'copilot']);
 const API_PROBE_CHANNELS = new Set(['deepseek', 'kimi', 'openai_codex']);
@@ -417,6 +420,151 @@ async function probeCodexRateLimits({
       }
     });
   });
+}
+
+// ── 额度参考表视图 ──────────────────────────────────────────────────────────
+
+function formatBalanceDisplay(amount, currency) {
+  if (typeof amount !== 'number' || !Number.isFinite(amount)) return '未知';
+  if (currency === 'CNY') return `¥${amount.toFixed(2)}`;
+  if (currency === 'USD') return `$${amount.toFixed(2)}`;
+  return currency ? `${amount} ${currency}` : String(amount);
+}
+
+/**
+ * Builds the leader-facing quota reference view from a public quota snapshot.
+ * Unknown balances and estimated channels are kept strictly as null (never coerced to 0).
+ */
+function buildQuotaReferenceView(snapshot, { nowTs = snapshot?.updatedAt ?? Date.now() } = {}) {
+  const providers = {};
+  const sourceProviders = (snapshot && snapshot.providers) || {};
+
+  for (const [id, p] of Object.entries(sourceProviders)) {
+    if (!p || typeof p !== 'object') continue;
+    const cooldown = p.cooldown || null;
+    const base = {
+      id,
+      source: p.source,
+      status: p.status,
+      stale: Boolean(p.stale),
+      fetchedAt: p.fetchedAt ?? null,
+      cooldownBlocked: Boolean(cooldown && cooldown.blocked),
+      recoveryText: cooldown ? cooldown.recoveryText : null,
+    };
+
+    if (id === 'deepseek' || id === 'kimi') {
+      if (p.status === 'ok' && typeof p.amount === 'number' && Number.isFinite(p.amount)) {
+        const unit = p.currency === 'CNY' ? 'cny_fen' : p.currency === 'USD' ? 'usd_cent' : null;
+        providers[id] = {
+          ...base,
+          balanceKind: p.stale ? 'stale' : 'realtime',
+          amount: p.amount,
+          amountMinor: unit ? Math.round(p.amount * 100) : null,
+          currency: p.currency || null,
+          unit,
+          isAvailable: typeof p.isAvailable === 'boolean' ? p.isAvailable : null,
+          resetAtMs: cooldown ? (cooldown.resetAt ?? cooldown.retryAt ?? null) : null,
+          nearResetWithSurplus: false,
+          suggestion: null,
+          displayBalance: formatBalanceDisplay(p.amount, p.currency),
+        };
+      } else {
+        providers[id] = {
+          ...base,
+          balanceKind: 'unknown',
+          amount: null,
+          amountMinor: null,
+          currency: null,
+          unit: null,
+          isAvailable: typeof p.isAvailable === 'boolean' ? p.isAvailable : null,
+          resetAtMs: cooldown ? (cooldown.resetAt ?? cooldown.retryAt ?? null) : null,
+          nearResetWithSurplus: false,
+          suggestion: null,
+          displayBalance: '未知',
+        };
+      }
+      continue;
+    }
+
+    if (id === 'openai') {
+      if (p.status === 'ok' && (p.fiveHour || p.weekly)) {
+        const fiveHourRem = p.fiveHour && typeof p.fiveHour.usedPercent === 'number'
+          ? Math.max(0, Math.round((100 - p.fiveHour.usedPercent) * 10) / 10)
+          : null;
+        const weeklyRem = p.weekly && typeof p.weekly.usedPercent === 'number'
+          ? Math.max(0, Math.round((100 - p.weekly.usedPercent) * 10) / 10)
+          : null;
+        const fiveHourResetAtMs = p.fiveHour?.resetsAtMs ?? null;
+        const weeklyResetAtMs = p.weekly?.resetsAtMs ?? null;
+        const futureResets = [fiveHourResetAtMs, weeklyResetAtMs].filter((t) => typeof t === 'number' && t > nowTs);
+        const resetAtMs = futureResets.length > 0 ? Math.min(...futureResets) : null;
+        const near5h = fiveHourRem !== null && fiveHourRem >= NEAR_RESET_SURPLUS_PERCENT
+          && typeof fiveHourResetAtMs === 'number' && fiveHourResetAtMs > nowTs
+          && (fiveHourResetAtMs - nowTs) <= NEAR_RESET_FIVE_HOUR_MS;
+        const nearWeekly = weeklyRem !== null && weeklyRem >= NEAR_RESET_SURPLUS_PERCENT
+          && typeof weeklyResetAtMs === 'number' && weeklyResetAtMs > nowTs
+          && (weeklyResetAtMs - nowTs) <= NEAR_RESET_WEEKLY_MS;
+        const nearResetWithSurplus = Boolean(near5h || nearWeekly);
+        const parts = [];
+        if (fiveHourRem !== null) parts.push(`5h余 ${fiveHourRem}%`);
+        if (weeklyRem !== null) parts.push(`周余 ${weeklyRem}%`);
+        providers[id] = {
+          ...base,
+          balanceKind: p.stale ? 'stale' : 'realtime',
+          amount: null,
+          amountMinor: null,
+          currency: null,
+          unit: 'calls',
+          fiveHourRemainingPercent: fiveHourRem,
+          weeklyRemainingPercent: weeklyRem,
+          fiveHourResetAtMs,
+          weeklyResetAtMs,
+          resetAtMs,
+          nearResetWithSurplus,
+          suggestion: nearResetWithSurplus ? '临近重置且有剩余额度，建议可开高档' : null,
+          displayBalance: parts.join(' / ') || '未知',
+        };
+      } else {
+        providers[id] = {
+          ...base,
+          balanceKind: 'unknown',
+          amount: null,
+          amountMinor: null,
+          currency: null,
+          unit: 'calls',
+          fiveHourRemainingPercent: null,
+          weeklyRemainingPercent: null,
+          fiveHourResetAtMs: null,
+          weeklyResetAtMs: null,
+          resetAtMs: null,
+          nearResetWithSurplus: false,
+          suggestion: null,
+          displayBalance: '未知',
+        };
+      }
+      continue;
+    }
+
+    providers[id] = {
+      ...base,
+      balanceKind: 'estimated',
+      amount: null,
+      amountMinor: null,
+      currency: null,
+      unit: null,
+      todayCalls: typeof p.todayCalls === 'number' ? p.todayCalls : null,
+      last429At: p.last429At ?? null,
+      resetAtMs: cooldown ? (cooldown.resetAt ?? cooldown.retryAt ?? null) : null,
+      nearResetWithSurplus: false,
+      suggestion: null,
+      displayBalance: '估算',
+    };
+  }
+
+  return {
+    updatedAt: nowTs,
+    providers,
+  };
 }
 
 // ── 额度服务工厂 ────────────────────────────────────────────────────────────
@@ -1335,6 +1483,7 @@ function createQuotaService(deps = {}) {
     refreshForConfirmCard,
     getConfirmCardWarnings,
     getPublicSnapshot,
+    getReferenceQuotaView: (nowTs = clock()) => buildQuotaReferenceView(getPublicSnapshot(nowTs), { nowTs }),
     clock,
   };
 }
@@ -1351,6 +1500,9 @@ module.exports = {
   MIN_POLL_INTERVAL_MS,
   CNY_WARN_THRESHOLD,
   CODEX_WARN_PERCENT,
+  NEAR_RESET_FIVE_HOUR_MS,
+  NEAR_RESET_WEEKLY_MS,
+  NEAR_RESET_SURPLUS_PERCENT,
   isAllowedBalanceHost,
   channelKeyOf,
   localDateKey,
@@ -1361,6 +1513,7 @@ module.exports = {
   fetchKimiBalance,
   extractCodexRateLimitBuckets,
   probeCodexRateLimits,
+  buildQuotaReferenceView,
   createQuotaService,
   setQuotaObserver,
   getQuotaObserver,

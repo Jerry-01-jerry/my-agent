@@ -1076,3 +1076,11 @@ getKiroAvailability({ binFinder: () => ${JSON.stringify(fakeWhoami)} }).then((r)
 }
 
 module.exports = { runRound7dTests };
+
+if (require.main === module) {
+  const { test } = require('node:test');
+  runRound7dTests(test).catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}

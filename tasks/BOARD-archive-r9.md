@@ -71,3 +71,35 @@
 | （规划）负责人听懂人话 | — | — | 老板 11-26 23:46：「负责人一定要有拆分任务、理解任务的能力，要听懂人话，用户的话可能很绕」。归入「负责人自主度」阶段（二期之后），不插队。设计草案（老板 11-26 23:54 修正：「问多了人会烦，怎么合理拆分是做项目的该考虑的，不是用户」）：① 默认不问、不让用户确认复述，负责人自己读项目+画像后直接拆；② 只有「猜错代价大」（两种理解会做出完全不同的东西、或涉及删除/花钱）时才问，最多 1 个选择题；其余小歧义自己取合理默认并在确认卡折叠区记一句假设；③ 老板画像：本机偏好文件，负责人静默读、被纠正后静默记一条，用户想看才看；④ 拆分理由写进确认卡折叠区（默认收起），给复核/日志用，不要求用户看；⑤ 拆分质量靠我们做：用 bakeoff 式合成题测「绕的需求」拆得对不对。安全规则不变：聊天文字永不被解析成指令，只有点了确认卡的才执行；删除/花钱等硬规则照旧必问 | — | — | 规划 | — |
 | R9 一期接线（总表，已拆成 R9-W1–W6，不单独派） | — | — | Muse 记录的接线必须项（R9-F 产出，开行时写进任务）：启动器参数校验（PROJECT_DIR 必须是 app 创建的副本根、在 app 数据目录内、0700、属主、不与 ~/.qoder-cn 重叠，F-P2-10）；停止后冻结到宿主私有暂存（拒符号链接/硬链接、算散列），之后只读暂存（F-P1-6）；测试只在 test-runner.sb 里跑、测试命令取已验收基线的 package.json、宿主不在候选副本里跑 git（F-P0-1 A）；候选 diff 含可执行配置类文件（package.json scripts、*.config.*、Makefile、.github/workflows 等）一律上确认卡由老板点头（F-P0-1 B）；发布前凭证字面量扫描（F-P1-5）；大小写折叠 + NFC/NFD 归一化的受保护路径发布闸门（F-P1-1）；Fake-IP TUN 检测 + 老板一次性信任开关 + 变化即撤销（D2，F-P1-4③；不做则 Qoder 在老板本机不可用）；requireAuth 按 R9-G 的 X5 实测定（Bun 会发就开，不会发则关并在确认卡/日志写明「靠单端口 profile 隔离」）；ulimit 进程数/文件大小/CPU + 墙钟限时（F-P2-5）；每次启动重建 SANDBOX_HOME 符号链接并校验（F-P2-6）；撤销后端口保持拒绝直到孤儿扫描通过（F-P2-7）；显式传 --permission-mode、工具白名单、--disallowed-tools 去掉 mcp_*（F-P3-6）；确认卡写明「发布后老板自己运行代码」的残余风险；**（11-26 12:47 补）requireAuth 已定开启**（R9-G X5 实测 Bun 会发 Proxy-Authorization），宿主读 SANDBOX_HOME 日志前先脱敏代理凭证；在新 qoder-product.sb 下重跑一次 V11 真实调用（R9-D2 跑的是旧 sb）；探针加一条：启动参数若放宽 Qoder 权限层则拒绝启动（R9-D2 发现 .auth 防读靠 CLI 权限层） | — | R9-G3 | 已拆成 R9-W1–W6（11-26 14:25），本行只作清单 | — |
 | R9（规划） | 待定 | 待定 | **成员 harness 化**（老板 11-25 00:35：不要只是几个子 agent，要像 harness 那样既能独立处理问题、又能接调度）。每家用它自己的官方 harness 当完整员工：GPT=Codex CLI，DeepSeek=DSH，Kimi=Kimi Code CLI，Qwen=Qoder CLI，腾讯=CodeBuddy，Copilot CLI，Claude=Kiro（若装）。① 两种接活方式：负责人派子任务；老板在项目群里 @ 某人直接派，它自己读代码/改/跑测试独立干完。② 安全由 my-agent 统一兜底，不靠各家自己的开关：非 Codex 的 CLI 在 macOS sandbox-exec 里跑，只读写项目文件夹、网络按 R8-E 域名放行；快照+撤销、写手≠复核厂商不变。③ 每家先过「读取范围真机测试」再开写手权限。④ 复核员也用 harness 只读模式（能翻文件、跑测试、不能改），等 R8 原生对照数据。⑤ **不再是一次性子 agent（老板 11-25 23:07：「感觉这是子 agent 的流程，不像 harness」）**：现在写手是 `codex exec --ephemeral` 跑完就退、不留会话，复核员只拿到脱敏 diff。R9 要求：a) 每个成员在每个项目里有**持久会话**（用各家 CLI 自己的 resume/会话续接），跨子任务记得自己做过什么；b) 成员自己决定怎么干（读哪些文件、跑几次测试、分几步），负责人只给目标和验收标准；c) 成员可以**反问**：拿不准时回「阻塞+问题」给负责人或老板，不硬干完交差；d) 群聊里可 @ 任一成员，老板能直接跟它多轮对话；e) 成员工作笔记写进项目内 `.my-agent/members/<厂商>.md`，下次接活先读；f) 持久会话/反问/取消优先走 **ACP 标准协议**（`qodercli --acp`、`kimi acp`、`dsh --profile acp`、`copilot --acp --stdio`，见 docs/reference-cases.md），不每家手写 resume；R9-A 顺带记录沙盒里 ACP 模式能否启动。安全线不变。先做可行性：sandbox-exec 包一家 CLI（Qoder 或 CodeBuddy）能否正常登录和工作 | 待定 | R8-E | 规划（Muse 待写 brief；老板 11-25 12:59 定：按原计划顺序 R8-A3 → R8 重跑 → R8-D → R8-E → R9 → 多 AI 讨论 → MCP → 界面，不因校赛改顺序） | — |
+
+## R9 第二批完成行（11-27 23:35 归档，摘要）
+
+原文完整版在 11-27 23:35 之前最后一次 git 提交里的 `tasks/BOARD.md`（GitHub 网页看该文件历史即可），细节以各行交付文件为准。下面只留结论。
+
+| 行 | 谁 · 模型 | 结论（Muse 验收） |
+|---|---|---|
+| R9-L4G | Codex · GPT-6.2 Sol · 中 | Muse 11-27 13:27：红 20/5→绿 25/0、闸门接线定向 2/9→11/0、变异 9/9 被捕获；npm test 446、集成 42+7；files.js:787 includeHostMeta 默认 false、snapshot.js:196/:487 传 true；改动并入 L8-R 异厂复核 |
+| R9-L7F | Codex · GPT-6.2 Sol · 中 | Muse 11-27 16:01：专项红 4/8→绿 14/0，变异 6 项均红；npm test 452、集成 42+7；index.js:165 ASK_A1_OPEN=false、run.js:279 实验开关关时仍 UNINTEGRATED_WORKER；真实调用 0；并入 L8-R 异厂复核 |
+| R9-L8 | Antigravity · Orchestrator (Neon) + Executor Hydrogen High | Muse 11-27 16:49：专项红 0/6→绿 6/0；npm test 469、集成 43+7（新增双窗用例）；main.js:539 对 renderer 传入的 mcp/token 类键拒收；真实调用 0 |
+| R9-L8R | WorkBuddy · Kimi-K3.1-Pro → GLM-5.4 | Muse 11-27 17:22：不通过属实，P0×0/P1×1/P2×4/P3×4；Kimi 518.94 限频中断 + GLM-5.4 150.38 积分；修复归 R9-L8RF |
+| R9-L8RF | Codex · GPT-6.2 Sol · 中 | Muse 11-27 17:44：专项红 0/6→绿 8/0，npm test 477，集成 43+7，真实调用 0；member-views.js:252 已同步 questionRevision |
+| R9-L8RR | WorkBuddy · GLM-5.4 | Muse 11-27 17:56：通过，L8R 的 8 项真关闭；P2×1/P3×7；审计写失败即不停止属实，裁定选甲；139.99 积分；遗留归 R9-L8RG |
+| R9-L8RG | Codex · GPT-6.2 Sol · 中 | Muse 11-27 18:05：r9-l8rf 红 8/5→绿 13/0，npm test 482，集成 43+7；run.js:5896 审计失败只打 memberAuditPending、照常停止 |
+| R9-L8H | Codex · GPT-6.2 Sol · 中 | Muse 11-27 16:21：专项红 0/4→绿 5/0、r9-dispatch 14/14；npm test 457、集成 42+7；run.js 成为事件/证据库唯一持有者；真实调用 0 |
+| R9-L7H | Codex · GPT-6.2 Sol · 中 | Muse 11-27 16:33：专项红 0/5→绿 6/0，暂停放锁→别人发布→须重派、跨重开授权去重；npm test 463、集成 42+7；C 阶段仍休眠 |
+| R9-L7 | Codex · GPT-6.2 Sol · 中 | Muse 11-27 13:12：红 0/5→绿 8/8，npm test 427、集成 42+7；workers/index.js:166-174 准入不为真即不支持反问、mcpServers 恒为 [] |
+| R9-L7R | WorkBuddy · Kimi-K3.1-Pro | Muse 11-27 13:30：不通过属实，P0×0 P1×1 P2×2 P3×7；P1 → R9-L7F，P2-1 → R9-L7H |
+| R9-L6aA1 | Antigravity · Orchestrator (Neon) + Executor Hydrogen High | Muse 11-27 18:27：A1 宿主 MCP，红 0/8→绿 8/0，Z1–Z10 10/10 promptsSent=0，npm test 490，集成 43+7；sb SHA c84c99ed…（去掉末 5 行还原 709d05da…） |
+| R9-L6aAR | WorkBuddy · GLM-5.4 | Muse 11-27 18:42：通过，P0×0/P1×0/P2×4/P3×10，183.9 积分；问题归 L6aAF/L6aA2 |
+| R9-L6aAF | Antigravity · L6aA1 原对话 | Muse 11-27 19:00：先红 7/8 失败→绿 r9-ask-server 15/0；两道门禁变异各 1 条变红；npm test 497，集成 43+7 |
+| R9-L6aA2 | Antigravity · L6aA1 原对话 | Muse 11-27 19:10：R1 不通过 → **二期定格 C**（不支持反问）：qoderclicn 1.1.96 把 MCP 工具放进延迟加载目录，模型调不到；R3 安全全过 |
+| R10-A | Codex · GPT-6.2 Astra 极高（老板临时改档） | Muse 11-27 19:20：负责人自主度架构文档 28,151 字节，七节齐全；⑦ 五条全部按推荐裁定；挖出 Qoder 删除缺口 → R9-DEL |
+| R9-L9 | Antigravity · New Conversation | Muse 11-27 19:30：取证有效，acp-resume 未通过属实；根因 = 每次派工随机副本目录，CLI 按 cwd 找历史会话；promptsSent 2/4；开 L9F |
+| R9-L9F | Codex · GPT-6.2 Sol · 中 | Muse 11-27 19:48：副本路径改 copies/<keyId> + 排他锁 + 撤销删固定副本；npm test 504/0（跳 3 条 git 旧用例，后由规则 8 澄清） |
+| R9-L9b | Antigravity · L9 原对话 | Muse 11-27 20:22：路径修复有效，但 CLI 加载时重放历史 tool_call 触发安全门 → **二期定格 new-from-notes**；npm test 510/0 全量，集成 43+7 |
+| R9-L9R | WorkBuddy 第二个号 · Kimi-K3.1-Pro | Muse 11-27 22:20：不通过属实，P0×0 P1×2 P2×3 P3×3；273.12 积分；修复开 R9-L9RF |
+| R9-L9RF | Codex · GPT-6.2 Sol · 高 | Muse 11-27 22:40：1.1.96 强制 new-from-notes（旧准入文件也不开续接）、撤销/解绑清理会话且失败阻断派工、事件进单写者、清全部隔离目录、探针只看元数据；npm test 517/0/0，集成 43+7 |
+| R9-L9RR | WorkBuddy 第二个号 · Kimi-K3.1-Pro → GLM-5.4 | Muse 11-27 23:16：原问题关闭；新增 P2-N1（删除待处理标记写失败后重启会放行）属实；182.09 积分；修复开 R9-L9RG |
+| R9-L9RG | Codex · GPT-6.2 Sol · 中 | Muse 11-27 23:25：备用标记目录 deletions-fallback + 派工门禁双读、两处都失败报 SESSION_DELETE_INTENT_FAILED；先红 5/3→8/0，变异 2 条变红；npm test 520/0/0，集成 43+7 |
+| R9-DEL | Antigravity · New Conversation | Muse 11-27 19:45：闸门侧删除确认完成，先红 0/6→绿 6/6，变异 3 条变红；报出 qoder-writer 接线缺口 → DEL2 |
+| R9-DEL2 | Qoder CN · HungerG · High（试岗） | Muse 11-27 20:00：HungerG 试岗合格（0 Credits）；qoder-writer.js:546-547 生产路径补删除判据；r9-del 9/0，npm test 507 |

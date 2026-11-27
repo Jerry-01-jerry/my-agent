@@ -1275,3 +1275,11 @@ async function runLeaderTests(test) {
 }
 
 module.exports = { runLeaderTests };
+
+if (require.main === module) {
+  const { test } = require('node:test');
+  runLeaderTests(test).catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}

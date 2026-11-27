@@ -39,6 +39,15 @@ const {
 const { buildQoderDispatchCapability, createWorkerRegistry, UNINTEGRATED_WORKERS, WRITE_INTERCEPTION_MODE } = require('../workers');
 const { createMemberDispatch, createDispatchQuestions } = require('./member-dispatch');
 const { actionRoles, canonicalize, openMemberEventStore } = require('./member-events');
+const { openAutonomyEventStore, selectRunEventVersion } = require('./autonomy-events');
+const {
+  authorizeDraftingCall,
+  buildLeaderReferenceTable,
+  computeActualSpend,
+  openBudgetLedger,
+  openSpendHistoryStore,
+  openTrackRecordStore,
+} = require('./leader-budget');
 const { openEvidenceStore, UNAVAILABLE } = require('./member-evidence');
 const { appendMissingBubbles: renderMissingBubbles, buildChatView, buildTaskView } = require('./member-views');
 const { CREDENTIAL_SIGNATURES, collectHostSecrets, diffTrees, redactText } = require('./candidate-gate');
@@ -1608,7 +1617,90 @@ function createProjectManager(deps = {}) {
   let memberEvidenceStore;
   let memberWriterSessions;
   const failedWriterSessionCleanup = new Set();
+  let writerCleanupChecked = false;
   let reconciledBindingEpoch;
+  const autonomyEventsV2 = Boolean(deps.autonomyEventsV2 === true && memberSpaceId !== 'casual');
+  const autonomyDataDir = deps.autonomyDataDir || deps.memberDataDir || null;
+  let autonomyEventStore = null;
+  let spendHistoryStore = null;
+  let trackRecordStore = null;
+
+  function ensureAutonomyDataRoot() {
+    if (!autonomyDataDir) return null;
+    fs.mkdirSync(autonomyDataDir, { recursive: true, mode: 0o700 });
+    return fs.realpathSync(autonomyDataDir);
+  }
+
+  function getSpendHistoryStore() {
+    if (!autonomyEventsV2 || !autonomyDataDir) return null;
+    if (!spendHistoryStore) {
+      spendHistoryStore = openSpendHistoryStore({ dataDir: ensureAutonomyDataRoot(), now: questionNow });
+    }
+    return spendHistoryStore;
+  }
+
+  function getTrackRecordStore() {
+    if (!autonomyEventsV2 || !autonomyDataDir) return null;
+    if (!trackRecordStore) {
+      trackRecordStore = openTrackRecordStore({ dataDir: ensureAutonomyDataRoot(), now: questionNow });
+    }
+    return trackRecordStore;
+  }
+
+  function getAutonomyStore() {
+    if (!autonomyEventsV2 || !autonomyDataDir || memberSpaceId === 'casual') return null;
+    if (!autonomyEventStore) {
+      const dataDir = ensureAutonomyDataRoot();
+      autonomyEventStore = openAutonomyEventStore({
+        dataDir,
+        spaceId: memberSpaceId,
+        groupSettings: { spaceId: memberSpaceId, autonomyEventsV2: true },
+        supportedVersions: [1, 2],
+        now: questionNow,
+        secrets: [...collectHostSecrets(), ...resolveAllHostSecrets()],
+        authorize: ({ scope, who }) => scope.spaceId === memberSpaceId
+          && (!currentMemberBinding() || scope.bindingEpoch === currentMemberBinding().bindingEpoch)
+          && ['host', 'tester', 'owner', 'leader', memberOwner.id, memberLeader.id].includes(who.id || who.role),
+      });
+    }
+    return autonomyEventStore;
+  }
+
+  function getAutonomyReferenceTable(options = {}) {
+    const descriptors = workerRegistry && typeof workerRegistry.listMemberModelDescriptors === 'function'
+      ? workerRegistry.listMemberModelDescriptors({ includeMultiModels: Boolean(options.includeMultiModels) })
+      : [];
+    const quotaSnap = quotaService && typeof quotaService.getPublicSnapshot === 'function'
+      ? quotaService.getPublicSnapshot(options.nowTs)
+      : null;
+    return buildLeaderReferenceTable({
+      descriptors,
+      quotaSnapshot: quotaSnap,
+      spendHistoryStore: getSpendHistoryStore(),
+      trackRecordStore: getTrackRecordStore(),
+      pricingTable: deps.autonomyPricingTable,
+      ...options,
+    });
+  }
+
+  function openRunBudgetLedger(options = {}) {
+    if (!autonomyEventsV2 || !autonomyDataDir) return null;
+    const dataDir = ensureAutonomyDataRoot();
+    return openBudgetLedger({
+      dataDir,
+      spaceId: memberSpaceId,
+      autonomyStore: getAutonomyStore(),
+      spendHistoryStore: getSpendHistoryStore(),
+      now: questionNow,
+      ...options,
+    });
+  }
+
+  function recordMemberTrackRecord(outcome) {
+    const store = getTrackRecordStore();
+    if (!store) return null;
+    return store.recordDispatchOutcome(outcome);
+  }
 
   function currentMemberBinding() {
     const binding = selectedFolder && folderRegistry.get(selectedFolder.folderId);
@@ -1673,6 +1765,8 @@ function createProjectManager(deps = {}) {
   function closeMemberStores(spaceId = memberSpaceId) {
     if (spaceId !== memberSpaceId) return;
     releaseMemberStoreHandles();
+    autonomyEventStore?.close();
+    autonomyEventStore = null;
     memberWriterSessions?.close();
     memberWriterSessions = null;
     memberSubscribers.clear();
@@ -1872,11 +1966,38 @@ function createProjectManager(deps = {}) {
     });
   }
 
+  function recoverWriterSessionCleanup(binding) {
+    if (writerCleanupChecked) return;
+    const store = writerSessionStore();
+    if (store) {
+      const eventStore = memberStores(binding).events;
+      store.flushPendingEvents();
+      const { events, issue } = eventStore.read();
+      if (issue) memberHostError(issue.code);
+      const scope = resolveWriterSessionKey(binding);
+      const undone = new Set();
+      const lastOpened = new Map();
+      for (const event of events) {
+        const { bindingEpoch, runId } = event.scope;
+        if (event.action === 'undo.finished' && event.host.outcome === 'ok') undone.add(`${bindingEpoch}:${runId}`);
+        if (event.action === 'session.opened' && event.host.memberId === scope.memberId) lastOpened.set(bindingEpoch, runId);
+      }
+      // Match the attempt that owns the current index, so historical undos cannot delete a newer session.
+      const pending = store.listPendingDeletions(scope, record => {
+        const runId = record.lastAttempt?.runId ?? record.activeAttempt?.runId ?? lastOpened.get(record.bindingEpoch);
+        return undone.has(`${record.bindingEpoch}:${runId}`);
+      });
+      for (const { key, reason } of pending) discardWriterSession(key, reason);
+    }
+    writerCleanupChecked = true;
+  }
+
   function writerSessionGate(binding) {
     try {
-      if (failedWriterSessionCleanup.size) return { ok: false, error: 'DISPATCH_BLOCKED', detail: 'SESSION_DIR_DELETE_FAILED' };
+      recoverWriterSessionCleanup(binding);
       const gate = writerSessionStore()?.isDispatchAllowed(resolveWriterSessionKey(binding));
-      if (gate && !gate.allowed) return { ok: false, error: 'DISPATCH_BLOCKED', detail: gate.reason };
+      if (gate && !gate.allowed) return { ok: false, error: 'DISPATCH_BLOCKED', detail: gate.detail || gate.reason };
+      if (failedWriterSessionCleanup.size) return { ok: false, error: 'DISPATCH_BLOCKED', detail: 'SESSION_DELETE_PENDING' };
       return { ok: true };
     } catch (_) {
       return { ok: false, error: 'MEMBER_SESSION_STORE_FAILED' };
@@ -2907,6 +3028,7 @@ function createProjectManager(deps = {}) {
           }
         : null,
       topoOrder: (d.topoOrder || []).slice(),
+      ...(d.draftingUsed ? { draftingUsed: structuredClone(d.draftingUsed) } : {}),
       dispatched: Boolean(d.dispatched),
       dispatchable: Boolean(!d.dispatched && d.testCommand && d.roundPlan && d.roundPlan.tasks.length > 0),
     };
@@ -3121,6 +3243,13 @@ function createProjectManager(deps = {}) {
     };
     draft = null;
     leaderMemberPlanId = null;
+    writerCleanupChecked = false;
+    const binding = currentMemberBinding();
+    if (canDispatchQoder(binding)) {
+      try { recoverWriterSessionCleanup(binding); } catch (_) {
+        logMemberAuditNotice(null, '暂无法核对写手会话清理状态。');
+      }
+    }
     if (sensitiveWarning) {
       appendLog({ kind: 'notice', text: sensitiveWarning });
     }
@@ -3147,7 +3276,7 @@ function createProjectManager(deps = {}) {
   }
 
   // 调用负责人（只读理解项目或规划下一轮）：每次热读 skills/leader/SKILL.md，并只提供 ready 工人列表
-  async function invokeProjectLeader({ binding, promptText, readyIds, signal, memberWriterReady = false }) {
+  async function invokeProjectLeader({ binding, promptText, readyIds, signal, memberWriterReady = false, draftingAuth = null }) {
     const skill = loadLeaderSkill(skillPath);
     if (!skill.ok) {
       return { ok: false, error: skill.error, detail: skill.detail };
@@ -3196,6 +3325,7 @@ function createProjectManager(deps = {}) {
           text: exitEv.text,
           usage: exitEv.usage,
           durationMs: exitEv.durationMs,
+          draftingUsed: { calls: 1, spend: [] },
         };
       }
       if (exitEv.error === ErrorCode.CANCELLED) {
@@ -3211,6 +3341,26 @@ function createProjectManager(deps = {}) {
     const dsAvail = await checkAvail('deepseek');
     const dsProv = typeof getProvider === 'function' ? getProvider('deepseek') : null;
     if (dsAvail && dsAvail.available === true && dsProv) {
+      let paidDraftAuth = null;
+      if (autonomyEventsV2) {
+        paidDraftAuth = authorizeDraftingCall({
+          provider: 'deepseek',
+          model: deepseekModel,
+          family: 'deepseek',
+          strength: 'high',
+          paidGrants: draftingAuth?.paidGrants || [],
+          draftingBudget: draftingAuth?.budget || null,
+          pricingTable: deps.autonomyPricingTable,
+        });
+        if (!paidDraftAuth.ok) {
+          return {
+            ok: false,
+            error: paidDraftAuth.error,
+            detail: paidDraftAuth.detail || '未经确认卡授权的付费模型禁止用于起草/规划。',
+          };
+        }
+      }
+
       const started = Date.now();
       const listed = enumerateProjectFiles(binding, { includeProjectMd: true });
       const fileNames = listed.ok ? listed.files.slice(0, 80).map((f) => f.relPath).join('\n') : '';
@@ -3240,13 +3390,31 @@ function createProjectManager(deps = {}) {
         }
       );
       if (res && res.ok) {
+        let draftingUsed = { calls: 1, spend: [] };
+        if (paidDraftAuth && paidDraftAuth.paid) {
+          const actual = computeActualSpend({
+            provider: 'deepseek',
+            model: deepseekModel,
+            inputTokens: res.usage?.inputTokens,
+            outputTokens: res.usage?.outputTokens,
+            pricingTable: deps.autonomyPricingTable,
+          });
+          draftingUsed = {
+            calls: 1,
+            spend: [{
+              unit: actual.unit,
+              amount: actual.amount !== null ? actual.amount : paidDraftAuth.upperBoundAmount,
+            }],
+          };
+        }
         return {
           ok: true,
           providerId: 'deepseek',
           model: deepseekModel,
           text: (res.message && res.message.content) || '',
-          usage: null,
+          usage: res.usage || null,
           durationMs: Date.now() - started,
+          draftingUsed,
         };
       }
       return {
@@ -3380,6 +3548,7 @@ function createProjectManager(deps = {}) {
         readyIds,
         signal: controller.signal,
         memberWriterReady,
+        draftingAuth: payload.draftingAuth || null,
       });
 
       if (draftRun.cancelled || controller.signal.aborted) {
@@ -3527,6 +3696,7 @@ function createProjectManager(deps = {}) {
         omittedTasks: planCheck.omittedTasks || [],
         topoOrder: planCheck.topoOrder,
         leaderRuntime: { providerId: leaderRes.providerId, model: leaderRes.model },
+        draftingUsed: autonomyEventsV2 ? (leaderRes.draftingUsed || { calls: 1, spend: [] }) : null,
         projectMdSha256: curPm.sha256,
         dispatched: false,
       };
@@ -4758,6 +4928,37 @@ function createProjectManager(deps = {}) {
             const unmetIds = revRes && revRes.ok ? revRes.unmetAcceptanceIds || [] : run.acceptance.map((a) => a.id);
             const allAcceptanceEvidenced = run.acceptance.length === 0 || (reviewPassed && unmetIds.length === 0);
 
+            if (autonomyEventsV2) {
+              try {
+                recordMemberTrackRecord({
+                  memberId: 'qoder',
+                  model: (writeRun.writerOutput && writeRun.writerOutput.actualModel) || QODER_DEFAULT_MODEL,
+                  role: 'writer',
+                  taskType: 'projectWrite',
+                  testRan: Boolean(roundRecord.testResult && roundRecord.testResult.ran),
+                  testPassed,
+                  reviewIssueCount: revRes && revRes.ok ? (revRes.unmetAcceptanceIds?.length || 0) : null,
+                  falseGreen: Boolean(reviewPassed && !testPassed),
+                  rateLimited: false,
+                  timedOut: Boolean(roundRecord.testResult && roundRecord.testResult.timedOut),
+                });
+                if (revRes && revRes.reviewerProviderId) {
+                  recordMemberTrackRecord({
+                    memberId: revRes.reviewerProviderId,
+                    model: revRes.reviewerModel || revRes.reviewerProviderId,
+                    role: 'reviewer',
+                    taskType: 'review',
+                    testRan: Boolean(roundRecord.testResult && roundRecord.testResult.ran),
+                    testPassed,
+                    reviewIssueCount: revRes.ok ? (revRes.unmetAcceptanceIds?.length || 0) : null,
+                    falseGreen: Boolean(reviewPassed && !testPassed),
+                    rateLimited: revRes.error === ErrorCode.RATE_LIMIT || revRes.error === ErrorCode.QUOTA,
+                    timedOut: revRes.error === ErrorCode.TIMEOUT,
+                  });
+                }
+              } catch (_) {}
+            }
+
             if (testPassed && reviewPassed && allAcceptanceEvidenced && gateRes.releaseAllowed) {
               // 若涉及可执行配置、依赖或删除/移动文件（needs-owner），必须暂停上确认卡由老板逐项批准
               if (gateRes.requiresOwnerApproval) {
@@ -5663,6 +5864,37 @@ function createProjectManager(deps = {}) {
         const reviewPassed = Boolean(revRes && revRes.ok && revRes.verdict === 'pass');
         const unmetIds = revRes && revRes.ok ? revRes.unmetAcceptanceIds || [] : run.acceptance.map((a) => a.id);
 
+        if (autonomyEventsV2) {
+          try {
+            recordMemberTrackRecord({
+              memberId: writerProviderId,
+              model: (writerTask && writerTask.model) || (writerProviderId === 'openai' ? 'codex-cli' : writerProviderId),
+              role: 'writer',
+              taskType: 'projectWrite',
+              testRan: Boolean(roundRecord.testResult && roundRecord.testResult.ran),
+              testPassed,
+              reviewIssueCount: revRes && revRes.ok ? (revRes.unmetAcceptanceIds?.length || 0) : null,
+              falseGreen: Boolean(reviewPassed && !testPassed),
+              rateLimited: Boolean(writerTask && writerTask.errorCode === ErrorCode.RATE_LIMIT),
+              timedOut: Boolean(roundRecord.testResult && roundRecord.testResult.timedOut),
+            });
+            if (revRes && revRes.reviewerProviderId) {
+              recordMemberTrackRecord({
+                memberId: revRes.reviewerProviderId,
+                model: revRes.reviewerModel || revRes.reviewerProviderId,
+                role: 'reviewer',
+                taskType: 'review',
+                testRan: Boolean(roundRecord.testResult && roundRecord.testResult.ran),
+                testPassed,
+                reviewIssueCount: revRes.ok ? (revRes.unmetAcceptanceIds?.length || 0) : null,
+                falseGreen: Boolean(reviewPassed && !testPassed),
+                rateLimited: revRes.error === ErrorCode.RATE_LIMIT || revRes.error === ErrorCode.QUOTA,
+                timedOut: revRes.error === ErrorCode.TIMEOUT,
+              });
+            }
+          } catch (_) {}
+        }
+
         roundRecord.conclusion =
           testPassed && reviewPassed
             ? `测试通过且独立复核通过（${revRes.reviewerProviderId}）：${revRes.summary}`
@@ -6062,6 +6294,10 @@ function createProjectManager(deps = {}) {
     stopDraft,
     stop,
     whenIdle,
+    isAutonomyV2Enabled: () => autonomyEventsV2,
+    getAutonomyReferenceTable,
+    openRunBudgetLedger,
+    recordMemberTrackRecord,
   };
 }
 

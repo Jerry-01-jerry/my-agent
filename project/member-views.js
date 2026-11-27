@@ -404,6 +404,30 @@ function buildViews(events, options = {}) {
   return { lastSeq: Math.max(task.lastSeq, chat.lastSeq), task, chat };
 }
 
+
+// Read the two journals with independent sequence numbers. The caller supplies
+// the existing authorized v1 reader, including its original recovery rules.
+function readMemberViews({ dataDir, spaceId, readV1, supportedVersions = [1] }, options = {}) {
+  const { assertSeparateRunFormats, readAutonomyEvents } = require('./autonomy-events');
+  const { events, issue } = readV1();
+  if (issue) throw Object.assign(new Error(issue.code), { code: issue.code });
+  const autonomy = readAutonomyEvents({ dataDir, spaceId }).events;
+  if (autonomy.length && !supportedVersions.includes(2)) {
+    throw Object.assign(new Error('负责人自主度事件格式需要升级'), { code: 'UPGRADE_REQUIRED' });
+  }
+  assertSeparateRunFormats(events, autonomy);
+  const views = buildViews(events, options);
+  if (!autonomy.length) return views;
+  const throughSeq = options.throughAutonomySeq;
+  return {
+    ...views,
+    autonomy: {
+      ...buildViews(autonomy, { throughSeq }),
+      events: normalize(autonomy, { throughSeq }),
+    },
+  };
+}
+
 module.exports = {
   BUBBLE_RULES,
   appendMissingBubbles,
@@ -411,6 +435,7 @@ module.exports = {
   buildTaskView,
   buildViews,
   missingBubbles,
+  readMemberViews,
   renderBubble,
   statusOf,
 };

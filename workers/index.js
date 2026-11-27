@@ -17,14 +17,18 @@ const { ACP_PROTOCOL_VERSION } = require('./harness/acp');
 const { ALLOWED_WRITER_TOOLS } = require('./sandbox/launcher');
 const {
   createCodeBuddyReviewer,
+  CODEBUDDY_MODELS,
   DEFAULT_MODEL: CODEBUDDY_DEFAULT_MODEL,
   getCodeBuddyModelVendor,
 } = require('./codebuddy');
 const {
   createZhipuReviewer,
+  ZHIPU_MODELS,
   DEFAULT_MODEL: ZHIPU_DEFAULT_MODEL,
   DEFAULT_FAMILY: ZHIPU_DEFAULT_FAMILY,
 } = require('../providers/zhipu');
+const { DEFAULT_MODEL: DOUBAO_DEFAULT_MODEL } = require('../providers/doubao');
+const { inferVendorFromModel } = require('./cli-review-common');
 const { createKiroReviewer, DEFAULT_MODEL: KIRO_DEFAULT_MODEL } = require('./kiro');
 const { createAutoClawReviewer, DEFAULT_MODEL: AUTOCLAW_DEFAULT_MODEL } = require('./autoclaw');
 const { createCopilotReviewer, DEFAULT_MODEL: COPILOT_DEFAULT_MODEL } = require('./copilot');
@@ -161,6 +165,295 @@ const WORKER_CATALOG = {
 const EXPERIMENTAL_WRITER_CATALOG = {
   qoder: EXPERIMENTAL_QODER_WRITER_META,
 };
+
+const REVIEW_POLICY_LABEL_ELIGIBLE = '可复核';
+const REVIEW_POLICY_LABEL_UNELIGIBLE = '可写不可复核';
+const KNOWN_CONCRETE_VENDORS = new Set([
+  'openai', 'deepseek', 'kimi', 'zhipu', 'doubao', 'gemini',
+  'tencent', 'alibaba', 'anthropic', 'minimax', 'stepfun', 'xiaomi',
+]);
+
+/**
+ * Resolves the underlying model vendor and whether it may participate in cross-vendor review.
+ * Models with undisclosed vendors (e.g. space-bunny) or automatic routing (auto/fusion)
+ * are strictly marked writable_not_reviewable.
+ */
+function resolveModelVendorPolicy(modelName, explicitVendor = null) {
+  const raw = typeof modelName === 'string' ? modelName.trim() : '';
+  const low = raw.toLowerCase();
+  if (!low || low === 'auto' || low === 'fusion') {
+    return {
+      vendor: 'uncertain',
+      vendorKnown: false,
+      isAuto: true,
+      reviewEligible: false,
+      reviewPolicy: 'writable_not_reviewable',
+      reviewPolicyLabel: REVIEW_POLICY_LABEL_UNELIGIBLE,
+    };
+  }
+  if (low === 'space-bunny') {
+    return {
+      vendor: 'unknown',
+      vendorKnown: false,
+      isAuto: false,
+      reviewEligible: false,
+      reviewPolicy: 'writable_not_reviewable',
+      reviewPolicyLabel: REVIEW_POLICY_LABEL_UNELIGIBLE,
+    };
+  }
+
+  let vendor = null;
+  const cb = CODEBUDDY_MODELS.find((m) => m.id.toLowerCase() === low);
+  if (cb) vendor = cb.vendor;
+  if (!vendor) {
+    const zp = ZHIPU_MODELS.find((m) => m.id.toLowerCase() === low);
+    if (zp) vendor = zp.vendor;
+  }
+  if (!vendor && /^(?:doubao|seed)/.test(low)) {
+    vendor = 'doubao';
+  }
+  if (!vendor) {
+    const inferred = inferVendorFromModel(raw, null);
+    if (inferred !== 'uncertain' && inferred !== 'unknown') {
+      vendor = inferred;
+    } else if (typeof explicitVendor === 'string' && KNOWN_CONCRETE_VENDORS.has(explicitVendor.trim().toLowerCase())) {
+      vendor = explicitVendor.trim().toLowerCase();
+    } else {
+      vendor = inferred;
+    }
+  }
+
+  const vendorKnown = Boolean(vendor && vendor !== 'unknown' && vendor !== 'uncertain');
+  return {
+    vendor: vendor || 'uncertain',
+    vendorKnown,
+    isAuto: false,
+    reviewEligible: vendorKnown,
+    reviewPolicy: vendorKnown ? 'reviewable' : 'writable_not_reviewable',
+    reviewPolicyLabel: vendorKnown ? REVIEW_POLICY_LABEL_ELIGIBLE : REVIEW_POLICY_LABEL_UNELIGIBLE,
+  };
+}
+
+function makeDescriptor({
+  memberId,
+  label,
+  model,
+  capabilities,
+  supportedStrengths,
+  defaultStrength,
+  billingMode,
+  paid,
+  nativeUnit,
+  quotaSource,
+  multiplier = null,
+}) {
+  const policy = resolveModelVendorPolicy(model);
+  return {
+    memberId,
+    label,
+    model,
+    family: policy.vendor,
+    vendor: policy.vendor,
+    vendorKnown: policy.vendorKnown,
+    isAuto: policy.isAuto,
+    reviewEligible: policy.reviewEligible,
+    reviewPolicy: policy.reviewPolicy,
+    reviewPolicyLabel: policy.reviewPolicyLabel,
+    capabilities: capabilities.slice(),
+    supportedStrengths: supportedStrengths.slice(),
+    defaultStrength,
+    billingMode,
+    paid: Boolean(paid),
+    nativeUnit,
+    quotaSource,
+    ...(multiplier !== null ? { multiplier } : {}),
+  };
+}
+
+/**
+ * Lists member x model descriptors with accurate vendor, review eligibility,
+ * supported strength levels, and native billing units for the leader reference table.
+ */
+function listMemberModelDescriptors({ includeMultiModels = false, experimentalQoderEnabled = false } = {}) {
+  const items = [
+    makeDescriptor({
+      memberId: 'openai',
+      label: WORKER_CATALOG.openai.label,
+      model: WORKER_CATALOG.openai.model,
+      capabilities: WORKER_CATALOG.openai.capabilities,
+      supportedStrengths: ['default'],
+      defaultStrength: 'default',
+      billingMode: 'subscription',
+      paid: false,
+      nativeUnit: 'calls',
+      quotaSource: WORKER_CATALOG.openai.quotaSource,
+    }),
+    makeDescriptor({
+      memberId: 'deepseek',
+      label: WORKER_CATALOG.deepseek.label,
+      model: WORKER_CATALOG.deepseek.model,
+      capabilities: WORKER_CATALOG.deepseek.capabilities,
+      supportedStrengths: ['low', 'medium', 'high'],
+      defaultStrength: 'high',
+      billingMode: 'per_token',
+      paid: true,
+      nativeUnit: 'cny_fen',
+      quotaSource: WORKER_CATALOG.deepseek.quotaSource,
+    }),
+    makeDescriptor({
+      memberId: 'kimi',
+      label: WORKER_CATALOG.kimi.label,
+      model: WORKER_CATALOG.kimi.model,
+      capabilities: WORKER_CATALOG.kimi.capabilities,
+      supportedStrengths: ['low'],
+      defaultStrength: 'low',
+      billingMode: 'per_token',
+      paid: true,
+      nativeUnit: 'cny_fen',
+      quotaSource: WORKER_CATALOG.kimi.quotaSource,
+    }),
+    makeDescriptor({
+      memberId: 'doubao',
+      label: WORKER_CATALOG.doubao.label,
+      model: DOUBAO_DEFAULT_MODEL,
+      capabilities: ['text', 'review'],
+      supportedStrengths: ['default'],
+      defaultStrength: 'default',
+      billingMode: 'per_token',
+      paid: true,
+      nativeUnit: 'cny_fen',
+      quotaSource: WORKER_CATALOG.doubao.quotaSource,
+    }),
+    makeDescriptor({
+      memberId: 'gemini',
+      label: WORKER_CATALOG.gemini.label,
+      model: 'gemini-3.8-flash',
+      capabilities: WORKER_CATALOG.gemini.capabilities,
+      supportedStrengths: ['default'],
+      defaultStrength: 'default',
+      billingMode: 'free_tier_or_api',
+      paid: false,
+      nativeUnit: 'calls',
+      quotaSource: WORKER_CATALOG.gemini.quotaSource,
+    }),
+    makeDescriptor({
+      memberId: 'qoder',
+      label: CLI_REVIEWER_CATALOG.qoder.label,
+      model: QODER_DEFAULT_MODEL,
+      capabilities: experimentalQoderEnabled ? ['projectRead', 'projectWrite', 'review'] : ['review'],
+      supportedStrengths: ['default'],
+      defaultStrength: 'default',
+      billingMode: 'subscription_or_credits',
+      paid: false,
+      nativeUnit: 'credits',
+      quotaSource: CLI_REVIEWER_CATALOG.qoder.quotaSource,
+    }),
+    makeDescriptor({
+      memberId: 'kiro',
+      label: CLI_REVIEWER_CATALOG.kiro.label,
+      model: KIRO_DEFAULT_MODEL,
+      capabilities: ['review'],
+      supportedStrengths: ['default'],
+      defaultStrength: 'default',
+      billingMode: 'credits',
+      paid: true,
+      nativeUnit: 'credits',
+      quotaSource: CLI_REVIEWER_CATALOG.kiro.quotaSource,
+    }),
+    makeDescriptor({
+      memberId: 'copilot',
+      label: CLI_REVIEWER_CATALOG.copilot.label,
+      model: COPILOT_DEFAULT_MODEL,
+      capabilities: ['review'],
+      supportedStrengths: ['default'],
+      defaultStrength: 'default',
+      billingMode: 'subscription',
+      paid: false,
+      nativeUnit: 'calls',
+      quotaSource: CLI_REVIEWER_CATALOG.copilot.quotaSource,
+    }),
+  ];
+
+  if (includeMultiModels) {
+    items.push(
+      makeDescriptor({
+        memberId: 'deepseek',
+        label: 'DeepSeek Flash',
+        model: 'deepseek-flash',
+        capabilities: ['text', 'review'],
+        supportedStrengths: ['low', 'medium', 'high'],
+        defaultStrength: 'low',
+        billingMode: 'per_token',
+        paid: true,
+        nativeUnit: 'cny_fen',
+        quotaSource: WORKER_CATALOG.deepseek.quotaSource,
+      })
+    );
+    for (const m of CODEBUDDY_MODELS) {
+      items.push(
+        makeDescriptor({
+          memberId: 'codebuddy',
+          label: CLI_REVIEWER_CATALOG.codebuddy.label,
+          model: m.id,
+          capabilities: ['review'],
+          supportedStrengths: ['default'],
+          defaultStrength: 'default',
+          billingMode: 'credits',
+          paid: m.multiplier > 0,
+          nativeUnit: 'credits',
+          quotaSource: CLI_REVIEWER_CATALOG.codebuddy.quotaSource,
+          multiplier: m.multiplier,
+        })
+      );
+    }
+    for (const m of ZHIPU_MODELS) {
+      items.push(
+        makeDescriptor({
+          memberId: 'zhipu',
+          label: CLI_REVIEWER_CATALOG.zhipu.label,
+          model: m.id,
+          capabilities: ['review'],
+          supportedStrengths: ['default'],
+          defaultStrength: 'default',
+          billingMode: m.free ? 'free' : 'per_token',
+          paid: !m.free,
+          nativeUnit: 'cny_fen',
+          quotaSource: CLI_REVIEWER_CATALOG.zhipu.quotaSource,
+        })
+      );
+    }
+  } else {
+    items.push(
+      makeDescriptor({
+        memberId: 'codebuddy',
+        label: CLI_REVIEWER_CATALOG.codebuddy.label,
+        model: CODEBUDDY_DEFAULT_MODEL,
+        capabilities: ['review'],
+        supportedStrengths: ['default'],
+        defaultStrength: 'default',
+        billingMode: 'credits',
+        paid: true,
+        nativeUnit: 'credits',
+        quotaSource: CLI_REVIEWER_CATALOG.codebuddy.quotaSource,
+        multiplier: 0.29,
+      }),
+      makeDescriptor({
+        memberId: 'zhipu',
+        label: CLI_REVIEWER_CATALOG.zhipu.label,
+        model: ZHIPU_DEFAULT_MODEL,
+        capabilities: ['review'],
+        supportedStrengths: ['default'],
+        defaultStrength: 'default',
+        billingMode: 'free',
+        paid: false,
+        nativeUnit: 'cny_fen',
+        quotaSource: CLI_REVIEWER_CATALOG.zhipu.quotaSource,
+      })
+    );
+  }
+
+  return items;
+}
 
 const ASK_A1_OPEN = false;
 
@@ -331,6 +624,9 @@ function createWorkerRegistry({
     supportsCapability,
     filterReadyWorkers,
     listRegisteredIds: () => Object.keys(WORKER_CATALOG),
+    resolveModelVendorPolicy,
+    listMemberModelDescriptors: (opts = {}) =>
+      listMemberModelDescriptors({ experimentalQoderEnabled, ...opts }),
     writeInterceptionMode: WRITE_INTERCEPTION_MODE,
   };
 }
@@ -343,5 +639,7 @@ module.exports = {
   CLI_REVIEWER_CATALOG,
   WRITE_INTERCEPTION_MODE,
   buildQoderDispatchCapability,
+  resolveModelVendorPolicy,
+  listMemberModelDescriptors,
   createWorkerRegistry,
 };

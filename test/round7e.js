@@ -200,3 +200,10 @@ async function runRound7eTests(test) {
 }
 
 module.exports = { runRound7eTests };
+if (require.main === module) {
+  const { test } = require('node:test');
+  runRound7eTests(test).catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}

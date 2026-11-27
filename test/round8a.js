@@ -1299,3 +1299,11 @@ async function runRound8aTests(test) {
 }
 
 module.exports = { runRound8aTests };
+
+if (require.main === module) {
+  const { test } = require('node:test');
+  runRound8aTests(test).catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}

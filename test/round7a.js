@@ -2753,3 +2753,11 @@ rl.on('line', (line) => {
 }
 
 module.exports = { runRound7aTests };
+
+if (require.main === module) {
+  const { test } = require('node:test');
+  runRound7aTests(test).catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}

@@ -33,7 +33,7 @@ function failPendingWrite(files, operation) {
     return operation();
   } finally {
     fs.openSync = open;
-    assert.ok(failures.has(files[0]), '必须命中指定会话的主删除标记写入');
+    assert.deepEqual([...failures], files, '必须依次尝试写入所有指定的删除标记');
   }
 }
 
@@ -134,10 +134,19 @@ async function fixture(runTest) {
     assert.equal(fs.existsSync(sessionDataDir), false, '私有会话目录必须删除');
     assert.deepEqual(fs.readdirSync(inspectionStore.quarantineDir), []);
     assert.equal(inspectionStore.readRecord({ key }), null, '会话索引必须删除');
+    assert.equal(fs.existsSync(pendingFile(key)), false, '主删除标记必须删除');
+    assert.equal(fs.existsSync(fallbackFile(key)), false, '备用删除标记必须删除');
   };
   const facts = () => fs.readFileSync(path.join(memberDataDir, 'spaces', spaceId, 'events.jsonl'), 'utf8')
     .trim().split('\n').map(JSON.parse);
   const pendingFile = key => path.join(rootDir, 'deletions', makeSessionKey(key).keyId + '.json');
+  const fallbackFile = key => path.join(rootDir, 'deletions-fallback', path.basename(pendingFile(key)));
+  function simulateLegacyIndex(key) {
+    const file = path.join(rootDir, 'index', path.basename(pendingFile(key)));
+    const record = JSON.parse(fs.readFileSync(file, 'utf8'));
+    delete record.lastAttempt;
+    fs.writeFileSync(file, JSON.stringify(record));
+  }
   function acquireWriterLock(key) {
     const { keyId } = makeSessionKey(key);
     const { dev, ino } = fs.statSync(appDataRoot);
@@ -148,7 +157,8 @@ async function fixture(runTest) {
     return lock;
   }
   try {
-    await runTest({ pm: makeManager(), makeManager, publish, attempts, assertDeleted, facts, pendingFile, acquireWriterLock,
+    await runTest({ pm: makeManager(), makeManager, publish, attempts, assertDeleted, facts, pendingFile, fallbackFile,
+      acquireWriterLock, simulateLegacyIndex,
       readProject: () => fs.readFileSync(index, 'utf8'),
       failDeletion: () => { deletionFails = true; }, inspectionStore });
   } finally {
@@ -198,7 +208,7 @@ async function runL9rfTests(test) {
     }));
 
   await test('R9-L9RG P2-N1 撤销主标记写失败后重启，列表、提案及旧卡确认均阻断', () =>
-    fixture(async ({ pm, makeManager, publish, attempts, pendingFile, readProject, inspectionStore }) => {
+    fixture(async ({ pm, makeManager, publish, attempts, pendingFile, fallbackFile, readProject, inspectionStore }) => {
       const run = await publish(pm);
       const next = await pm.proposeMemberTask(proposal, owner);
       assert.equal(next.ok, true);
@@ -207,18 +217,21 @@ async function runL9rfTests(test) {
       assert.equal(failPendingWrite([marker], () => pm.undoRound({ runId: run.runId })).ok, true);
       assert.equal(readProject(), 'module.exports = 1;\n');
       assert.equal(fs.existsSync(marker), false);
+      assert.equal(fs.existsSync(fallbackFile(key)), true);
       assert.equal(inspectionStore.readRecord({ key }).state, 'sealed');
       assert.equal((await pm.confirmMemberTask(next.card)).error, 'DISPATCH_BLOCKED');
 
       pm.closeMemberStores();
-      const restarted = makeManager();
+      const restarted = failPendingWrite([marker], makeManager);
       assert.deepEqual(await restarted.listDispatchableMembers(spaceId), []);
-      assert.equal((await restarted.proposeMemberTask(proposal, owner)).error, 'DISPATCH_BLOCKED');
-      assert.equal((await restarted.confirmMemberTask(next.card)).error, 'DISPATCH_BLOCKED');
+      for (const result of [await restarted.proposeMemberTask(proposal, owner), await restarted.confirmMemberTask(next.card)]) {
+        assert.equal(result.error, 'DISPATCH_BLOCKED');
+        assert.equal(result.detail, 'SESSION_DELETE_PENDING');
+      }
       assert.equal(attempts.length, 1);
     }));
 
-  await test('R9-L9RG P2-N1 解绑主标记写失败且副本锁冲突，解锁并重启后仍阻断直到清理重试', () =>
+  await test('R9-L9RH P3-1 解绑后绑定自动重试一次，锁冲突时保持阻断', () =>
     fixture(async ({ pm, makeManager, publish, attempts, pendingFile, acquireWriterLock, assertDeleted }) => {
       await publish(pm);
       const next = await pm.proposeMemberTask(proposal, owner);
@@ -226,35 +239,36 @@ async function runL9rfTests(test) {
       const { key, copy, sessionDataDir } = attempts[0];
       const marker = pendingFile(key);
       const lock = acquireWriterLock(key);
+      let restarted;
       try {
         assert.equal(failPendingWrite([marker], () => pm.clearFolder()).ok, true);
         assert.equal(fs.existsSync(marker), false);
         assert.equal(fs.existsSync(copy), true);
         assert.equal(fs.existsSync(sessionDataDir), true);
+        pm.closeMemberStores();
+        restarted = makeManager();
+        assert.equal(fs.existsSync(marker), true, '绑定时应自动尝试清理');
+        assert.deepEqual(await restarted.listDispatchableMembers(spaceId), []);
+        assert.equal((await restarted.confirmMemberTask(next.card)).detail, 'SESSION_DELETE_PENDING');
       } finally {
         lock.release();
       }
 
-      pm.closeMemberStores();
-      const restarted = makeManager();
       assert.deepEqual(await restarted.listDispatchableMembers(spaceId), []);
-      assert.equal((await restarted.proposeMemberTask(proposal, owner)).error, 'DISPATCH_BLOCKED');
-      assert.equal((await restarted.confirmMemberTask(next.card)).error, 'DISPATCH_BLOCKED');
       assert.equal(attempts.length, 1);
-      assert.equal(restarted.clearFolder().ok, true);
-      assertDeleted(attempts[0]);
       restarted.closeMemberStores();
       const recovered = makeManager();
+      assertDeleted(attempts[0]);
       assert.deepEqual(await recovered.listDispatchableMembers(spaceId), ['qoder']);
       assert.equal((await recovered.confirmMemberTask(next.card)).error, 'MEMBER_DRAFT_LOST');
     }));
 
-  await test('R9-L9RG P2-N1 双标记写失败时显式报告，撤销已恢复且解绑可重试', () =>
-    fixture(async ({ pm, publish, attempts, pendingFile, readProject, assertDeleted, facts }) => {
+  await test('R9-L9RH P2-R1 双标记写失败，重启按撤销事实阻断并自动重试', () =>
+    fixture(async ({ pm, makeManager, publish, attempts, pendingFile, fallbackFile, readProject, assertDeleted, facts,
+      inspectionStore, simulateLegacyIndex }) => {
       const run = await publish(pm);
-      const marker = pendingFile(attempts[0].key);
-      const fallback = path.join(path.dirname(path.dirname(marker)), 'deletions-fallback', path.basename(marker));
-      const markers = [marker, fallback];
+      const { key } = attempts[0];
+      const markers = [pendingFile(key), fallbackFile(key)];
       const undo = failPendingWrite(markers, () => pm.undoRound({ runId: run.runId }));
       assert.equal(undo.ok, false);
       assert.equal(undo.error, 'SESSION_DELETE_INTENT_FAILED');
@@ -266,8 +280,23 @@ async function runL9rfTests(test) {
       assert.equal(unbind.ok, false);
       assert.equal(unbind.error, 'SESSION_DELETE_INTENT_FAILED');
       assert.ok(pm.getState().selectedFolder);
-      assert.equal(pm.clearFolder().ok, true);
+      assert.ok(markers.every(marker => !fs.existsSync(marker)));
+      pm.closeMemberStores();
+      const restarted = failPendingWrite(markers, makeManager);
+      assert.deepEqual(await restarted.listDispatchableMembers(spaceId), []);
+      const proposed = await restarted.proposeMemberTask(proposal, owner);
+      assert.equal(proposed.error, 'DISPATCH_BLOCKED');
+      assert.equal(proposed.detail, 'SESSION_DELETE_PENDING');
+      assert.equal(attempts.length, 1);
+      restarted.closeMemberStores();
+      simulateLegacyIndex(key);
+      const recovered = makeManager();
       assertDeleted(attempts[0]);
+      const newRun = await publish(recovered);
+      assert.equal(attempts[1].decision.reason, 'NO_INDEX');
+      recovered.closeMemberStores();
+      assert.deepEqual(await makeManager().listDispatchableMembers(spaceId), ['qoder']);
+      assert.equal(inspectionStore.readRecord({ key }).lastAttempt.runId, newRun.runId);
     }));
 
   await test('R9-L9RF P2-1 会话打开与失效走单写者，审计失败后重开幂等补写', () =>
@@ -342,3 +371,25 @@ async function runL9rfTests(test) {
 }
 
 module.exports = { runL9rfTests };
+
+if (require.main === module) {
+  (async () => {
+    let passed = 0;
+    let failed = 0;
+    await runL9rfTests(async (name, fn) => {
+      try {
+        await fn();
+        passed += 1;
+        console.log('  ok  ' + name);
+      } catch (error) {
+        failed += 1;
+        console.log('FAIL  ' + name + '\n      ' + error.stack);
+      }
+    });
+    console.log(`\n${passed} passed, ${failed} failed`);
+    process.exitCode = failed ? 1 : 0;
+  })().catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}

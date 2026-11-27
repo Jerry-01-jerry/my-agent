@@ -323,3 +323,10 @@ async function runRound8e2Tests(test) {
 }
 
 module.exports = { runRound8e2Tests };
+if (require.main === module) {
+  const { test } = require('node:test');
+  runRound8e2Tests(test).catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}

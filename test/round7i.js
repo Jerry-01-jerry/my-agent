@@ -381,3 +381,10 @@ async function runRound7iTests(test) {
 }
 
 module.exports = { runRound7iTests };
+if (require.main === module) {
+  const { test } = require('node:test');
+  runRound7iTests(test).catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}

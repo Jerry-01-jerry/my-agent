@@ -369,6 +369,12 @@ function openSessionStore(options = {}) {
     return { record, parts, keyId };
   }
 
+  function sameDispatchScope(record, { spaceId, memberId, role }) {
+    return record.spaceId === spaceId && record.memberId === memberId && record.role === role;
+  }
+
+  const deletionDirs = [deletionsDir, fallbackDeletionsDir];
+
   // 同一 (space, member, role) 的门禁：删目录失败 / 孤儿未清都不许开工。
   function isDispatchAllowed({ spaceId, memberId, role } = {}) {
     if (typeof spaceId !== 'string' || typeof memberId !== 'string' || !SESSION_ROLES.includes(role)) {
@@ -376,18 +382,39 @@ function openSessionStore(options = {}) {
     }
     let restartBlocked = null;
     let deleteBlocked = null;
-    const matches = record => record.spaceId === spaceId && record.memberId === memberId && record.role === role;
+    const matches = record => sameDispatchScope(record, { spaceId, memberId, role });
     for (const record of listRecords()) {
       if (!matches(record)) continue;
       if (record.restartBlocked) restartBlocked = record.restartBlocked;
       if (record.state === 'invalidated-pending') deleteBlocked = record.deleteError || 'SESSION_DIR_DELETE_FAILED';
     }
     if (restartBlocked) return { allowed: false, reason: restartBlocked };
-    if (!deleteBlocked && [deletionsDir, fallbackDeletionsDir].some(dir => listRecords(dir).some(matches))) {
+    if (!deleteBlocked && deletionDirs.some(dir => listRecords(dir).some(matches))) {
       deleteBlocked = 'SESSION_DELETE_PENDING';
     }
     if (deleteBlocked) return { allowed: false, reason: 'SESSION_DIR_DELETE_FAILED', detail: deleteBlocked };
     return { allowed: true, reason: 'OK' };
+  }
+
+  function listPendingDeletions(scope, wasUndone) {
+    const pending = new Map();
+    function add(record, reason) {
+      const key = Object.fromEntries(KEY_FIELDS.map(field => [field, record[field]]));
+      const { keyId } = makeSessionKey(key);
+      if (!pending.has(keyId)) pending.set(keyId, { key, reason });
+    }
+
+    for (const record of listRecords()) {
+      if (!sameDispatchScope(record, scope)) continue;
+      if (wasUndone(record)) add(record, 'OWNER_UNDO');
+      else if (record.state === 'invalidated-pending') add(record, 'SESSION_DELETE_PENDING');
+    }
+    for (const dir of deletionDirs) {
+      for (const marker of listRecords(dir)) {
+        if (sameDispatchScope(marker, scope)) add(marker, marker.reason || 'SESSION_DELETE_PENDING');
+      }
+    }
+    return [...pending.values()];
   }
 
   function readPendingEvents() {
@@ -551,6 +578,9 @@ function openSessionStore(options = {}) {
       const normalizedCliProcess = (procPid !== null || procStartedAt !== null)
         ? { pid: procPid, pgid: procPgid, startedAt: procStartedAt }
         : null;
+      const attempt = {
+        runId: eventScope.runId, round: eventScope.round, taskId: eventScope.taskId, attempt: eventScope.attempt,
+      };
 
       const record = {
         schemaVersion: SCHEMA_VERSION,
@@ -569,10 +599,8 @@ function openSessionStore(options = {}) {
         sessionDirHash: null,
         cwdIdentity,
         lastCheckpointId,
-        activeAttempt: {
-          runId: eventScope.runId, round: eventScope.round,
-          taskId: eventScope.taskId, attempt: eventScope.attempt,
-        },
+        activeAttempt: attempt,
+        lastAttempt: attempt,
         pendingCalls: existing && Array.isArray(existing.pendingCalls) ? existing.pendingCalls : [],
         state: 'open',
         openedAt: now(),
@@ -794,9 +822,9 @@ function openSessionStore(options = {}) {
       let deferred = false;
       if (reason) {
         try {
-          writeJsonPrivate(pendingFile, parts);
+          writeJsonPrivate(pendingFile, { ...parts, reason });
         } catch (_) {
-          writeJsonPrivate(fallbackFile, parts);
+          writeJsonPrivate(fallbackFile, { ...parts, reason });
           deferred = true;
         }
       }
@@ -940,6 +968,7 @@ function openSessionStore(options = {}) {
 
     isDispatchAllowed,
     flushPendingEvents,
+    listPendingDeletions,
 
     // R9-P6W：孤儿扫描通过后方可从宿主冻结暂存重建副本，旧副本一律丢弃。
     rebuildCopyAfterOrphanCheck({ key, frozenStaging, targetDir, discardExisting = false, verifier } = {}) {

@@ -7,6 +7,12 @@ const path = require('path');
 const http = require('http');
 const { execFileSync } = require('child_process');
 
+if (require.main === module) {
+  // Match the unit runner's isolation before loading modules that capture get/hasKey.
+  const get = name => process.env[name]?.trim() || '';
+  Object.assign(require('../providers/env'), { get, hasKey: name => Boolean(get(name)) });
+}
+
 const {
   APP_ROOT,
   validateProjectFolder,
@@ -2301,3 +2307,11 @@ async function runProjectTestsSuite(test) {
 }
 
 module.exports = { runProjectTestsSuite };
+
+if (require.main === module) {
+  const { test } = require('node:test');
+  runProjectTestsSuite(test).catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}

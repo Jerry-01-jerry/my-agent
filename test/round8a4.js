@@ -698,3 +698,10 @@ process.stdin.on('data', (c) => {
 }
 
 module.exports = { runRound8a4Tests };
+if (require.main === module) {
+  const { test } = require('node:test');
+  runRound8a4Tests(test).catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}

@@ -938,3 +938,11 @@ async function runRound7bTests(test) {
 }
 
 module.exports = { runRound7bTests };
+
+if (require.main === module) {
+  const { test } = require('node:test');
+  runRound7bTests(test).catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}

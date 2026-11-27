@@ -587,3 +587,11 @@ async function runRound7gTests(test) {
 }
 
 module.exports = { runRound7gTests };
+
+if (require.main === module) {
+  const { test } = require('node:test');
+  runRound7gTests(test).catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}

@@ -66,3 +66,11 @@ module.exports = async function runRound9k(test) {
     assert.equal(probe.stdout.trim(), 'TIMEOUT');
   });
 };
+
+if (require.main === module) {
+  const { test } = require('node:test');
+  module.exports(test).catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}
