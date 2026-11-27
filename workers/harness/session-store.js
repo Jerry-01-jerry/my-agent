@@ -318,6 +318,7 @@ function openSessionStore(options = {}) {
   const quarantineRoot = ensurePrivateDir(path.join(root, 'quarantine'));
   const admissionsDir = ensurePrivateDir(path.join(root, 'admissions'));
   const deletionsDir = ensurePrivateDir(path.join(root, 'deletions'));
+  const fallbackDeletionsDir = ensurePrivateDir(path.join(root, 'deletions-fallback'));
   if (auditSpaceId !== null && (!SPACE_ID_RE.test(auditSpaceId) || typeof appendEvent !== 'function')) {
     fail('INVALID_ARGUMENT', '会话审计需要合法的 spaceId 和 appendEvent');
   }
@@ -382,7 +383,9 @@ function openSessionStore(options = {}) {
       if (record.state === 'invalidated-pending') deleteBlocked = record.deleteError || 'SESSION_DIR_DELETE_FAILED';
     }
     if (restartBlocked) return { allowed: false, reason: restartBlocked };
-    if (!deleteBlocked && listRecords(deletionsDir).some(matches)) deleteBlocked = 'SESSION_DELETE_PENDING';
+    if (!deleteBlocked && [deletionsDir, fallbackDeletionsDir].some(dir => listRecords(dir).some(matches))) {
+      deleteBlocked = 'SESSION_DELETE_PENDING';
+    }
     if (deleteBlocked) return { allowed: false, reason: 'SESSION_DIR_DELETE_FAILED', detail: deleteBlocked };
     return { allowed: true, reason: 'OK' };
   }
@@ -787,7 +790,16 @@ function openSessionStore(options = {}) {
       const appDataRoot = path.dirname(root);
       // Independent of the index so a busy writer cannot overwrite a pending deletion.
       const pendingFile = path.join(deletionsDir, keyId + '.json');
-      if (reason) writeJsonPrivate(pendingFile, parts);
+      const fallbackFile = path.join(fallbackDeletionsDir, keyId + '.json');
+      let deferred = false;
+      if (reason) {
+        try {
+          writeJsonPrivate(pendingFile, parts);
+        } catch (_) {
+          writeJsonPrivate(fallbackFile, parts);
+          deferred = true;
+        }
+      }
       let copyLock;
       if (parts.role === 'writer') {
         const { dev, ino } = fs.statSync(appDataRoot);
@@ -802,6 +814,9 @@ function openSessionStore(options = {}) {
         }
       }
       try {
+        // Keep the durable intent pending after an uncertain primary write. A retry
+        // with a writable primary marker can perform the cleanup under this lock.
+        if (deferred) return { deleted: false, blocked: true, error: 'SESSION_DELETE_PENDING' };
         if (!reason) writeJsonPrivate(pendingFile, parts);
         let record = readRecordById(keyId);
         if (record?.state === 'open' || record?.restartBlocked || record?.orphanCheckPassed === false) {
@@ -855,6 +870,7 @@ function openSessionStore(options = {}) {
         }
         fs.rmSync(recordPath(keyId), { force: true });
         fs.rmSync(pendingFile, { force: true });
+        fs.rmSync(fallbackFile, { force: true });
         if (record) appendSafe({
           scope: eventScopeProject(parts),
           to: null,

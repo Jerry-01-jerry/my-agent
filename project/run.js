@@ -1892,8 +1892,9 @@ function createProjectManager(deps = {}) {
         return;
       }
     } catch (_) {
-      // Keep blocking even if storage refused the deletion marker write.
       failedWriterSessionCleanup.add(identity);
+      logMemberAuditNotice(runId, '无法确认写手会话清理意图已保存，暂不可派工。');
+      return { ok: false, error: 'SESSION_DELETE_INTENT_FAILED', detail: '无法确认写手会话清理意图已保存。' };
     }
     logMemberAuditNotice(runId, '写手会话清理待处理，暂不可派工。');
   }
@@ -3136,10 +3137,11 @@ function createProjectManager(deps = {}) {
       return { ok: false, error: 'FOLDER_LOCKED_WHILE_RUNNING', detail: '执行中不可解除项目文件夹绑定。' };
     }
     const binding = currentMemberBinding();
+    const cleanupFailure = binding && discardWriterSession(resolveWriterSessionKey(binding), 'BINDING_CLEARED');
+    if (cleanupFailure) return cleanupFailure;
     selectedFolder = null;
     draft = null;
     leaderMemberPlanId = null;
-    if (binding) discardWriterSession(resolveWriterSessionKey(binding), 'BINDING_CLEARED');
     onEvent({ type: 'project-folder', folder: null });
     return { ok: true };
   }
@@ -3866,7 +3868,10 @@ function createProjectManager(deps = {}) {
       const closed = stores && readMemberEvents(stores).some(event => event.action === 'draft.closed'
         && event.host.reason === 'restart-unavailable' && event.host.draftId === payload.planId
         && event.host.revision === payload.revision);
-      return closed ? { ok: false, error: 'MEMBER_DRAFT_LOST', detail: '宿主重启后旧确认卡已关闭，请重新发起提案。' } : result;
+      if (!closed) return result;
+      const sessionGate = writerSessionGate(stores.binding);
+      if (!sessionGate.ok) return sessionGate;
+      return { ok: false, error: 'MEMBER_DRAFT_LOST', detail: '宿主重启后旧确认卡已关闭，请重新发起提案。' };
     });
   }
 
@@ -5919,7 +5924,7 @@ function createProjectManager(deps = {}) {
       // 撤销后旧测试及复核结果失效
       if (roundRecord.testResult) roundRecord.testResult.invalidated = true;
       if (roundRecord.reviewResult) roundRecord.reviewResult.invalidated = true;
-      if (run.memberSessionKey) discardWriterSession(run.memberSessionKey, 'OWNER_UNDO', run.runId);
+      const cleanupFailure = run.memberSessionKey && discardWriterSession(run.memberSessionKey, 'OWNER_UNDO', run.runId);
       recordMemberRun(run, memberBinding => {
         const { events } = memberStores(memberBinding).events.read();
         const publication = events.find(event => event.host.eventId === roundRecord.memberPublishEventId);
@@ -5933,6 +5938,9 @@ function createProjectManager(deps = {}) {
         text: `已撤销第 ${roundRecord.round} 轮改动（恢复 ${res.restoredCount} 个文件，移除 ${res.removedCount} 个新增文件）；该轮测试与复核结论已失效。`,
       });
       onEvent({ type: 'project-update', projectRun: sanitizeRun(run) });
+      if (cleanupFailure) {
+        return { ...cleanupFailure, snapshotRestored: true, detail: `${cleanupFailure.detail} 项目快照已恢复。` };
+      }
       return { ...res, round: roundRecord.round, projectRun: sanitizeRun(run) };
     } finally {
       if (tempLock) tempLock.release();

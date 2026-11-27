@@ -8,6 +8,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { createGroupChat } = require('../group-chat');
 const { createProjectManager } = require('../project/run');
+const { createProjectLockManager } = require('../project/files');
 const { diffTrees } = require('../project/candidate-gate');
 const { makeSessionKey, openSessionStore } = require('../workers/harness/session-store');
 const { freezeCandidateToStaging, cleanupReadOnlyStagingDir } = require('../workers/sandbox/launcher');
@@ -16,6 +17,25 @@ const spaceId = 'spc-l9rf-test';
 const owner = { id: 'project-owner', role: 'owner' };
 const proposal = { memberId: 'qoder', goal: '更新示例', selectionReason: '固定写手',
   acceptance: [{ id: 'A1', text: '更新已验证' }], modeRevision: 0 };
+
+function failPendingWrite(files, operation) {
+  const open = fs.openSync;
+  const failures = new Set();
+  fs.openSync = function (target, ...rest) {
+    const file = typeof target === 'string' && files.find(file => target.startsWith(file + '.tmp-'));
+    if (file) {
+      failures.add(file);
+      throw Object.assign(new Error('synthetic pending marker write failure'), { code: 'EACCES' });
+    }
+    return open.call(this, target, ...rest);
+  };
+  try {
+    return operation();
+  } finally {
+    fs.openSync = open;
+    assert.ok(failures.has(files[0]), '必须命中指定会话的主删除标记写入');
+  }
+}
 
 async function fixture(runTest) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'r9-l9rf-')));
@@ -117,8 +137,18 @@ async function fixture(runTest) {
   };
   const facts = () => fs.readFileSync(path.join(memberDataDir, 'spaces', spaceId, 'events.jsonl'), 'utf8')
     .trim().split('\n').map(JSON.parse);
+  const pendingFile = key => path.join(rootDir, 'deletions', makeSessionKey(key).keyId + '.json');
+  function acquireWriterLock(key) {
+    const { keyId } = makeSessionKey(key);
+    const { dev, ino } = fs.statSync(appDataRoot);
+    const lockDir = path.join(appDataRoot, 'writer-locks', keyId);
+    const lock = createProjectLockManager({ lockDir }).acquire(
+      { realPath: appDataRoot, dev, ino, projectId: keyId }, { owner: 'fake-writer', kind: 'write' });
+    assert.equal(lock.ok, true);
+    return lock;
+  }
   try {
-    await runTest({ pm: makeManager(), makeManager, publish, attempts, assertDeleted, facts,
+    await runTest({ pm: makeManager(), makeManager, publish, attempts, assertDeleted, facts, pendingFile, acquireWriterLock,
       readProject: () => fs.readFileSync(index, 'utf8'),
       failDeletion: () => { deletionFails = true; }, inspectionStore });
   } finally {
@@ -165,6 +195,79 @@ async function runL9rfTests(test) {
       assert.deepEqual(await restarted.listDispatchableMembers(spaceId), []);
       assert.equal((await restarted.proposeMemberTask(proposal, owner)).error, 'DISPATCH_BLOCKED');
       assert.equal(attempts.length, 1);
+    }));
+
+  await test('R9-L9RG P2-N1 撤销主标记写失败后重启，列表、提案及旧卡确认均阻断', () =>
+    fixture(async ({ pm, makeManager, publish, attempts, pendingFile, readProject, inspectionStore }) => {
+      const run = await publish(pm);
+      const next = await pm.proposeMemberTask(proposal, owner);
+      assert.equal(next.ok, true);
+      const { key } = attempts[0];
+      const marker = pendingFile(key);
+      assert.equal(failPendingWrite([marker], () => pm.undoRound({ runId: run.runId })).ok, true);
+      assert.equal(readProject(), 'module.exports = 1;\n');
+      assert.equal(fs.existsSync(marker), false);
+      assert.equal(inspectionStore.readRecord({ key }).state, 'sealed');
+      assert.equal((await pm.confirmMemberTask(next.card)).error, 'DISPATCH_BLOCKED');
+
+      pm.closeMemberStores();
+      const restarted = makeManager();
+      assert.deepEqual(await restarted.listDispatchableMembers(spaceId), []);
+      assert.equal((await restarted.proposeMemberTask(proposal, owner)).error, 'DISPATCH_BLOCKED');
+      assert.equal((await restarted.confirmMemberTask(next.card)).error, 'DISPATCH_BLOCKED');
+      assert.equal(attempts.length, 1);
+    }));
+
+  await test('R9-L9RG P2-N1 解绑主标记写失败且副本锁冲突，解锁并重启后仍阻断直到清理重试', () =>
+    fixture(async ({ pm, makeManager, publish, attempts, pendingFile, acquireWriterLock, assertDeleted }) => {
+      await publish(pm);
+      const next = await pm.proposeMemberTask(proposal, owner);
+      assert.equal(next.ok, true);
+      const { key, copy, sessionDataDir } = attempts[0];
+      const marker = pendingFile(key);
+      const lock = acquireWriterLock(key);
+      try {
+        assert.equal(failPendingWrite([marker], () => pm.clearFolder()).ok, true);
+        assert.equal(fs.existsSync(marker), false);
+        assert.equal(fs.existsSync(copy), true);
+        assert.equal(fs.existsSync(sessionDataDir), true);
+      } finally {
+        lock.release();
+      }
+
+      pm.closeMemberStores();
+      const restarted = makeManager();
+      assert.deepEqual(await restarted.listDispatchableMembers(spaceId), []);
+      assert.equal((await restarted.proposeMemberTask(proposal, owner)).error, 'DISPATCH_BLOCKED');
+      assert.equal((await restarted.confirmMemberTask(next.card)).error, 'DISPATCH_BLOCKED');
+      assert.equal(attempts.length, 1);
+      assert.equal(restarted.clearFolder().ok, true);
+      assertDeleted(attempts[0]);
+      restarted.closeMemberStores();
+      const recovered = makeManager();
+      assert.deepEqual(await recovered.listDispatchableMembers(spaceId), ['qoder']);
+      assert.equal((await recovered.confirmMemberTask(next.card)).error, 'MEMBER_DRAFT_LOST');
+    }));
+
+  await test('R9-L9RG P2-N1 双标记写失败时显式报告，撤销已恢复且解绑可重试', () =>
+    fixture(async ({ pm, publish, attempts, pendingFile, readProject, assertDeleted, facts }) => {
+      const run = await publish(pm);
+      const marker = pendingFile(attempts[0].key);
+      const fallback = path.join(path.dirname(path.dirname(marker)), 'deletions-fallback', path.basename(marker));
+      const markers = [marker, fallback];
+      const undo = failPendingWrite(markers, () => pm.undoRound({ runId: run.runId }));
+      assert.equal(undo.ok, false);
+      assert.equal(undo.error, 'SESSION_DELETE_INTENT_FAILED');
+      assert.equal(undo.snapshotRestored, true);
+      assert.equal(readProject(), 'module.exports = 1;\n');
+      assert.ok(facts().some(event => event.action === 'undo.finished' && event.host.outcome === 'ok'));
+      assert.deepEqual(await pm.listDispatchableMembers(spaceId), []);
+      const unbind = failPendingWrite(markers, () => pm.clearFolder());
+      assert.equal(unbind.ok, false);
+      assert.equal(unbind.error, 'SESSION_DELETE_INTENT_FAILED');
+      assert.ok(pm.getState().selectedFolder);
+      assert.equal(pm.clearFolder().ok, true);
+      assertDeleted(attempts[0]);
     }));
 
   await test('R9-L9RF P2-1 会话打开与失效走单写者，审计失败后重开幂等补写', () =>

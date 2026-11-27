@@ -86,7 +86,8 @@
 | 11-27 | R9-L9b | Qoder 真机重验（2/4 次） | Antigravity · Orchestrator (Neon) + Hydrogen High | Gemini 约 0%（Agent HUD 21:11 显示周已用 39% = 剩 61%，与 19:46 相同）；Qoder Credits 未报 | 约 13 分钟 | 完成（二期定格 new-from-notes） |
 | 11-27 | R9-L9R | 二期五行只读复核 | WorkBuddy 第二个号 · Kimi-K3.1-Pro（新建任务） | 273.12 积分 | 未报 | 完成（不通过属实：P1×2 / P2×3 / P3×3，开 R9-L9RF） |
 | 11-27 | R9-L9RF | 修 L9R 全部问题 | Codex · GPT-6.2 Sol · 高（新开对话） | Codex 周额度约 2%（剩余 97%→95%，老板报） | 约 12 分钟 | 完成（517/0、集成 43+7、变异 2 条被抓） |
-| 11-27 | R9-L9RR | L9RF 只读短复核 | WorkBuddy 第二个号 · Kimi-K3.1-Pro 跑测试 → 限频后同对话 GLM-5.4 成文 | Kimi 104 积分；GLM 未报 | Kimi 11m26s + GLM 约 3 分钟 | 完成（原问题关闭，新增 P2-N1 开 R9-L9RG） |
+| 11-27 | R9-L9RR | L9RF 只读短复核 | WorkBuddy 第二个号 · Kimi-K3.1-Pro 跑测试 → 限频后同对话 GLM-5.4 成文 | Kimi 104 积分 + GLM 78.09 积分 = 182.09 积分 | Kimi 11m26s + GLM 约 3 分钟 | 完成（原问题关闭，新增 P2-N1 开 R9-L9RG） |
+| 11-27 | R9-L9RG | 修 P2-N1 | Codex · GPT-6.2 Sol · 中（新开对话） | 未报 | 约 5 分钟 | 完成（520/0、集成 43+7、变异 2 条被抓） |
 
 ## 余额快照
 
