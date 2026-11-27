@@ -80,7 +80,8 @@
 | 11-27 | R9-L6aA2 | R1–R3 唯一一次真机取证 | Antigravity · Orchestrator (Neon) + Hydrogen High（同对话） | Gemini 周额度约 2%（67%→65%）+ Qoder Credits 约 2（推算：11-26 余 33 + 11-27 领 100 → 跑后余 131，假设当天无其他用量）（1 次 prompt） | 约 10 分钟 | 完成（R1 不通过 → 二期定格 C） |
 | 11-27 | R10-A | 负责人自主度架构文档 | Codex · GPT-6.2 Astra · 极高（派活写 Sol 高，老板为赶重置前用额度改用） | Codex 周额度约 7%（44%→37%，19:24 重置前） | 约 5 分钟 | 完成 |
 | 11-27 | R9-L9 | 二期 Qoder 真机（acp-resume 未通过） | Antigravity · Orchestrator (Neon) + Hydrogen High | Gemini 约 3%（65%→62%）；Qoder 真实 prompt 2 次，Credits 未报 | 约 10 分钟 | 完成（结论关闭 acp-resume，开 L9F） |
-| 11-27 | R9-DEL | 候选含删除须老板确认（闸门侧） | Antigravity · Orchestrator (Neon) + Hydrogen High | Gemini 未报 | 约 8 分钟 | 完成（接线缺口开 DEL2） |
+| 11-27 | R9-DEL | 候选含删除须老板确认（闸门侧） | Antigravity · Orchestrator (Neon) + Hydrogen High | Gemini 约 1%（62%→61%） | 约 8 分钟 | 完成（接线缺口开 DEL2） |
+| 11-27 | R9-L9F | 修 acp-resume 副本路径 | Codex · GPT-6.2 Sol · 中 | Codex 周额度约 3%（重置后 100%→97%） | 约 15 分钟 | 完成 |
 ## 余额快照
 
 | 时间 | 工具 | 余额 |
