@@ -44,6 +44,7 @@ const {
 const { createMemberAskServer } = require('../project/member-ask-server');
 const {
   QODER_1_1_96_ADMISSION,
+  makeSessionKey,
   registerDefaultQoderAdmissions,
   openSessionStore,
 } = require('./harness/session-store');
@@ -71,6 +72,7 @@ const {
   resolveExecutable,
 } = require('../project/test-runner');
 const {
+  createProjectLockManager,
   revalidateBinding,
   enumerateProjectFiles,
   isHostMetadataPath,
@@ -683,7 +685,10 @@ function ensurePrivateDir(dirPath) {
 function ensureSandboxAppDataLayout(rawAppDataRoot) {
   const base = rawAppDataRoot || path.join(os.tmpdir(), 'my-agent-r9-sandbox');
   const appDataRoot = ensurePrivateDir(base);
-  const copiesRoot = ensurePrivateDir(path.join(appDataRoot, 'copies'));
+  const copiesRoot = path.join(appDataRoot, 'copies');
+  fs.mkdirSync(copiesRoot, { mode: 0o700, recursive: true });
+  assertNoSymlinkChain(copiesRoot, 'COPIES_ROOT');
+  fs.chmodSync(copiesRoot, 0o700);
   const stagingRoot = ensurePrivateDir(path.join(appDataRoot, 'staging'));
   const baselinesRoot = ensurePrivateDir(path.join(appDataRoot, 'baselines'));
   const sandboxHome = ensurePrivateDir(path.join(appDataRoot, 'sandbox-home'));
@@ -695,6 +700,55 @@ function ensureSandboxAppDataLayout(rawAppDataRoot) {
     baselinesRoot,
     sandboxHome,
     sandboxTmpRoot,
+  };
+}
+
+function resolveWriterSessionKey(binding, externalKey) {
+  if (externalKey) return externalKey;
+  return {
+    spaceId: binding?.spaceId || 'spc-r9p6w',
+    bindingEpoch: Number.isSafeInteger(binding?.bindingEpoch) ? binding.bindingEpoch : 0,
+    bindingIdentity: binding?.bindingIdentity || binding?.projectId || binding?.folderId || 'bind-default',
+    memberId: ID,
+    role: 'writer',
+    verifiedFamily: FAMILY,
+  };
+}
+
+function acquireWriterCopy(layout, keyId, copyDir, processScanner) {
+  const { appDataRoot } = layout;
+  const { dev, ino } = fs.statSync(appDataRoot);
+  const lockDir = path.join(appDataRoot, 'writer-locks', keyId);
+  // 每个会话键独占一个锁目录。锁定宿主根的身份，副本才能在持锁期间删除重建。
+  const lock = createProjectLockManager({ lockDir }).acquire(
+    { realPath: appDataRoot, dev, ino, projectId: keyId },
+    { owner: keyId, kind: 'qoder-writer' }
+  );
+  if (!lock.ok) throw makeError(lock.detail, lock.error === 'PROJECT_LOCKED' ? 'SESSION_STILL_OPEN' : lock.error);
+  let prepared = false;
+  let released = false;
+  return {
+    async reset() {
+      if (fs.existsSync(copyDir)) {
+        const found = await processScanner({ matchTokens: [copyDir], orphanPids: [] });
+        if (!Array.isArray(found) || found.length > 0) {
+          throw makeError('固定副本仍可能被旧写手占用，拒绝重建。', 'RESTART_BLOCKED_ORPHANS');
+        }
+      }
+      fs.rmSync(copyDir, { recursive: true, force: true });
+      prepared = true;
+    },
+    release({ keepCopy = false } = {}) {
+      if (released) return;
+      released = true;
+      try {
+        if (prepared && !keepCopy) fs.rmSync(copyDir, { recursive: true, force: true });
+      } catch (_) {
+        // 保留未能清除的副本，下一次重建或撤销时按相同键重试。
+      } finally {
+        lock.release();
+      }
+    },
   };
 }
 
@@ -1435,30 +1489,16 @@ function createQoderSandboxWriter(options = {}) {
 
     const layout = ensureSandboxAppDataLayout(appDataRootRaw);
     const safeRunTag = `${String(runId || 'run').replace(/[^A-Za-z0-9._-]/g, '_')}-r${round}-${crypto.randomBytes(3).toString('hex')}`.slice(0, 48);
-    const baselineDir = ensurePrivateDir(path.join(layout.baselinesRoot, safeRunTag));
-    const copyDir = ensurePrivateDir(path.join(layout.copiesRoot, safeRunTag));
-    const sandboxTmp = ensurePrivateDir(path.join(layout.sandboxTmpRoot, safeRunTag));
+    const baselineDir = path.join(layout.baselinesRoot, safeRunTag);
+    const sandboxTmp = path.join(layout.sandboxTmpRoot, safeRunTag);
 
     const ownStore = !externalStore;
     const store = externalStore || openSessionStore({ rootDir: ensurePrivateDir(path.join(layout.appDataRoot, 'harness-sessions')) });
     if (ownStore) registerDefaultQoderAdmissions(store);
 
-    const spaceId = (externalKey && externalKey.spaceId) || (binding && binding.spaceId) || 'spc-r9p6w';
-    const bindingEpoch = (externalKey && Number.isSafeInteger(externalKey.bindingEpoch))
-      ? externalKey.bindingEpoch
-      : ((binding && Number.isSafeInteger(binding.bindingEpoch)) ? binding.bindingEpoch : 0);
-    const bindingIdentity = (externalKey && externalKey.bindingIdentity)
-      || (binding && (binding.bindingIdentity || binding.projectId || binding.folderId))
-      || 'bind-default';
-
-    const sessionKey = externalKey || {
-      spaceId,
-      bindingEpoch,
-      bindingIdentity,
-      memberId: ID,
-      role: 'writer',
-      verifiedFamily: FAMILY,
-    };
+    const sessionKey = resolveWriterSessionKey(binding, externalKey);
+    const { keyId } = makeSessionKey(sessionKey);
+    const copyDir = path.join(layout.copiesRoot, keyId);
     const scope = externalScope || {
       spaceId: sessionKey.spaceId,
       bindingEpoch: sessionKey.bindingEpoch,
@@ -1488,6 +1528,7 @@ function createQoderSandboxWriter(options = {}) {
     let aborted = false;
     let onAbort = null;
     let abortDetached = false;
+    let writerCopy = null;
 
     const activeMcpTokens = () => (askServer ? [askServer.getAuthToken()] : []);
 
@@ -1503,7 +1544,18 @@ function createQoderSandboxWriter(options = {}) {
         client = null;
       }
       if (handle) {
-        try { await launcher.dispose(handle, { cleanupStaging: true }); } catch (_) {}
+        try {
+          const disposed = await launcher.dispose(handle, { cleanupStaging: true });
+          if (disposed?.disposed === false) {
+            cleaned = false;
+            return;
+          }
+        } catch (_) {
+          if (launchStarted && !stopResult?.orphanCheckPassed) {
+            cleaned = false;
+            return;
+          }
+        }
       } else {
         if (askServer) {
           try { await askServer.close({ force: true }); } catch (_) {}
@@ -1513,7 +1565,8 @@ function createQoderSandboxWriter(options = {}) {
           cleanupReadOnlyStagingDir(frozen.stagingDir);
         }
       }
-      for (const dir of [copyDir, baselineDir, sandboxTmp]) {
+      writerCopy?.release();
+      for (const dir of [baselineDir, sandboxTmp]) {
         try { cleanupReadOnlyStagingDir(dir); } catch (_) {}
       }
       if (ownStore) {
@@ -1565,6 +1618,10 @@ function createQoderSandboxWriter(options = {}) {
         } catch (_) {}
       }
       if (stopResult && stopResult.orphanCheckPassed === false) {
+        // 已持久化的孤儿标记接管门禁，让后续派工能复核。迟到 cleanup 不再动固定副本。
+        if (store.readRecord({ key: sessionKey })?.restartBlocked === 'ORPHANS_REMAINING') {
+          writerCopy?.release({ keepCopy: true });
+        }
         return {
           ok: false,
           error: 'ORPHANS_REMAINING',
@@ -1648,6 +1705,12 @@ function createQoderSandboxWriter(options = {}) {
     };
 
     try {
+      try {
+        writerCopy = acquireWriterCopy(layout, keyId, copyDir, recoveryProcessScanner);
+      } catch (err) {
+        await cleanup();
+        return { ok: false, error: err.code, detail: sanitizeErrorDetail(err.message), stages, frozen: null };
+      }
       // R2-P2-2 (b)：派工入口遇到孤儿未清封锁的记录，先重新执行一次孤儿扫描，已清空即调 clearRestartBlock 解锁。
       for (const rec of store.listRecords()) {
         if (
@@ -1766,6 +1829,8 @@ function createQoderSandboxWriter(options = {}) {
       }
 
       // 基线始终从已验收真实目录拷贝；若传入上一轮冻结暂存且孤儿已清，则从只读冻结暂存重建副本
+      await writerCopy.reset();
+      ensurePrivateDir(sandboxTmp);
       const copied = copyAcceptedBaselineToSandbox({ binding, baselineDir, copyDir });
       if (!copied.ok) {
         await cleanup();
@@ -2021,16 +2086,7 @@ function createQoderSandboxWriter(options = {}) {
         }
         await stopAndRecordOnce();
         if (stopResult && !stopResult.orphanCheckPassed) {
-          return {
-            ok: false,
-            error: 'ORPHANS_REMAINING',
-            detail: `ACP 启动失败且有未清理孤儿进程（PID: ${(stopResult.orphanPids || []).join(', ')}）。`,
-            observedCliVersion,
-            stages,
-            stopResult,
-            frozen: null,
-            cleanup,
-          };
+          return await finalizeAbnormalExit({ reason: 'ORPHANS_REMAINING' });
         }
         if (VERSION_GATE_ERRORS.has(handshakeErr && handshakeErr.code)) {
           return await finalizeAbnormalExit({
@@ -2232,6 +2288,7 @@ function createQoderSandboxWriter(options = {}) {
         });
       }
 
+      writerCopy.release();
       const text = extractAcpUpdatesText(promptRes.updates);
       return {
         ok: true,
@@ -2337,9 +2394,11 @@ function createQoderSandboxWriter(options = {}) {
 
     const layout = ensureSandboxAppDataLayout(appDataRootRaw);
     const safeRunTag = `${String(runId || 'run').replace(/[^A-Za-z0-9._-]/g, '_')}-r${round}-${crypto.randomBytes(3).toString('hex')}`.slice(0, 48);
-    const baselineDir = ensurePrivateDir(path.join(layout.baselinesRoot, safeRunTag));
-    const copyDir = ensurePrivateDir(path.join(layout.copiesRoot, safeRunTag));
-    const sandboxTmp = ensurePrivateDir(path.join(layout.sandboxTmpRoot, safeRunTag));
+    const baselineDir = path.join(layout.baselinesRoot, safeRunTag);
+    const sessionKey = resolveWriterSessionKey(binding, acpRest.sessionKey);
+    const { keyId } = makeSessionKey(sessionKey);
+    const copyDir = path.join(layout.copiesRoot, keyId);
+    const sandboxTmp = path.join(layout.sandboxTmpRoot, safeRunTag);
 
     const stages = [];
     let handle = null;
@@ -2347,23 +2406,50 @@ function createQoderSandboxWriter(options = {}) {
     let stopResult = null;
     let sanitizedLogs = null;
     let cleaned = false;
+    let writerCopy = null;
 
     const cleanup = async () => {
       if (cleaned) return;
       cleaned = true;
       if (handle) {
         try {
-          await launcher.dispose(handle, { cleanupStaging: true });
-        } catch (_) {}
+          const disposed = await launcher.dispose(handle, { cleanupStaging: true });
+          if (disposed?.disposed === false) {
+            cleaned = false;
+            return;
+          }
+        } catch (_) {
+          if (!stopResult?.orphanCheckPassed) {
+            cleaned = false;
+            return;
+          }
+        }
       } else if (frozen && frozen.stagingDir) {
         cleanupReadOnlyStagingDir(frozen.stagingDir);
       }
-      for (const dir of [copyDir, baselineDir, sandboxTmp]) {
+      writerCopy?.release();
+      for (const dir of [baselineDir, sandboxTmp]) {
         try { cleanupReadOnlyStagingDir(dir); } catch (_) {}
       }
     };
 
     try {
+      writerCopy = acquireWriterCopy(layout, keyId, copyDir, recoveryProcessScanner);
+      const store = acpRest.sessionStore || openSessionStore({ rootDir: path.join(layout.appDataRoot, 'harness-sessions') });
+      try {
+        const gate = store.isDispatchAllowed(sessionKey);
+        if (!gate.allowed) {
+          const code = gate.reason === 'ORPHANS_REMAINING' ? 'RESTART_BLOCKED_ORPHANS' : 'DISPATCH_BLOCKED';
+          throw makeError(`当前会话门禁拒绝启动：${gate.reason}`, code);
+        }
+        if (store.readRecord({ key: sessionKey })?.state === 'open') {
+          throw makeError(`会话仍处于打开状态 (${keyId})，拒绝并发启动。`, 'SESSION_STILL_OPEN');
+        }
+      } finally {
+        if (!acpRest.sessionStore) store.close();
+      }
+      await writerCopy.reset();
+      ensurePrivateDir(sandboxTmp);
       // 拷贝已验收基线到隔离副本（绝不在真实项目目录里跑写手）
       const copied = copyAcceptedBaselineToSandbox({ binding, baselineDir, copyDir });
       if (!copied.ok) {
@@ -2538,6 +2624,7 @@ function createQoderSandboxWriter(options = {}) {
         };
       }
 
+      writerCopy.release();
       return {
         ok: true,
         transportMode: 'print',

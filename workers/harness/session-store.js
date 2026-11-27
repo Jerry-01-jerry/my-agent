@@ -727,41 +727,70 @@ function openSessionStore(options = {}) {
     },
 
     deleteSessionData({ key } = {}) {
-      const { keyId, record } = mustRecord(key);
-      const dir = record.sessionDataDir || record.quarantinedDir;
-      if (dir) {
+      const { keyId, parts } = makeSessionKey(key);
+      const appDataRoot = path.dirname(root);
+      let copyLock;
+      if (parts.role === 'writer') {
+        const { dev, ino } = fs.statSync(appDataRoot);
+        const { createProjectLockManager } = require('../../project/files');
+        copyLock = createProjectLockManager({ lockDir: path.join(appDataRoot, 'writer-locks', keyId) }).acquire(
+          { realPath: appDataRoot, dev, ino, projectId: keyId },
+          { owner: keyId, kind: 'session-delete' }
+        );
+        if (!copyLock.ok) {
+          const error = copyLock.error === 'PROJECT_LOCKED' ? 'SESSION_STILL_OPEN' : copyLock.error;
+          return { deleted: false, blocked: true, error };
+        }
+      }
+      try {
+        const { record } = mustRecord(key);
+        const dirs = [];
         try {
-          doRemoveDir(dir);
+          if (copyLock) {
+            // 写手副本与索引同属一个 app-data，只清理完整会话键对应的直属目录。
+            const copiesRoot = path.join(appDataRoot, 'copies');
+            const copyDir = path.join(copiesRoot, keyId);
+            try {
+              const realCopyRoot = assertNoSymlinkChain(copiesRoot, 'COPIES_ROOT');
+              const realCopy = assertNoSymlinkChain(copyDir, 'SESSION_COPY');
+              if (path.dirname(realCopy) !== realCopyRoot) fail('INVALID_PATH', '固定副本超出 copiesRoot');
+              dirs.push(realCopy);
+            } catch (err) {
+              if (err.code !== 'ENOENT') throw err;
+            }
+          }
+          const sessionDir = record.sessionDataDir || record.quarantinedDir;
+          if (sessionDir) dirs.push(sessionDir);
+          for (const dir of dirs) {
+            doRemoveDir(dir);
+            if (fs.lstatSync(dir, { throwIfNoEntry: false })) fail('DIR_STILL_PRESENT', '会话目录仍存在');
+          }
         } catch (err) {
           record.state = 'invalidated-pending';
           record.deleteError = err.code || 'EUNKNOWN';
           writeRecord(record);
           return { deleted: false, blocked: true, error: record.deleteError };
         }
-        if (fs.existsSync(dir)) {
-          record.state = 'invalidated-pending';
-          record.deleteError = 'DIR_STILL_PRESENT';
-          writeRecord(record);
-          return { deleted: false, blocked: true, error: 'DIR_STILL_PRESENT' };
+        record.state = 'deleted';
+        record.sessionDataDir = null;
+        record.sessionDirHash = null;
+        writeRecord(record);
+        try {
+          fs.unlinkSync(recordPath(keyId));
+        } catch (err) {
+          if (err.code !== 'ENOENT') throw err;
         }
+        appendSafe({
+          scope: eventScopeProject(record),
+          to: null,
+          action: 'session.invalidated',
+          causationId: null,
+          host: { memberId: record.memberId, reason: 'SESSION_DIR_DELETED', checkpointRef: null },
+        });
+        return { deleted: true, blocked: false };
+      } finally {
+        copyLock?.release();
       }
-      record.state = 'deleted';
-      record.sessionDataDir = null;
-      record.sessionDirHash = null;
-      writeRecord(record);
-      try {
-        fs.unlinkSync(recordPath(keyId));
-      } catch (err) {
-        if (err.code !== 'ENOENT') throw err;
-      }
-      appendSafe({
-        scope: eventScopeProject(record),
-        to: null,
-        action: 'session.invalidated',
-        causationId: null,
-        host: { memberId: record.memberId, reason: 'SESSION_DIR_DELETED', checkpointRef: null },
-      });
-      return { deleted: true, blocked: false };
     },
 
     notePendingCall({ key, callId, purpose } = {}) {

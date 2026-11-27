@@ -862,6 +862,7 @@ async function runR9SessionQoderTests(test) {
       assert.strictEqual(r2.sessionMode, 'acp-resume', '假 CLI 只从相同 cwd 读取封存的 sessionId');
       assert.strictEqual(r2.sessionId, r1.sessionId);
       assert.strictEqual(r2.copyDir, r1.copyDir);
+      assert.strictEqual(path.basename(r2.copyDir), store.keyOf(sessionKey).keyId);
       assert.strictEqual(r2.rebuiltFromFrozen, true);
       assert.strictEqual(fs.existsSync(path.join(r2.frozen.stagingDir, 'stale.txt')), false);
       const loadReq2 = observedRpc.find((r) => r.round === 2 && r.method === 'session/load');
@@ -935,6 +936,12 @@ async function runR9SessionQoderTests(test) {
       const options = { binding, instruction: 'fixture', sessionKey: key, transportMode: 'acp' };
       first = makeWriter().runSandboxedWriteAndFreeze({ ...options, runId: 'first' });
       const copy = await Promise.race([entered, first.then((result) => { throw new Error(JSON.stringify(result)); })]);
+      const store = sessionStore.openSessionStore({ rootDir: path.join(appDataRoot, 'harness-sessions') });
+      try {
+        assert.deepStrictEqual(store.deleteSessionData({ key }), { deleted: false, blocked: true, error: 'SESSION_STILL_OPEN' });
+      } finally {
+        store.close();
+      }
       const contender = makeWriter();
       for (const transportMode of ['acp', 'print']) {
         const second = await contender.runSandboxedWriteAndFreeze({ ...options, runId: `second-${transportMode}`, transportMode });

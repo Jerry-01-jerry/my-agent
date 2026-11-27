@@ -915,6 +915,15 @@ function buildConfirmationCard(result) {
       ' / 删除 ' + (diff.deleted || []).length + '）',
   );
 
+  const deleted = Array.isArray(r.deletedFiles)
+    ? r.deletedFiles
+    : Array.isArray(diff.deleted)
+      ? diff.deleted
+      : [];
+  if (deleted.length > 0) {
+    lines.push('删除/移动文件：' + deleted.length + ' 个需要老板点头 —— ' + deleted.join('、'));
+  }
+
   const execs = r.executableConfigFiles || [];
   if (execs.length === 0) {
     lines.push('可执行配置：没有改动。');
@@ -985,6 +994,7 @@ async function evaluateCandidate(input = {}) {
       reasons,
       diff: { files: [], added: [], modified: [], deleted: [] },
       executableConfigFiles: [],
+      deletedFiles: [],
       dependencyChanges: { changed: false, packages: [], installConfigChanged: false, lockfileChanged: false, requiresHostRebuild: false },
       credentialFindings: [],
       protectedFindings: [],
@@ -1096,6 +1106,18 @@ async function evaluateCandidate(input = {}) {
     });
   }
 
+  // 删除或移动/重命名导致的旧路径删除：只要 diff.deleted 非空就上确认卡，须老板确认（R9-DEL）。
+  const deletedFiles = Array.isArray(diff.deleted) ? diff.deleted.slice() : [];
+  if (deletedFiles.length > 0) {
+    reasons.push({
+      code: 'CANDIDATE_DELETES_FILES',
+      paths: deletedFiles.slice(),
+      detail:
+        '候选将删除或移动/重命名以下文件（' + deletedFiles.join('、') +
+        '），必须经老板确认后才能发布。',
+    });
+  }
+
   const { findings: credentialFindings, incompleteCount } = scanCandidateCredentials(candidateDir, {
     secrets,
     maxBytes: input.maxScanBytes,
@@ -1167,7 +1189,7 @@ async function evaluateCandidate(input = {}) {
   let status;
   if (blocked) status = 'blocked';
   else if (test && !test.passed) status = 'test-failed';
-  else if (executableConfigFiles.length > 0 || dependencyChanges.requiresHostRebuild) status = 'needs-owner';
+  else if (executableConfigFiles.length > 0 || dependencyChanges.requiresHostRebuild || deletedFiles.length > 0) status = 'needs-owner';
   else status = 'pass';
 
   const result = {
@@ -1186,6 +1208,7 @@ async function evaluateCandidate(input = {}) {
       scanIntegrity: diff.scanIntegrity,
     },
     executableConfigFiles,
+    deletedFiles,
     dependencyChanges,
     credentialFindings,
     protectedFindings,
