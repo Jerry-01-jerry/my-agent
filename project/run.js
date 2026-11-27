@@ -4678,14 +4678,14 @@ function createProjectManager(deps = {}) {
             const allAcceptanceEvidenced = run.acceptance.length === 0 || (reviewPassed && unmetIds.length === 0);
 
             if (testPassed && reviewPassed && allAcceptanceEvidenced && gateRes.releaseAllowed) {
-              // 若涉及可执行配置或依赖变更（needs-owner），必须暂停上确认卡由老板逐项批准
+              // 若涉及可执行配置、依赖或删除/移动文件（needs-owner），必须暂停上确认卡由老板逐项批准
               if (gateRes.requiresOwnerApproval) {
                 roundUsage.durationMs = Math.max(0, Date.now() - roundStart);
                 const execPaths = (gateRes.executableConfigFiles || []).map((f) => `${f.path}（${f.status}）`);
                 const tunText = (writeRun.tunDecision && writeRun.tunDecision.statusText) || '未检测';
                 const cardLines = (gateRes.confirmationCard && gateRes.confirmationCard.lines) || [];
                 const approvalDetail = [
-                  '候选已通过沙盒测试与异厂复核，但包含需老板审批的可执行配置或依赖改动：',
+                  '候选已通过沙盒测试与异厂复核，但包含需老板审批的可执行配置、依赖或删除/移动文件：',
                   ...(execPaths.length ? [`可执行配置文件清单：${execPaths.join('、')}`] : []),
                   `待发布文件清单：${describeDiffFileList(roundRecord.diff)}`,
                   ...cardLines,
@@ -4713,7 +4713,7 @@ function createProjectManager(deps = {}) {
                 if (dec.decision !== 'approve') {
                   roundRecord.gateResult.ownerRejected = true;
                   roundRecord.status = 'rejected_by_owner';
-                  roundRecord.conclusion = '老板拒绝发布含可执行配置/依赖改动的候选，真实项目目录保持未修改。';
+                  roundRecord.conclusion = '老板拒绝发布含可执行配置/依赖/删除/移动文件的候选，真实项目目录保持未修改。';
                   roundUsage.durationMs = Math.max(0, Date.now() - roundStart);
                   appendLog({ kind: 'notice', runId: run.runId, text: roundRecord.conclusion });
                   onEvent({ type: 'project-update', projectRun: sanitizeRun(run) });

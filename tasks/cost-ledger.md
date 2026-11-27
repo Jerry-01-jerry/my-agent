@@ -82,7 +82,8 @@
 | 11-27 | R9-L9 | 二期 Qoder 真机（acp-resume 未通过） | Antigravity · Orchestrator (Neon) + Hydrogen High | Gemini 约 3%（65%→62%）；Qoder 真实 prompt 2 次，Credits 未报 | 约 10 分钟 | 完成（结论关闭 acp-resume，开 L9F） |
 | 11-27 | R9-DEL | 候选含删除须老板确认（闸门侧） | Antigravity · Orchestrator (Neon) + Hydrogen High | Gemini 约 1%（62%→61%） | 约 8 分钟 | 完成（接线缺口开 DEL2） |
 | 11-27 | R9-L9F | 修 acp-resume 副本路径 | Codex · GPT-6.2 Sol · 中 | Codex 周额度约 3%（重置后 100%→97%） | 约 15 分钟 | 完成 |
-## 余额快照
+| 11-27 | R9-DEL2 | 删除确认接线收尾 | Qoder CN 桌面版 · HungerG · High（限免） | 0 Credits（HungerG 限免到 11-30） | 约 8 分钟 | 完成 |
+| 11-27 | R9-L9b | Qoder 真机重验（2/4 次） | Antigravity · Orchestrator (Neon) + Hydrogen High | Gemini 约 0%（Agent HUD 21:11 显示周已用 39% = 剩 61%，与 19:46 相同）；Qoder Credits 未报 | 约 13 分钟 | 完成（二期定格 new-from-notes） |## 余额快照
 
 | 时间 | 工具 | 余额 |
 |---|---|---|

@@ -13,6 +13,7 @@ const {
   RESIDUAL_RISK_TEXT,
   evaluateCandidate,
 } = require('../project/candidate-gate');
+const { evaluateFrozenCandidateWithBaseline } = require('../workers/qoder-writer');
 
 function mkRoot(prefix = 'r9del-') {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
@@ -253,6 +254,101 @@ async function runR9DelTests(test) {
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  await test('R9DEL2-1 evaluateFrozenCandidateWithBaseline(runTests:true) 删除普通文件且测试通过 → needs-owner，确认前基线零写入', async () => {
+    const root = mkRoot();
+    try {
+      const baselineDir = makeTree(root, 'baseline', {
+        'package.json': pkgJson(),
+        'test.js': '',
+        'src/remove.js': 'gone',
+      });
+      const candidateDir = makeTree(root, 'candidate', {
+        'package.json': pkgJson(),
+        'test.js': '',
+      });
+      const before = snapshotDir(baselineDir);
+      let testCalls = 0;
+      const res = await evaluateFrozenCandidateWithBaseline({
+        baselineDir,
+        frozenDir: candidateDir,
+        env: {},
+        runTests: true,
+        nodeBin: process.execPath,
+        npmBin: '/usr/local/bin/npm',
+        runGateTestsFn: async () => {
+          testCalls++;
+          return { ran: true, passed: true, isolated: true, exitCode: 0 };
+        },
+      });
+
+      assert.strictEqual(testCalls, 1);
+      assert.strictEqual(res.test.passed, true);
+      assert.strictEqual(res.status, 'needs-owner');
+      assert.strictEqual(res.requiresOwnerApproval, true);
+      assert.strictEqual(res.releaseAllowed, true);
+      assert.deepStrictEqual(res.deletedFiles, ['src/remove.js']);
+      assert.ok(res.reasons.some((r) => r.code === 'CANDIDATE_DELETES_FILES'));
+      assert.ok(res.confirmationCard.lines.some((l) => l.includes('src/remove.js')));
+      assert.deepStrictEqual(snapshotDir(baselineDir), before);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  await test('R9DEL2-2 evaluateFrozenCandidateWithBaseline(runTests:true) 删除文件但测试失败 → test-failed 优先于 needs-owner', async () => {
+    const root = mkRoot();
+    try {
+      const baselineDir = makeTree(root, 'baseline', {
+        'package.json': pkgJson(),
+        'test.js': '',
+        'src/remove.js': 'gone',
+      });
+      const candidateDir = makeTree(root, 'candidate', {
+        'package.json': pkgJson(),
+        'test.js': '',
+      });
+      const before = snapshotDir(baselineDir);
+      const res = await evaluateFrozenCandidateWithBaseline({
+        baselineDir,
+        frozenDir: candidateDir,
+        env: {},
+        runTests: true,
+        nodeBin: process.execPath,
+        npmBin: '/usr/local/bin/npm',
+        runGateTestsFn: async () => ({
+          ran: true,
+          passed: false,
+          isolated: true,
+          exitCode: 1,
+          stderr: 'fixture test failed',
+        }),
+      });
+
+      assert.strictEqual(res.status, 'test-failed');
+      assert.strictEqual(res.ok, false);
+      assert.strictEqual(res.releaseAllowed, false);
+      assert.strictEqual(res.requiresOwnerApproval, false);
+      assert.deepStrictEqual(res.deletedFiles, ['src/remove.js']);
+      assert.ok(res.reasons.some((r) => r.code === 'TESTS_FAILED'));
+      assert.ok(res.reasons.some((r) => r.code === 'CANDIDATE_DELETES_FILES'));
+      assert.deepStrictEqual(snapshotDir(baselineDir), before);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  await test('R9DEL2-3 确认卡审批、拒绝与界面标题明确包含删除/移动文件', async () => {
+    const root = path.join(__dirname, '..');
+    const runSource = fs.readFileSync(path.join(root, 'project/run.js'), 'utf8');
+    const mainSource = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
+    const leaderSource = fs.readFileSync(path.join(root, 'leader.html'), 'utf8');
+
+    assert.match(runSource, /需老板审批的[^\n']*删除\/移动文件/);
+    assert.match(runSource, /拒绝发布含[^\n']*删除\/移动文件/);
+    assert.match(mainSource, /确认批准候选发布（含[^\n']*删除\/移动文件）/);
+    assert.match(leaderSource, /candidate_gate_approval:\s*'[^\n']*删除\/移动文件/);
   });
 
   await test('R9DEL-4 只新增与修改普通文件、无删除 → 仍为 pass（不误伤），不触发 CANDIDATE_DELETES_FILES', async () => {

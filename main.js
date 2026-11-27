@@ -2303,7 +2303,7 @@ ipcMain.handle('leader:resolveAction', async (event, payload = {}) => {
         title: isForceRestore
           ? '确认按轮首快照还原'
           : isCandidateGate
-            ? '确认批准候选发布（含可执行配置或依赖改动）'
+            ? '确认批准候选发布（含可执行配置、依赖或删除/移动文件）'
             : '确认敏感操作',
         message: isForceRestore
           ? `确认按第 ${act.round} 轮轮首快照强制还原工作树？`

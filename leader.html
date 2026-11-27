@@ -1039,7 +1039,7 @@
             no_independent_reviewer: '独立复核不可用',
             paused_quota: '额度耗尽暂停',
             rollback_conflict: '回滚冲突需人工核查',
-            candidate_gate_approval: '候选发布闸门审批（可执行配置/依赖改动）',
+            candidate_gate_approval: '候选发布闸门审批（可执行配置/依赖/删除/移动文件）',
           };
           projectActionBanner.style.display = 'flex';
           projectActionTitle.textContent = `暂停待决定（第 ${act.round} 轮 · ${actionTypeLabels[act.type] || act.type}）`;

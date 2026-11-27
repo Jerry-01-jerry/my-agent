@@ -543,6 +543,8 @@ async function evaluateFrozenCandidateWithBaseline({
   let status;
   if (test && !test.passed) status = 'test-failed';
   else if (
+    staticRes.requiresOwnerApproval ||
+    (staticRes.deletedFiles && staticRes.deletedFiles.length > 0) ||
     (staticRes.executableConfigFiles && staticRes.executableConfigFiles.length > 0) ||
     (staticRes.dependencyChanges && staticRes.dependencyChanges.requiresHostRebuild)
   ) {
