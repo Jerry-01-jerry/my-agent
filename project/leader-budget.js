@@ -104,7 +104,44 @@ const COLD_START_BASELINES = Object.freeze({
 });
 
 const DEFAULT_FALLBACK_INPUT_TOKENS = 8000;
+const DEFAULT_DRAFTING_MAX_OUTPUT_TOKENS = 4096;
+const DEFAULT_LOCK_TIMEOUT_MS = 5000;
+const DEFAULT_STALE_EMPTY_LOCK_GRACE_MS = 2000;
 const inProcessLocks = new Map();
+
+function defaultIsPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return Boolean(err && err.code === 'EPERM');
+  }
+}
+
+function estimatePromptInputTokens(messagesOrText) {
+  if (typeof messagesOrText === 'string') {
+    const chars = messagesOrText.length;
+    const bytes = Buffer.byteLength(messagesOrText, 'utf8');
+    return Math.max(chars, Math.ceil(bytes / 2)) + 256;
+  }
+  if (Array.isArray(messagesOrText)) {
+    let total = 256;
+    for (const msg of messagesOrText) {
+      if (!msg || typeof msg !== 'object') continue;
+      const content = typeof msg.content === 'string'
+        ? msg.content
+        : Array.isArray(msg.content)
+          ? msg.content.map((p) => (p && typeof p.text === 'string' ? p.text : '')).join('')
+          : '';
+      const chars = content.length;
+      const bytes = Buffer.byteLength(content, 'utf8');
+      total += Math.max(chars, Math.ceil(bytes / 2)) + 64;
+    }
+    return total;
+  }
+  return DEFAULT_FALLBACK_INPUT_TOKENS;
+}
 
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -181,7 +218,52 @@ function readJsonOrNull(filePath) {
   }
 }
 
-async function withLedgerLock(lockKey, lockFilePath, fn) {
+function tryReclaimStaleLock(lockFilePath, { isPidAlive, staleEmptyLockGraceMs }) {
+  let raw = '';
+  let stat;
+  try {
+    stat = fs.lstatSync(lockFilePath);
+    raw = fs.readFileSync(lockFilePath, 'utf8');
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return true;
+    return false;
+  }
+
+  let parsed = null;
+  try {
+    parsed = raw.trim() ? JSON.parse(raw) : null;
+  } catch (_) {
+    parsed = null;
+  }
+
+  if (parsed && Number.isInteger(parsed.pid) && parsed.pid > 0) {
+    if (isPidAlive(parsed.pid)) {
+      return false; // Owner process is still alive: never reclaim.
+    }
+  } else {
+    // Empty or half-written lock: only reclaim after grace window.
+    if (stat && (Date.now() - stat.mtimeMs) < staleEmptyLockGraceMs) {
+      return false;
+    }
+  }
+
+  const reclaimPath = `${lockFilePath}.reclaim-${randomUUID()}`;
+  try {
+    fs.renameSync(lockFilePath, reclaimPath);
+    try { fs.unlinkSync(reclaimPath); } catch (_) {}
+    return true;
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return true;
+    return false;
+  }
+}
+
+async function withLedgerLock(lockKey, lockFilePath, fn, {
+  now = Date.now,
+  isPidAlive = defaultIsPidAlive,
+  lockTimeoutMs = DEFAULT_LOCK_TIMEOUT_MS,
+  staleEmptyLockGraceMs = DEFAULT_STALE_EMPTY_LOCK_GRACE_MS,
+} = {}) {
   const prev = inProcessLocks.get(lockKey) || Promise.resolve();
   let releaseQueue;
   const current = new Promise((resolve) => {
@@ -190,25 +272,43 @@ async function withLedgerLock(lockKey, lockFilePath, fn) {
   inProcessLocks.set(lockKey, current);
   await prev;
 
-  let lockFd = null;
-  const deadline = Date.now() + 5000;
+  const lockToken = randomUUID();
+  let acquired = false;
+  const deadline = Date.now() + Math.max(10, lockTimeoutMs);
   try {
-    while (lockFd === null) {
+    while (!acquired) {
       try {
-        lockFd = fs.openSync(lockFilePath, 'wx', 0o600);
+        const fd = fs.openSync(lockFilePath, 'wx', 0o600);
+        try {
+          fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, acquiredAt: now(), token: lockToken }) + '\n', 'utf8');
+          fs.fsyncSync(fd);
+        } finally {
+          fs.closeSync(fd);
+        }
+        acquired = true;
       } catch (err) {
-        if (err && err.code === 'EEXIST' && Date.now() < deadline) {
-          await new Promise((r) => setTimeout(r, 5));
-          continue;
+        if (err && err.code === 'EEXIST') {
+          const reclaimed = tryReclaimStaleLock(lockFilePath, { isPidAlive, staleEmptyLockGraceMs });
+          if (reclaimed) continue;
+          if (Date.now() < deadline) {
+            await new Promise((r) => setTimeout(r, 5));
+            continue;
+          }
+          throw Object.assign(new Error('LEDGER_LOCK_BUSY'), { code: 'LOCK_BUSY' });
         }
         throw err;
       }
     }
     return await fn();
   } finally {
-    if (lockFd !== null) {
-      try { fs.closeSync(lockFd); } catch (_) {}
-      try { fs.unlinkSync(lockFilePath); } catch (_) {}
+    if (acquired) {
+      try {
+        const curRaw = fs.readFileSync(lockFilePath, 'utf8');
+        const cur = curRaw.trim() ? JSON.parse(curRaw) : null;
+        if (cur && cur.token === lockToken) {
+          fs.unlinkSync(lockFilePath);
+        }
+      } catch (_) {}
     }
     releaseQueue();
     if (inProcessLocks.get(lockKey) === current) {
@@ -240,14 +340,27 @@ function lookupPricing(provider, model, pricingTable = DEFAULT_PRICING_TABLE) {
 function estimateCallCostBound({
   provider,
   model,
-  maxInputTokens = DEFAULT_FALLBACK_INPUT_TOKENS,
+  maxInputTokens = null,
   maxOutputTokens = null,
   maxTurns = 1,
+  messages = null,
+  promptText = null,
   channelHardLimit = null,
   pricingTable = DEFAULT_PRICING_TABLE,
 } = {}) {
   const entry = lookupPricing(provider, model, pricingTable);
   const hasChannelHardLimit = Number.isSafeInteger(channelHardLimit) && channelHardLimit >= 0;
+  const derivedInput = (messages !== null || typeof promptText === 'string')
+    ? estimatePromptInputTokens(messages !== null ? messages : promptText)
+    : null;
+  const inTok = derivedInput !== null
+    ? Math.max(derivedInput, typeof maxInputTokens === 'number' && Number.isFinite(maxInputTokens) && maxInputTokens >= 0 ? maxInputTokens : 0)
+    : (typeof maxInputTokens === 'number' && Number.isFinite(maxInputTokens) && maxInputTokens >= 0
+      ? maxInputTokens
+      : DEFAULT_FALLBACK_INPUT_TOKENS);
+  const outTok = Number.isSafeInteger(maxOutputTokens) && maxOutputTokens > 0
+    ? maxOutputTokens
+    : (entry.defaultMaxOutputTokens || 8000);
 
   if (entry.paid && !entry.enforceableCap) {
     if (!hasChannelHardLimit) {
@@ -266,6 +379,8 @@ function estimateCallCostBound({
       paid: true,
       unit: entry.unit,
       upperBoundAmount: channelHardLimit,
+      maxInputTokens: inTok,
+      maxOutputTokens: outTok,
       pricingRevision: PRICING_REVISION,
     };
   }
@@ -277,18 +392,13 @@ function estimateCallCostBound({
       paid: false,
       unit: entry.unit,
       upperBoundAmount: 0,
+      maxInputTokens: inTok,
+      maxOutputTokens: outTok,
       pricingRevision: PRICING_REVISION,
     };
   }
 
   const turns = Number.isSafeInteger(maxTurns) && maxTurns > 0 ? maxTurns : 1;
-  const inTok = typeof maxInputTokens === 'number' && Number.isFinite(maxInputTokens) && maxInputTokens >= 0
-    ? maxInputTokens
-    : DEFAULT_FALLBACK_INPUT_TOKENS;
-  const outTok = typeof maxOutputTokens === 'number' && Number.isFinite(maxOutputTokens) && maxOutputTokens >= 0
-    ? maxOutputTokens
-    : (entry.defaultMaxOutputTokens || 8000);
-
   const tokenBound = ((inTok * (entry.inputPer1M || 0)) + (outTok * (entry.outputPer1M || 0))) / 1_000_000;
   const rawBound = Math.ceil((tokenBound + (entry.perCallAmount || 0)) * turns);
   const bounded = hasChannelHardLimit ? Math.min(rawBound, channelHardLimit) : rawBound;
@@ -302,6 +412,8 @@ function estimateCallCostBound({
     paid: true,
     unit: entry.unit,
     upperBoundAmount: bounded,
+    maxInputTokens: inTok,
+    maxOutputTokens: outTok,
     pricingRevision: PRICING_REVISION,
   };
 }
@@ -419,21 +531,27 @@ function checkPaidAuthorization({
 function authorizeDraftingCall({
   provider,
   model,
-  family,
+  family = null,
   strength = 'default',
-  maxInputTokens = DEFAULT_FALLBACK_INPUT_TOKENS,
-  maxOutputTokens = 4096,
+  maxInputTokens = null,
+  maxOutputTokens = DEFAULT_DRAFTING_MAX_OUTPUT_TOKENS,
+  messages = null,
+  promptText = null,
   channelHardLimit = null,
   paidGrants = [],
   draftingBudget = null,
   pricingTable = DEFAULT_PRICING_TABLE,
 } = {}) {
+  const derivedPolicy = resolveModelVendorPolicy(model, family);
+  const effectiveFamily = derivedPolicy.vendorKnown ? derivedPolicy.vendor : (family || provider);
   const bound = estimateCallCostBound({
     provider,
     model,
     strength,
     maxInputTokens,
     maxOutputTokens,
+    messages,
+    promptText,
     maxTurns: 1,
     channelHardLimit,
     pricingTable,
@@ -448,7 +566,15 @@ function authorizeDraftingCall({
   }
 
   if (!bound.paid) {
-    return { ok: true, paid: false, unit: bound.unit, upperBoundAmount: 0, grantIndex: -1 };
+    return {
+      ok: true,
+      paid: false,
+      unit: bound.unit,
+      upperBoundAmount: 0,
+      maxInputTokens: bound.maxInputTokens,
+      maxOutputTokens: bound.maxOutputTokens,
+      grantIndex: -1,
+    };
   }
 
   const usedSpend = Number.isSafeInteger(draftingBudget?.spendUsedByUnit?.[bound.unit])
@@ -465,7 +591,7 @@ function authorizeDraftingCall({
   const auth = checkPaidAuthorization({
     provider,
     model,
-    family,
+    family: effectiveFamily,
     strength,
     purpose: 'drafting',
     unit: bound.unit,
@@ -497,7 +623,203 @@ function authorizeDraftingCall({
     paid: true,
     unit: bound.unit,
     upperBoundAmount: bound.upperBoundAmount,
+    maxInputTokens: bound.maxInputTokens,
+    maxOutputTokens: bound.maxOutputTokens,
     grantIndex: auth.grantIndex,
+  };
+}
+
+/**
+ * Host-owned registry of owner-approved drafting cards.
+ * Binds each approval to spaceId, bindingEpoch, cardRef, approvalRef, and a persistent budget ledger.
+ */
+function createDraftingApprovalStore({
+  spaceId,
+  dataDir,
+  getAutonomyStore = () => null,
+  getSpendHistoryStore = () => null,
+  getBindingEpoch = () => 0,
+  pricingTable = DEFAULT_PRICING_TABLE,
+  now = Date.now,
+} = {}) {
+  const byApprovalSha = new Map();
+  const byCardId = new Map();
+
+  function buildFreeDefaultLedger(runId, bindingEpoch) {
+    const freeCard = freezeAutonomyCard({
+      cardId: runId,
+      cardVersion: 2,
+      planRevision: 1,
+      priorApprovalRef: null,
+      source: 'owner',
+      spaceId,
+      bindingEpoch,
+      modeRevision: 0,
+      goal: '默认免费/订阅只读起草',
+      acceptanceIds: ['draft'],
+      testFingerprint: '0'.repeat(64),
+      risks: ['仅允许零增量费用起草'],
+      deadline: new Date(now() + 24 * 3600 * 1000).toISOString(),
+      roundLeader: { provider: 'openai', model: 'codex-cli', family: 'openai', settingsRevision: 1, round: 0 },
+      scopePolicy: { paths: ['.'], acceptanceIds: ['draft'], capabilities: ['projectRead'], quality: 'balanced' },
+      selections: [{
+        role: 'leader',
+        selected: { memberId: 'openai', provider: 'openai', model: 'codex-cli', family: 'openai', strength: 'default', quotaSource: 'ChatGPT Plus 订阅', paid: false },
+        alternatives: [],
+        selectionReason: '免费/订阅默认起草',
+        deviationReason: null,
+      }],
+      referenceSnapshotRef: { kind: 'reference-snapshot', sha256: '0'.repeat(64) },
+      budget: {
+        estimatedCalls: 1,
+        estimatedSpend: [{ unit: 'calls', amount: 0 }],
+        maxCalls: 1,
+        maxSpend: [{ unit: 'calls', amount: 0 }],
+        acceptanceReserve: { calls: 0, spend: [] },
+        estimateRevision: PRICING_REVISION,
+        draftingUsed: { calls: 0, spend: [] },
+      },
+      paidGrants: [],
+      collaboration: { mode: 'auto', source: 'default', memberIds: [], discussionMaxCalls: 0 },
+      alternatives: null,
+      assumptions: ['默认免费起草'],
+      decompositionReason: '只读起草',
+      clarificationRef: null,
+    }).card;
+    const rootDir = typeof dataDir === 'function' ? dataDir() : dataDir;
+    return openBudgetLedger({
+      dataDir: rootDir,
+      spaceId,
+      runId,
+      bindingEpoch,
+      card: freeCard,
+      autonomyStore: null,
+      spendHistoryStore: getSpendHistoryStore(),
+      pricingTable,
+      now,
+    });
+  }
+
+  function approveDraftingCard({ card, ownerWho = { id: 'project-owner', role: 'owner' }, requestId = randomUUID() } = {}) {
+    if (!card || typeof card !== 'object') {
+      return { ok: false, error: 'INVALID_CARD' };
+    }
+    const currentEpoch = getBindingEpoch();
+    if (currentEpoch === null || currentEpoch === undefined) {
+      return { ok: false, error: 'INVALID_BINDING', detail: '未绑定有效目录。' };
+    }
+    if (card.spaceId !== spaceId || card.bindingEpoch !== currentEpoch) {
+      return { ok: false, error: 'OUT_OF_SCOPE', detail: '起草卡与当前项目群或绑定代次不匹配。' };
+    }
+    if (Date.parse(card.deadline) <= now()) {
+      return { ok: false, error: 'APPROVAL_EXPIRED', detail: '起草卡已过期。' };
+    }
+    const frozen = freezeAutonomyCard(card);
+    const rootDir = typeof dataDir === 'function' ? dataDir() : dataDir;
+    const autonomyStore = getAutonomyStore();
+    let approvalRef;
+
+    if (autonomyStore) {
+      const draftScope = { spaceId, bindingEpoch: currentEpoch, runId: null, round: null, taskId: frozen.card.cardId, attempt: null };
+      const reqReceipt = autonomyStore.appendInternal({
+        action: 'approval.requested',
+        scope: draftScope,
+        causationId: null,
+        host: { card: frozen.card },
+      });
+      const decPayload = {
+        schemaVersion: 2,
+        requestId,
+        scope: draftScope,
+        to: null,
+        action: 'approval.decided',
+        causationId: reqReceipt.eventId,
+        result: { cardId: frozen.card.cardId, cardVersion: 2, decision: 'approve' },
+      };
+      const decReceipt = autonomyStore.append(JSON.stringify(decPayload), ownerWho);
+      approvalRef = decReceipt.event.host.approvalRef;
+    } else {
+      approvalRef = hashRef('approval', {
+        spaceId, bindingEpoch: currentEpoch, cardId: frozen.card.cardId, cardRef: frozen.cardRef, ownerWho, requestId,
+      });
+    }
+
+    const ledgerRunId = `draft-${frozen.card.cardId}`;
+    const ledger = openBudgetLedger({
+      dataDir: rootDir,
+      spaceId,
+      runId: ledgerRunId,
+      bindingEpoch: currentEpoch,
+      card: frozen.card,
+      autonomyStore: null,
+      spendHistoryStore: getSpendHistoryStore(),
+      pricingTable,
+      now,
+    });
+    const entry = {
+      card: frozen.card,
+      cardRef: frozen.cardRef,
+      approvalRef,
+      bindingEpoch: currentEpoch,
+      deadline: frozen.card.deadline,
+      ledgerRunId,
+      ledger,
+    };
+    byApprovalSha.set(approvalRef.sha256, entry);
+    byCardId.set(frozen.card.cardId, entry);
+    return {
+      ok: true,
+      cardId: frozen.card.cardId,
+      cardRef: frozen.cardRef,
+      approvalRef,
+      deadline: frozen.card.deadline,
+    };
+  }
+
+  function resolveApprovedDrafting({ approvalRef = null, cardId = null } = {}) {
+    const currentEpoch = getBindingEpoch();
+    if (currentEpoch === null || currentEpoch === undefined) {
+      return { ok: false, error: 'INVALID_BINDING' };
+    }
+    const sha = approvalRef && typeof approvalRef === 'object' ? approvalRef.sha256 : null;
+    const entry = (sha && byApprovalSha.get(sha)) || (typeof cardId === 'string' && byCardId.get(cardId)) || null;
+    if (!entry) {
+      return { ok: false, error: 'PAID_DRAFTING_UNAUTHORIZED', detail: '未找到宿主批准的起草卡回执。' };
+    }
+    if (entry.bindingEpoch !== currentEpoch) {
+      return { ok: false, error: 'STALE_BINDING_EPOCH', detail: '项目目录绑定代次已变更，原起草批准失效。' };
+    }
+    if (Date.parse(entry.deadline) <= now()) {
+      return { ok: false, error: 'APPROVAL_EXPIRED', detail: '起草批准已过期。' };
+    }
+    const autonomyStore = getAutonomyStore();
+    if (autonomyStore) {
+      const events = autonomyStore.read().events;
+      const verified = events.some((e) => (
+        e.action === 'approval.decided'
+        && e.result?.decision === 'approve'
+        && e.scope?.spaceId === spaceId
+        && e.scope?.bindingEpoch === currentEpoch
+        && e.host?.cardRef?.sha256 === entry.cardRef.sha256
+        && e.host?.approvalRef?.sha256 === entry.approvalRef.sha256
+      ));
+      if (!verified) {
+        return { ok: false, error: 'PAID_DRAFTING_UNAUTHORIZED', detail: 'v2 审批日志中未核实到该起草批准回执。' };
+      }
+    }
+    return {
+      ok: true,
+      card: entry.card,
+      cardRef: entry.cardRef,
+      approvalRef: entry.approvalRef,
+      ledger: entry.ledger,
+    };
+  }
+
+  return {
+    approveDraftingCard,
+    resolveApprovedDrafting,
+    buildFreeDefaultLedger,
   };
 }
 
@@ -609,7 +931,11 @@ function openBudgetLedger({
   card,
   autonomyStore = null,
   spendHistoryStore = null,
+  pricingTable = DEFAULT_PRICING_TABLE,
   now = Date.now,
+  isPidAlive = defaultIsPidAlive,
+  lockTimeoutMs = DEFAULT_LOCK_TIMEOUT_MS,
+  staleEmptyLockGraceMs = DEFAULT_STALE_EMPTY_LOCK_GRACE_MS,
 } = {}) {
   if (typeof dataDir !== 'string' || !spaceId || !runId || !card || card.cardVersion !== 2) {
     throw Object.assign(new Error('INVALID_LEDGER_OPTIONS'), { code: 'INVALID_LEDGER_OPTIONS' });
@@ -620,6 +946,7 @@ function openBudgetLedger({
   const lockFilePath = path.join(budgetsDir, `${safeRunId}.lock`);
   const lockKey = ledgerPath;
   const runScope = { spaceId, bindingEpoch, runId, round: null, taskId: null, attempt: null };
+  const lockOpts = { now, isPidAlive, lockTimeoutMs, staleEmptyLockGraceMs };
 
   function loadOrInitState() {
     const existing = readJsonOrNull(ledgerPath);
@@ -643,6 +970,128 @@ function openBudgetLedger({
     writeJsonAtomic(ledgerPath, state);
   }
 
+  function readCommittedRunV2Events() {
+    if (!autonomyStore || typeof autonomyStore.read !== 'function') return [];
+    const { events } = autonomyStore.read();
+    return (Array.isArray(events) ? events : []).filter((e) => (
+      e && e.scope && e.scope.spaceId === spaceId && e.scope.bindingEpoch === bindingEpoch && e.scope.runId === runId
+    ));
+  }
+
+  function syncFromAutonomyEvents(state) {
+    const events = readCommittedRunV2Events();
+    if (!events.length) return false;
+    let changed = false;
+
+    const eventById = new Map(events.map((e) => [e.host.eventId, e]));
+    const reservedByResId = new Map();
+    const intendedByResEventId = new Map();
+    const intendedByEffectId = new Map();
+    const resolvedByEffectId = new Map();
+    const settledByResId = new Map();
+
+    for (const ev of events) {
+      if (ev.action === 'usage.reserved' && ev.host?.reservationId) {
+        reservedByResId.set(ev.host.reservationId, ev);
+      } else if (ev.action === 'effect.intended' && ev.host?.effectId) {
+        intendedByEffectId.set(ev.host.effectId, ev);
+        if (ev.causationId) intendedByResEventId.set(ev.causationId, ev);
+      } else if (ev.action === 'effect.resolved' && ev.host?.effectId) {
+        resolvedByEffectId.set(ev.host.effectId, ev);
+      } else if (ev.action === 'usage.settled' && ev.host?.reservationId) {
+        settledByResId.set(ev.host.reservationId, ev);
+      }
+    }
+
+    for (const [resId, revEv] of reservedByResId.entries()) {
+      let rec = state.reservations[resId];
+      if (!rec) {
+        const settledEv = settledByResId.get(resId);
+        const fallbackUnit = settledEv?.host?.unit || card.budget.maxSpend[0]?.unit || 'calls';
+        rec = {
+          reservationId: resId,
+          digest: null,
+          reservationRefSha256: revEv.host.reservationRef?.sha256 || null,
+          status: 'reserved',
+          purpose: revEv.host.purpose || 'work',
+          provider: 'unknown',
+          model: 'unknown',
+          family: 'unknown',
+          strength: 'default',
+          unit: fallbackUnit,
+          upperBoundAmount: 0,
+          paid: false,
+          isAcceptance: false,
+          grantIndex: -1,
+          round: null,
+          reservedEventId: revEv.host.eventId,
+          effectId: null,
+          intendedEventId: null,
+          resolvedEventId: null,
+          settledEventId: null,
+          doNotResend: false,
+          callId: null,
+          outcome: null,
+          settledAmount: null,
+          settledQuality: null,
+          released: 0,
+          settlementDigest: null,
+          recoveredFromV2: true,
+          createdAt: Date.parse(revEv.host.recordedAt) || now(),
+          updatedAt: now(),
+        };
+        state.reservations[resId] = rec;
+        changed = true;
+      } else if (!rec.reservedEventId) {
+        rec.reservedEventId = revEv.host.eventId;
+        changed = true;
+      }
+
+      const intEv = intendedByResEventId.get(revEv.host.eventId)
+        || (rec.effectId ? intendedByEffectId.get(rec.effectId) : null);
+      if (intEv && rec.status === 'reserved') {
+        rec.status = 'intended';
+        rec.effectId = intEv.host.effectId;
+        rec.intendedEventId = intEv.host.eventId;
+        rec.doNotResend = true;
+        rec.updatedAt = now();
+        changed = true;
+      }
+
+      const reslEv = rec.effectId ? resolvedByEffectId.get(rec.effectId) : null;
+      if (reslEv && !rec.resolvedEventId) {
+        rec.outcome = reslEv.host.outcome;
+        rec.resolvedEventId = reslEv.host.eventId;
+        changed = true;
+      }
+
+      const setEv = settledByResId.get(resId);
+      if (setEv && rec.status !== 'settled') {
+        const outcomeVal = reslEv ? reslEv.host.outcome : (rec.outcome || 'ok');
+        rec.status = 'settled';
+        rec.callId = setEv.host.callId ?? null;
+        rec.outcome = outcomeVal;
+        rec.unit = setEv.host.unit;
+        rec.settledAmount = setEv.host.amount;
+        rec.settledQuality = setEv.host.quality;
+        rec.released = setEv.host.released;
+        rec.settledEventId = setEv.host.eventId;
+        rec.settlementDigest = hashRef('settlement', {
+          reservationId: resId,
+          callId: rec.callId,
+          outcome: outcomeVal,
+          amount: rec.settledAmount,
+          unit: rec.unit,
+          quality: rec.settledQuality,
+        }).sha256;
+        rec.updatedAt = now();
+        changed = true;
+      }
+    }
+    void eventById;
+    return changed;
+  }
+
   async function reserve(request) {
     if (!isPlainObject(request) || typeof request.reservationId !== 'string' || !request.reservationId.trim()) {
       return { ok: false, error: 'INVALID_RESERVATION' };
@@ -652,29 +1101,73 @@ function openBudgetLedger({
       purpose = 'work',
       provider,
       model,
-      family = provider,
       strength = 'default',
-      unit,
-      upperBoundAmount,
-      paid = false,
+      maxInputTokens = null,
+      maxOutputTokens = null,
+      maxTurns = 1,
+      messages = null,
+      promptText = null,
+      channelHardLimit = null,
       isAcceptance = false,
       round = null,
     } = request;
 
-    if (!provider || !model || typeof unit !== 'string' || !Number.isSafeInteger(upperBoundAmount) || upperBoundAmount < 0) {
+    if (!provider || !model) {
       return { ok: false, error: 'INVALID_RESERVATION' };
     }
 
+    // Host always derives family, paid, unit, and upperBoundAmount from channel policy & pricing.
+    const vendorPolicy = resolveModelVendorPolicy(model, request.family || provider);
+    const family = vendorPolicy.vendorKnown ? vendorPolicy.vendor : (request.family || provider);
+    const bound = estimateCallCostBound({
+      provider,
+      model,
+      maxInputTokens,
+      maxOutputTokens,
+      maxTurns,
+      messages,
+      promptText,
+      channelHardLimit,
+      pricingTable,
+    });
+    if (!bound.ok) return bound;
+
+    const { paid, unit, upperBoundAmount } = bound;
     const digestPayload = {
       reservationId, purpose, provider, model, family, strength, unit, upperBoundAmount,
       paid: Boolean(paid), isAcceptance: Boolean(isAcceptance),
     };
-    const digest = hashRef('reservation', digestPayload).sha256;
+    const reservationRef = hashRef('usage-reservation', digestPayload);
+    const digest = reservationRef.sha256;
 
     return withLedgerLock(lockKey, lockFilePath, () => {
       const state = loadOrInitState();
+      const synced = syncFromAutonomyEvents(state);
       const prev = state.reservations[reservationId];
       if (prev) {
+        if (prev.recoveredFromV2) {
+          if (prev.reservationRefSha256 && prev.reservationRefSha256 !== digest) {
+            if (synced) saveState(state);
+            return { ok: false, error: 'RESERVATION_CONFLICT', detail: `预留键 ${reservationId} 内容冲突。` };
+          }
+          Object.assign(prev, {
+            digest,
+            reservationRefSha256: digest,
+            provider,
+            model,
+            family,
+            strength,
+            unit,
+            upperBoundAmount,
+            paid: Boolean(paid),
+            isAcceptance: Boolean(isAcceptance),
+            recoveredFromV2: false,
+            updatedAt: now(),
+          });
+          saveState(state);
+          return { ok: true, repeated: true, reservation: structuredClone(prev) };
+        }
+        if (synced) saveState(state);
         if (prev.digest !== digest) {
           return { ok: false, error: 'RESERVATION_CONFLICT', detail: `预留键 ${reservationId} 内容冲突。` };
         }
@@ -683,25 +1176,36 @@ function openBudgetLedger({
 
       const summary = summarizeLedgerState(state, card);
 
+      // Fail closed on paid calls without approved paidGrants before call-count/unit checks.
+      if (paid && (!Array.isArray(card.paidGrants) || card.paidGrants.length === 0)) {
+        if (synced) saveState(state);
+        return { ok: false, error: 'PAID_MODEL_UNAUTHORIZED', detail: '未经确认卡授权的付费模型禁止调用。' };
+      }
+
       // 1) Call count inequality (acceptanceReserve calls are drawn once without double-counting)
       const nextAcceptanceCalls = summary.acceptanceCallsConsumed + (isAcceptance ? 1 : 0);
       const remAcceptanceCalls = Math.max(0, (card.budget.acceptanceReserve.calls || 0) - nextAcceptanceCalls);
       if (summary.callsReservedAndUsed + 1 + remAcceptanceCalls > card.budget.maxCalls) {
+        if (synced) saveState(state);
         return { ok: false, error: 'CALL_BUDGET_EXCEEDED', detail: '已达到确认卡总调用次数上限（需保留必需验收次数）。' };
       }
 
       // 2) Per-native-unit spend inequality (cross-unit conversion is strictly forbidden)
-      if (!summary.maxSpendMap.has(unit)) {
-        return { ok: false, error: 'UNDECLARED_SPEND_UNIT', detail: `确认卡未声明计费单位 ${unit}。` };
-      }
-      const unitLimit = summary.maxSpendMap.get(unit);
-      const currentUnitUsedAndHeld = (summary.spendTotalsByUnit[unit] ?? 0)
-        + (summary.unknownHeldByUnit[unit] ?? 0)
-        + (summary.inFlightSpendByUnit[unit] ?? 0);
-      const nextAccSpend = (summary.acceptanceSpendConsumedByUnit[unit] ?? 0) + (isAcceptance ? upperBoundAmount : 0);
-      const remAccSpend = Math.max(0, (summary.reserveSpendMap.get(unit) ?? 0) - nextAccSpend);
-      if (currentUnitUsedAndHeld + upperBoundAmount + remAccSpend > unitLimit) {
-        return { ok: false, error: 'SPEND_BUDGET_EXCEEDED', detail: `单位 ${unit} 费用超出确认卡硬上限。` };
+      if (paid || upperBoundAmount > 0) {
+        if (!summary.maxSpendMap.has(unit)) {
+          if (synced) saveState(state);
+          return { ok: false, error: 'UNDECLARED_SPEND_UNIT', detail: `确认卡未声明计费单位 ${unit}。` };
+        }
+        const unitLimit = summary.maxSpendMap.get(unit);
+        const currentUnitUsedAndHeld = (summary.spendTotalsByUnit[unit] ?? 0)
+          + (summary.unknownHeldByUnit[unit] ?? 0)
+          + (summary.inFlightSpendByUnit[unit] ?? 0);
+        const nextAccSpend = (summary.acceptanceSpendConsumedByUnit[unit] ?? 0) + (isAcceptance ? upperBoundAmount : 0);
+        const remAccSpend = Math.max(0, (summary.reserveSpendMap.get(unit) ?? 0) - nextAccSpend);
+        if (currentUnitUsedAndHeld + upperBoundAmount + remAccSpend > unitLimit) {
+          if (synced) saveState(state);
+          return { ok: false, error: 'SPEND_BUDGET_EXCEEDED', detail: `单位 ${unit} 费用超出确认卡硬上限。` };
+        }
       }
 
       // 3) Paid authorization grant check
@@ -717,26 +1221,37 @@ function openBudgetLedger({
         paidGrants: card.paidGrants,
         usedByGrantIndex: summary.usedByGrantIndex,
       });
-      if (!auth.ok) return auth;
+      if (!auth.ok) {
+        if (synced) saveState(state);
+        return auth;
+      }
 
       let reservedEventId = null;
       if (autonomyStore) {
-        const receipt = autonomyStore.appendInternal({
-          action: 'usage.reserved',
-          scope: runScope,
-          causationId: null,
-          host: {
-            reservationId,
-            purpose,
-            reservationRef: hashRef('usage-reservation', digestPayload),
-          },
-        });
-        reservedEventId = receipt.eventId;
+        const existingReserved = readCommittedRunV2Events().find(
+          (e) => e.action === 'usage.reserved' && e.host?.reservationId === reservationId
+        );
+        if (existingReserved) {
+          reservedEventId = existingReserved.host.eventId;
+        } else {
+          const receipt = autonomyStore.appendInternal({
+            action: 'usage.reserved',
+            scope: runScope,
+            causationId: null,
+            host: {
+              reservationId,
+              purpose,
+              reservationRef,
+            },
+          });
+          reservedEventId = receipt.eventId;
+        }
       }
 
       const record = {
         reservationId,
         digest,
+        reservationRefSha256: digest,
         status: 'reserved',
         purpose,
         provider,
@@ -745,6 +1260,8 @@ function openBudgetLedger({
         strength,
         unit,
         upperBoundAmount,
+        maxInputTokens: bound.maxInputTokens,
+        maxOutputTokens: bound.maxOutputTokens,
         paid: Boolean(paid),
         isAcceptance: Boolean(isAcceptance),
         grantIndex: auth.grantIndex,
@@ -752,30 +1269,41 @@ function openBudgetLedger({
         reservedEventId,
         effectId: null,
         intendedEventId: null,
+        resolvedEventId: null,
+        settledEventId: null,
         doNotResend: false,
         callId: null,
         outcome: null,
         settledAmount: null,
         settledQuality: null,
         released: 0,
+        overageAmount: 0,
+        settlementDigest: null,
+        recoveredFromV2: false,
         createdAt: now(),
         updatedAt: now(),
       };
       state.reservations[reservationId] = record;
       saveState(state);
       return { ok: true, repeated: false, reservation: structuredClone(record) };
-    });
+    }, lockOpts);
   }
 
   async function markIntended(reservationId, { effectId = randomUUID(), round = null } = {}) {
     return withLedgerLock(lockKey, lockFilePath, () => {
       const state = loadOrInitState();
+      const synced = syncFromAutonomyEvents(state);
       const rec = state.reservations[reservationId];
-      if (!rec) return { ok: false, error: 'RESERVATION_NOT_FOUND' };
+      if (!rec) {
+        if (synced) saveState(state);
+        return { ok: false, error: 'RESERVATION_NOT_FOUND' };
+      }
       if (rec.status === 'intended' && rec.effectId === effectId) {
+        if (synced) saveState(state);
         return { ok: true, repeated: true, reservation: structuredClone(rec) };
       }
       if (rec.status !== 'reserved') {
+        if (synced) saveState(state);
         return { ok: false, error: 'INVALID_RESERVATION_STATE' };
       }
 
@@ -783,17 +1311,25 @@ function openBudgetLedger({
       const scope = targetRound !== null ? { ...runScope, round: targetRound } : runScope;
       let intendedEventId = null;
       if (autonomyStore) {
-        const receipt = autonomyStore.appendInternal({
-          action: 'effect.intended',
-          scope,
-          causationId: rec.reservedEventId || null,
-          host: {
-            effectId,
-            kind: 'model_call',
-            subjectRef: hashRef('effect-subject', { reservationId, provider: rec.provider, model: rec.model }),
-          },
-        });
-        intendedEventId = receipt.eventId;
+        const existingInt = readCommittedRunV2Events().find(
+          (e) => e.action === 'effect.intended'
+            && (e.host?.effectId === effectId || (rec.reservedEventId && e.causationId === rec.reservedEventId))
+        );
+        if (existingInt) {
+          intendedEventId = existingInt.host.eventId;
+        } else {
+          const receipt = autonomyStore.appendInternal({
+            action: 'effect.intended',
+            scope,
+            causationId: rec.reservedEventId || null,
+            host: {
+              effectId,
+              kind: 'model_call',
+              subjectRef: hashRef('effect-subject', { reservationId, provider: rec.provider, model: rec.model }),
+            },
+          });
+          intendedEventId = receipt.eventId;
+        }
       }
 
       rec.status = 'intended';
@@ -803,21 +1339,28 @@ function openBudgetLedger({
       rec.updatedAt = now();
       saveState(state);
       return { ok: true, repeated: false, reservation: structuredClone(rec) };
-    });
+    }, lockOpts);
   }
 
   async function abortUnsent(reservationId, { reason = 'unsent_abort' } = {}) {
     return withLedgerLock(lockKey, lockFilePath, () => {
       const state = loadOrInitState();
+      const synced = syncFromAutonomyEvents(state);
       const rec = state.reservations[reservationId];
-      if (!rec) return { ok: false, error: 'RESERVATION_NOT_FOUND' };
+      if (!rec) {
+        if (synced) saveState(state);
+        return { ok: false, error: 'RESERVATION_NOT_FOUND' };
+      }
       if (rec.status === 'aborted_unsent') {
+        if (synced) saveState(state);
         return { ok: true, repeated: true, released: rec.upperBoundAmount };
       }
       if (rec.status === 'intended') {
+        if (synced) saveState(state);
         return { ok: false, error: 'SEND_STATE_AMBIGUOUS', detail: '外调意图已记录，不可当作未发送释放。' };
       }
       if (rec.status !== 'reserved') {
+        if (synced) saveState(state);
         return { ok: false, error: 'INVALID_RESERVATION_STATE' };
       }
       rec.status = 'aborted_unsent';
@@ -826,7 +1369,7 @@ function openBudgetLedger({
       rec.updatedAt = now();
       saveState(state);
       return { ok: true, repeated: false, released: rec.upperBoundAmount };
-    });
+    }, lockOpts);
   }
 
   async function settle(reservationId, {
@@ -842,9 +1385,41 @@ function openBudgetLedger({
   } = {}) {
     return withLedgerLock(lockKey, lockFilePath, () => {
       const state = loadOrInitState();
+      const synced = syncFromAutonomyEvents(state);
       const rec = state.reservations[reservationId];
-      if (!rec) return { ok: false, error: 'RESERVATION_NOT_FOUND' };
+      if (!rec) {
+        if (synced) saveState(state);
+        return { ok: false, error: 'RESERVATION_NOT_FOUND' };
+      }
+
+      if (unit !== null && unit !== undefined && unit !== rec.unit) {
+        if (synced) saveState(state);
+        return { ok: false, error: 'UNIT_MISMATCH', detail: `结算单位 ${unit} 与预留单位 ${rec.unit} 不一致。` };
+      }
+
+      const settledUnit = rec.unit;
+      const isUnknown = amount === null || amount === undefined || callId === null || quality === 'unknown';
+      if (!isUnknown && (!Number.isSafeInteger(amount) || amount < 0)) {
+        if (synced) saveState(state);
+        return { ok: false, error: 'INVALID_SETTLEMENT_AMOUNT' };
+      }
+      const nextSettledAmount = isUnknown ? null : amount;
+      const nextSettledQuality = isUnknown ? 'unknown' : (quality === 'reported' ? 'reported' : 'estimated');
+      const nextOutcome = String(outcome || 'ok');
+      const settlementDigest = hashRef('settlement', {
+        reservationId,
+        callId: callId ?? null,
+        outcome: nextOutcome,
+        amount: nextSettledAmount,
+        unit: settledUnit,
+        quality: nextSettledQuality,
+      }).sha256;
+
       if (rec.status === 'settled') {
+        if (synced) saveState(state);
+        if (rec.settlementDigest && rec.settlementDigest !== settlementDigest) {
+          return { ok: false, error: 'SETTLEMENT_CONFLICT', detail: `预留 ${reservationId} 结算异文冲突。` };
+        }
         return {
           ok: true,
           repeated: true,
@@ -856,62 +1431,76 @@ function openBudgetLedger({
           released: rec.released,
         };
       }
-      if (rec.status !== 'reserved' && rec.status !== 'intended') {
+      if (rec.status === 'reserved') {
+        if (synced) saveState(state);
+        return { ok: false, error: 'INTENT_NOT_RECORDED', detail: '未记录外调发出意图前不可结算。' };
+      }
+      if (rec.status !== 'intended') {
+        if (synced) saveState(state);
         return { ok: false, error: 'INVALID_RESERVATION_STATE' };
       }
 
-      const settledUnit = unit || rec.unit;
-      const isUnknown = amount === null || amount === undefined || callId === null || quality === 'unknown';
-      let settledAmount = null;
-      let settledQuality = 'unknown';
-      let released = 0;
+      const released = isUnknown ? 0 : Math.max(0, rec.upperBoundAmount - nextSettledAmount);
+      const overageAmount = isUnknown ? 0 : Math.max(0, nextSettledAmount - rec.upperBoundAmount);
 
-      if (!isUnknown) {
-        if (!Number.isSafeInteger(amount) || amount < 0) {
-          return { ok: false, error: 'INVALID_SETTLEMENT_AMOUNT' };
-        }
-        settledAmount = amount;
-        settledQuality = quality === 'reported' ? 'reported' : 'estimated';
-        released = Math.max(0, rec.upperBoundAmount - settledAmount);
-      }
-
+      let resolvedEventId = rec.resolvedEventId || null;
+      let settledEventId = rec.settledEventId || null;
       if (autonomyStore) {
+        const committed = readCommittedRunV2Events();
         if (rec.effectId) {
-          const effectScope = rec.round !== null ? { ...runScope, round: rec.round } : runScope;
-          autonomyStore.appendInternal({
-            action: 'effect.resolved',
-            scope: effectScope,
-            causationId: rec.intendedEventId || null,
-            host: {
-              effectId: rec.effectId,
-              outcome: String(outcome || 'ok'),
-              evidenceRef: hashRef('effect-evidence', {
-                reservationId, callId, outcome, settledAmount, settledQuality,
-              }),
-            },
-          });
+          const existingResolved = committed.find(
+            (e) => e.action === 'effect.resolved' && e.host?.effectId === rec.effectId
+          );
+          if (existingResolved) {
+            resolvedEventId = existingResolved.host.eventId;
+          } else {
+            const effectScope = rec.round !== null ? { ...runScope, round: rec.round } : runScope;
+            resolvedEventId = autonomyStore.appendInternal({
+              action: 'effect.resolved',
+              scope: effectScope,
+              causationId: rec.intendedEventId || null,
+              host: {
+                effectId: rec.effectId,
+                outcome: nextOutcome,
+                evidenceRef: hashRef('effect-evidence', {
+                  reservationId, callId, outcome: nextOutcome, settledAmount: nextSettledAmount, settledQuality: nextSettledQuality,
+                }),
+              },
+            }).eventId;
+          }
         }
-        autonomyStore.appendInternal({
-          action: 'usage.settled',
-          scope: runScope,
-          causationId: rec.reservedEventId || null,
-          host: {
-            reservationId,
-            callId: callId ?? null,
-            amount: settledAmount,
-            unit: settledUnit,
-            quality: settledQuality,
-            released,
-          },
-        });
+        const existingSettled = committed.find(
+          (e) => e.action === 'usage.settled' && e.host?.reservationId === reservationId
+        );
+        if (existingSettled) {
+          settledEventId = existingSettled.host.eventId;
+        } else {
+          settledEventId = autonomyStore.appendInternal({
+            action: 'usage.settled',
+            scope: runScope,
+            causationId: rec.reservedEventId || null,
+            host: {
+              reservationId,
+              callId: callId ?? null,
+              amount: nextSettledAmount,
+              unit: settledUnit,
+              quality: nextSettledQuality,
+              released,
+            },
+          }).eventId;
+        }
       }
 
       rec.status = 'settled';
       rec.callId = callId ?? null;
-      rec.outcome = String(outcome || 'ok');
-      rec.settledAmount = settledAmount;
-      rec.settledQuality = settledQuality;
+      rec.outcome = nextOutcome;
+      rec.settledAmount = nextSettledAmount;
+      rec.settledQuality = nextSettledQuality;
       rec.released = released;
+      rec.overageAmount = overageAmount;
+      rec.settlementDigest = settlementDigest;
+      rec.resolvedEventId = resolvedEventId;
+      rec.settledEventId = settledEventId;
       rec.durationMs = typeof durationMs === 'number' && Number.isFinite(durationMs) ? Math.max(0, durationMs) : 0;
       rec.updatedAt = now();
       saveState(state);
@@ -923,8 +1512,8 @@ function openBudgetLedger({
           model: rec.model,
           strength: rec.strength,
           unit: settledUnit,
-          amount: settledAmount,
-          quality: settledQuality,
+          amount: nextSettledAmount,
+          quality: nextSettledQuality,
           calls: 1,
           inputTokens,
           outputTokens,
@@ -936,48 +1525,54 @@ function openBudgetLedger({
         repeated: false,
         reservationId,
         callId: rec.callId,
-        amount: settledAmount,
+        amount: nextSettledAmount,
         unit: settledUnit,
-        quality: settledQuality,
+        quality: nextSettledQuality,
         released,
+        overageAmount,
       };
-    });
+    }, lockOpts);
   }
 
-  function recordLocalTest({ testId, durationMs = 0, passed = false } = {}) {
-    const state = loadOrInitState();
-    state.localTests.push({
-      testId: String(testId || randomUUID()),
-      durationMs: Math.max(0, Number(durationMs) || 0),
-      passed: Boolean(passed),
-      modelCalls: 0,
-      recordedAt: now(),
-    });
-    saveState(state);
-    return { ok: true, localTestsCount: state.localTests.length };
+  async function recordLocalTest({ testId, durationMs = 0, passed = false } = {}) {
+    return withLedgerLock(lockKey, lockFilePath, () => {
+      const state = loadOrInitState();
+      syncFromAutonomyEvents(state);
+      state.localTests.push({
+        testId: String(testId || randomUUID()),
+        durationMs: Math.max(0, Number(durationMs) || 0),
+        passed: Boolean(passed),
+        modelCalls: 0,
+        recordedAt: now(),
+      });
+      saveState(state);
+      return { ok: true, localTestsCount: state.localTests.length };
+    }, lockOpts);
   }
 
-  function reconcileOnRestart() {
-    const state = loadOrInitState();
-    let changed = false;
-    const inFlightIntended = [];
-    for (const rec of Object.values(state.reservations || {})) {
-      if (rec && rec.status === 'intended') {
-        if (!rec.doNotResend) {
-          rec.doNotResend = true;
-          rec.updatedAt = now();
-          changed = true;
+  async function reconcileOnRestart() {
+    return withLedgerLock(lockKey, lockFilePath, () => {
+      const state = loadOrInitState();
+      let changed = syncFromAutonomyEvents(state);
+      const inFlightIntended = [];
+      for (const rec of Object.values(state.reservations || {})) {
+        if (rec && rec.status === 'intended') {
+          if (!rec.doNotResend) {
+            rec.doNotResend = true;
+            rec.updatedAt = now();
+            changed = true;
+          }
+          inFlightIntended.push(structuredClone(rec));
         }
-        inFlightIntended.push(structuredClone(rec));
       }
-    }
-    if (changed) saveState(state);
-    const summary = summarizeLedgerState(state, card);
-    return {
-      inFlightIntended,
-      callsReservedAndUsed: summary.callsReservedAndUsed,
-      unknownHeldByUnit: summary.unknownHeldByUnit,
-    };
+      if (changed) saveState(state);
+      const summary = summarizeLedgerState(state, card);
+      return {
+        inFlightIntended,
+        callsReservedAndUsed: summary.callsReservedAndUsed,
+        unknownHeldByUnit: summary.unknownHeldByUnit,
+      };
+    }, lockOpts);
   }
 
   function getSnapshot() {
@@ -1512,13 +2107,17 @@ function validateSelectionDeviation({
 module.exports = {
   PRICING_REVISION,
   DEFAULT_PRICING_TABLE,
+  DEFAULT_DRAFTING_MAX_OUTPUT_TOKENS,
   COLD_START_BASELINES,
+  defaultIsPidAlive,
+  estimatePromptInputTokens,
   lookupPricing,
   estimateCallCostBound,
   computeActualSpend,
   buildCardBudget,
   checkPaidAuthorization,
   authorizeDraftingCall,
+  createDraftingApprovalStore,
   openBudgetLedger,
   openSpendHistoryStore,
   openTrackRecordStore,

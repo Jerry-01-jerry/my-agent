@@ -174,6 +174,19 @@ async function defaultHttpGet(url, { headers = {}, timeoutMs = HTTP_TIMEOUT_MS }
 
 // ── 官方余额解析 ────────────────────────────────────────────────────────────
 
+function parseStrictBalanceAmount(raw) {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? raw : null;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed || !/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(trimmed)) return null;
+    const num = Number(trimmed);
+    return Number.isFinite(num) ? num : null;
+  }
+  return null;
+}
+
 async function fetchDeepSeekBalance(apiKey, { httpGet = defaultHttpGet, timeoutMs = HTTP_TIMEOUT_MS } = {}) {
   if (!apiKey || typeof apiKey !== 'string' || !apiKey.trim()) {
     return { status: 'unconfigured', amount: null, currency: null, isAvailable: null };
@@ -195,8 +208,8 @@ async function fetchDeepSeekBalance(apiKey, { httpGet = defaultHttpGet, timeoutM
   const pick = (cur) => {
     const item = infos.find((x) => x && String(x.currency || '').toUpperCase() === cur);
     if (!item) return null;
-    const num = Number(item.total_balance);
-    if (!Number.isFinite(num)) return null;
+    const num = parseStrictBalanceAmount(item.total_balance);
+    if (num === null) return null;
     return { amount: num, currency: cur };
   };
 
@@ -211,13 +224,10 @@ async function fetchDeepSeekBalance(apiKey, { httpGet = defaultHttpGet, timeoutM
   // 其他币种或空列表
   for (const item of infos) {
     if (!item || typeof item.currency !== 'string') continue;
-    const num = Number(item.total_balance);
-    if (Number.isFinite(num)) {
+    const num = parseStrictBalanceAmount(item.total_balance);
+    if (num !== null) {
       return { status: 'ok', amount: num, currency: item.currency.toUpperCase(), isAvailable };
     }
-  }
-  if (isAvailable === false) {
-    return { status: 'ok', amount: 0, currency: null, isAvailable: false };
   }
   return { status: 'unknown', amount: null, currency: null, isAvailable };
 }
@@ -239,8 +249,8 @@ async function fetchKimiBalance(apiKey, { httpGet = defaultHttpGet, timeoutMs = 
   const body = res.json;
   const statusOk = body.status === true || body.code === 0;
   const rawAvail = body.data && body.data.available_balance;
-  const num = Number(rawAvail);
-  if (!statusOk || !Number.isFinite(num)) {
+  const num = parseStrictBalanceAmount(rawAvail);
+  if (!statusOk || num === null) {
     return { status: 'unknown', amount: null, currency: null, isAvailable: null };
   }
   return {
@@ -1209,7 +1219,21 @@ function createQuotaService(deps = {}) {
               cur.isAvailable = null;
               cur.stale = false;
             } else {
-              if (cur.fetchedAt !== null) {
+              if (res.status === 'unknown') {
+                cur.status = 'unknown';
+                cur.amount = null;
+                cur.currency = null;
+                cur.isAvailable = res.isAvailable ?? null;
+                cur.stale = false;
+                if (res.isAvailable === false) {
+                  markExhausted('deepseek', {
+                    reason: 'DeepSeek 余额不足（is_available=false）',
+                    errorCode: 'QUOTA',
+                    observedAt: clock(),
+                    observedSeq: ++nextRequestSeq,
+                  });
+                }
+              } else if (cur.fetchedAt !== null) {
                 cur.stale = true;
               } else {
                 cur.status = 'unknown';
@@ -1248,7 +1272,21 @@ function createQuotaService(deps = {}) {
               cur.isAvailable = null;
               cur.stale = false;
             } else {
-              if (cur.fetchedAt !== null) {
+              if (res.status === 'unknown') {
+                cur.status = 'unknown';
+                cur.amount = null;
+                cur.currency = null;
+                cur.isAvailable = res.isAvailable ?? null;
+                cur.stale = false;
+                if (res.isAvailable === false) {
+                  markExhausted('deepseek', {
+                    reason: 'DeepSeek 余额不足（is_available=false）',
+                    errorCode: 'QUOTA',
+                    observedAt: clock(),
+                    observedSeq: ++nextRequestSeq,
+                  });
+                }
+              } else if (cur.fetchedAt !== null) {
                 cur.stale = true;
               } else {
                 cur.status = 'unknown';
@@ -1509,6 +1547,7 @@ module.exports = {
   formatLocalTime,
   formatRecoveryText,
   parseRetryAfter,
+  parseStrictBalanceAmount,
   fetchDeepSeekBalance,
   fetchKimiBalance,
   extractCodexRateLimitBuckets,

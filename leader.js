@@ -18,6 +18,13 @@ const { runFixedProviderToolLoop, MAX_ROUNDS: DEFAULT_TOOL_MAX_ROUNDS } = requir
 const { createProjectScopedRunTool } = require('./tools');
 const { createProjectManager, loadLeaderSkill, DEFAULT_SKILL_PATH } = require('./project/run');
 const { validateLeaderMemberProposal } = require('./project/member-dispatch');
+const {
+  DEFAULT_DRAFTING_MAX_OUTPUT_TOKENS,
+  buildFreeDefaultCard,
+  computeActualSpend,
+  createDraftingApprovalStore,
+  openBudgetLedger,
+} = require('./project/leader-budget');
 
 function parseProjectMemberProposal(output) {
   if (!isPlainObject(output) || !Object.hasOwn(output, 'memberProposal')) return { ok: true, proposal: null };
@@ -1008,12 +1015,62 @@ function createLeader(deps = {}) {
     return deps.hostConfigMap || null;
   };
 
+  const autonomyEventsV2 = Boolean(deps.autonomyEventsV2 === true);
+  const autonomyDataDir = deps.autonomyDataDir
+    || deps.memberDataDir
+    || (deps.backupBaseDir ? path.join(path.dirname(deps.backupBaseDir), 'r9-members') : null);
+  let plainDraftingApprovalStore = null;
+
+  function ensureLeaderAutonomyDataRoot() {
+    if (!autonomyDataDir) return null;
+    fs.mkdirSync(autonomyDataDir, { recursive: true, mode: 0o700 });
+    return fs.realpathSync(autonomyDataDir);
+  }
+
+  function getLeaderBindingEpoch() {
+    if (projectManager && typeof projectManager.getMemberBindingEpoch === 'function') {
+      const ep = projectManager.getMemberBindingEpoch();
+      if (ep !== null && ep !== undefined) return ep;
+    }
+    return 0;
+  }
+
+  function getPlainDraftingApprovalStore() {
+    if (!autonomyEventsV2 || !autonomyDataDir) return null;
+    if (!plainDraftingApprovalStore) {
+      plainDraftingApprovalStore = createDraftingApprovalStore({
+        spaceId,
+        dataDir: () => ensureLeaderAutonomyDataRoot(),
+        getAutonomyStore: () => null,
+        getSpendHistoryStore: () => null,
+        getBindingEpoch: getLeaderBindingEpoch,
+        pricingTable: deps.autonomyPricingTable,
+      });
+    }
+    return plainDraftingApprovalStore;
+  }
+
+  function approveDraftingCard({ card, ownerWho = { id: 'project-owner', role: 'owner' }, requestId } = {}) {
+    if (!autonomyEventsV2 || !autonomyDataDir) {
+      return { ok: false, error: 'AUTONOMY_DISABLED' };
+    }
+    const projState = projectManager && typeof projectManager.getState === 'function' ? projectManager.getState() : null;
+    if (projState && projState.selectedFolder && typeof projectManager.approveDraftingCard === 'function') {
+      return projectManager.approveDraftingCard({ card, ownerWho, requestId });
+    }
+    const store = getPlainDraftingApprovalStore();
+    return store ? store.approveDraftingCard({ card, ownerWho, requestId }) : { ok: false, error: 'AUTONOMY_DISABLED' };
+  }
+
   // 第六轮项目多轮管理器（有项目文件夹绑定时走此路径，普通派工完全保留原路径）
   const projectManager = createProjectManager({
     groupChat,
     spaceId,
     parseMemberPlan: parseProjectMemberProposal,
     memberDataDir: deps.memberDataDir || (deps.backupBaseDir ? path.join(path.dirname(deps.backupBaseDir), 'r9-members') : null),
+    autonomyEventsV2,
+    autonomyDataDir: deps.autonomyDataDir || autonomyDataDir,
+    autonomyPricingTable: deps.autonomyPricingTable,
     memberQuestionOptions: deps.memberQuestionOptions,
     getProvider,
     getReviewerProvider: typeof deps.getReviewerProvider === 'function' ? deps.getReviewerProvider : null,
@@ -1442,7 +1499,7 @@ function createLeader(deps = {}) {
   }
 
   // 调用负责人模型（始终关闭 tools；GPT 走 CLI 专用入口；DeepSeek 走调用级 Pro 模型覆盖与推理选项）。
-  async function invokeLeaderOnce(runtime, messages, signal) {
+  async function invokeLeaderOnce(runtime, messages, signal, maxTokens = null) {
     const prov = typeof getProvider === 'function' ? getProvider(runtime.providerId) : null;
     if (!prov) {
       return { ok: false, error: 'UNAVAILABLE', detail: '负责人模型适配器未找到。' };
@@ -1464,6 +1521,9 @@ function createLeader(deps = {}) {
       mode: 'chat',
       signal,
     };
+    if (Number.isSafeInteger(maxTokens) && maxTokens > 0) {
+      opts.maxTokens = maxTokens;
+    }
     if (runtime.providerId === 'deepseek') {
       opts.model = runtime.model || getConfig().deepseekModel;
       opts.leaderMode = true;
@@ -1474,13 +1534,70 @@ function createLeader(deps = {}) {
     return prov.chat(messages, opts);
   }
 
+  function mapBudgetReservationError(r, purpose) {
+    if (!r || r.ok) return r;
+    if (r.error === 'PAID_MODEL_UNAUTHORIZED' && purpose === 'drafting') {
+      return { ok: false, error: 'PAID_DRAFTING_UNAUTHORIZED', detail: r.detail || '付费起草模型未获得有效起草确认卡授权。' };
+    }
+    return { ok: false, error: r.error || 'BUDGET_DENIED', detail: r.detail || '预算拒绝本次起草调用。' };
+  }
+
+  async function invokeWithLeaderBudget(runtime, messages, signal, budgetOpts = {}) {
+    const ledger = budgetOpts && budgetOpts.budgetLedger ? budgetOpts.budgetLedger : null;
+    const purpose = (budgetOpts && budgetOpts.budgetPurpose) || 'drafting';
+    if (!ledger) {
+      return invokeLeaderOnce(runtime, messages, signal, null);
+    }
+    const modelName = runtime.model || (runtime.providerId === 'openai' ? 'codex-cli' : runtime.providerId);
+    const modelStrength = runtime.providerId === 'deepseek' ? 'high' : 'default';
+    const reservationId = `${purpose}-${runtime.providerId}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+    const rsv = await ledger.reserve({
+      reservationId,
+      purpose,
+      provider: runtime.providerId,
+      model: modelName,
+      strength: modelStrength,
+      messages,
+      maxOutputTokens: DEFAULT_DRAFTING_MAX_OUTPUT_TOKENS,
+    });
+    if (!rsv.ok) {
+      return mapBudgetReservationError(rsv, purpose);
+    }
+    const intended = await ledger.markIntended(reservationId);
+    if (!intended.ok) {
+      await ledger.abortUnsent(reservationId, { reason: 'intent_failed' });
+      return mapBudgetReservationError(intended, purpose);
+    }
+    let res = { ok: false, error: ErrorCode.HTTP, detail: '调用异常' };
+    try {
+      res = await invokeLeaderOnce(runtime, messages, signal, rsv.reservation?.maxOutputTokens || DEFAULT_DRAFTING_MAX_OUTPUT_TOKENS);
+    } catch (err) {
+      res = { ok: false, error: ErrorCode.HTTP, detail: String((err && err.message) || err) };
+    } finally {
+      const actual = computeActualSpend({
+        provider: runtime.providerId,
+        model: modelName,
+        usage: res && res.usage ? res.usage : null,
+        pricingTable: deps.autonomyPricingTable,
+      });
+      await ledger.settle(reservationId, {
+        callId: res && res.callId ? res.callId : (res && res.ok ? reservationId : null),
+        outcome: res && res.ok ? 'ok' : (res && res.error ? String(res.error) : 'error'),
+        unit: rsv.reservation?.unit,
+        amount: actual.amount,
+        quality: actual.quality,
+      });
+    }
+    return res;
+  }
+
   // 带受控一次回退的负责人调用：
   // 只有自动模式下 GPT CLI 遇到明确登录或 CLI 不可用错误（AUTH / CLI_NOT_FOUND）时才切到 DeepSeek Pro，最多一次。
   // 取消、通用超时、坏 JSON、限流、手动选择一律不自动切换。
-  async function callLeader(runtime, messages, signal, onFallback = null) {
+  async function callLeader(runtime, messages, signal, onFallback = null, budgetOpts = {}) {
     let res;
     try {
-      res = await invokeLeaderOnce(runtime, messages, signal);
+      res = await invokeWithLeaderBudget(runtime, messages, signal, budgetOpts);
     } catch (err) {
       res = { ok: false, error: ErrorCode.HTTP, detail: String((err && err.message) || err) };
     }
@@ -1517,7 +1634,7 @@ function createLeader(deps = {}) {
         if (typeof onFallback === 'function') onFallback(runtime);
 
         try {
-          res = await invokeLeaderOnce(runtime, messages, signal);
+          res = await invokeWithLeaderBudget(runtime, messages, signal, budgetOpts);
         } catch (err) {
           res = { ok: false, error: ErrorCode.HTTP, detail: String((err && err.message) || err) };
         }
@@ -1831,13 +1948,33 @@ function createLeader(deps = {}) {
           messages.push(curUserMsg);
         }
 
+        let plainBudgetLedger = null;
+        if (autonomyEventsV2) {
+          const store = getPlainDraftingApprovalStore();
+          if (!store) {
+            return { ok: false, error: 'AUTONOMY_DATA_DIR_REQUIRED', detail: 'autonomy v2 起草必须配置持久化预算账本目录。' };
+          }
+          if (payload.draftingApprovalRef || payload.draftingCardId) {
+            const approved = store.resolveApprovedDrafting({
+              approvalRef: payload.draftingApprovalRef || null,
+              cardId: payload.draftingCardId || null,
+            });
+            if (!approved.ok) {
+              return { ok: false, error: approved.error || 'PAID_DRAFTING_UNAUTHORIZED', detail: approved.detail || '未找到宿主批准的起草卡回执。' };
+            }
+            plainBudgetLedger = approved.ledger;
+          } else {
+            plainBudgetLedger = store.buildFreeDefaultLedger(draftId, getLeaderBindingEpoch());
+          }
+        }
+
         const res = await callLeader(runtime, messages, controller.signal, (updatedRuntime) => {
           lastLeaderRuntime = { ...updatedRuntime };
           emit({ type: 'leader-runtime', leaderRuntime: { ...updatedRuntime } });
           if (updatedRuntime.fallback) {
             appendLog({ kind: 'notice', text: updatedRuntime.fallback.reason });
           }
-        });
+        }, { budgetLedger: plainBudgetLedger, budgetPurpose: 'drafting' });
 
         // 晚到草案请求或已停止的请求必须丢弃，绝不覆盖更新的版本
         if (!isDraftCurrent()) {
@@ -3103,6 +3240,7 @@ function createLeader(deps = {}) {
     appendMissingBubbles: projectManager.appendMissingBubbles,
     subscribe: projectManager.subscribe,
     closeMemberStores: projectManager.closeMemberStores,
+    approveDraftingCard,
     listDispatchableMembers: projectManager.listDispatchableMembers,
     resolveAction: (payload) => projectManager.resolveAction(payload),
     previewUndo: (payload) => projectManager.previewUndo(payload),

@@ -8,10 +8,12 @@ const os = require('node:os');
 const path = require('node:path');
 const { openAutonomyEventStore, freezeAutonomyCard } = require('../project/autonomy-events');
 const { readMemberViews } = require('../project/member-views');
-const { createQuotaService } = require('../providers/quota');
+const { createQuotaService, fetchDeepSeekBalance, fetchKimiBalance } = require('../providers/quota');
+const deepseekProvider = require('../providers/deepseek');
 const { createWorkerRegistry } = require('../workers');
 const { createGroupChat } = require('../group-chat');
 const { createProjectManager } = require('../project/run');
+const { createLeader } = require('../leader');
 
 const SPACE_ID = 'spc-r10c';
 const STAMP = '2026-11-28T00:15:00.000Z';
@@ -28,12 +30,14 @@ function makeTempDir(prefix = 'r10-budget-') {
 
 function makeCard({
   cardId = 'card-r10c-1',
+  bindingEpoch = 1,
   maxCalls = 4,
   maxSpend = [{ unit: 'cny_fen', amount: 100 }],
   acceptanceReserve = { calls: 2, spend: [] },
   draftingUsed = { calls: 0, spend: [] },
   paidGrants = [],
   selections = null,
+  deadline = '2026-11-28T02:00:00.000Z',
 } = {}) {
   const defaultSelected = {
     memberId: 'openai',
@@ -51,13 +55,13 @@ function makeCard({
     priorApprovalRef: null,
     source: 'leader',
     spaceId: SPACE_ID,
-    bindingEpoch: 1,
+    bindingEpoch,
     modeRevision: 1,
     goal: '预算测试目标',
     acceptanceIds: ['A1'],
     testFingerprint: TEST_FP,
     risks: ['测试风险'],
-    deadline: '2026-11-28T02:00:00.000Z',
+    deadline,
     roundLeader: {
       provider: 'openai',
       model: 'codex-cli',
@@ -115,13 +119,13 @@ async function runR10BudgetTests(test) {
       const { openBudgetLedger } = budgetApi();
       const card = makeCard({
         maxCalls: 4,
-        maxSpend: [{ unit: 'cny_fen', amount: 0 }],
+        maxSpend: [{ unit: 'calls', amount: 0 }, { unit: 'cny_fen', amount: 0 }],
         acceptanceReserve: { calls: 2, spend: [] },
       });
       const ledger = openBudgetLedger({ dataDir: root, spaceId: SPACE_ID, runId: 'run-calls', card });
 
       // 本地测试单列耗时、模型调用计 0
-      const lt = ledger.recordLocalTest({ testId: 'npm-test-1', durationMs: 120, passed: true });
+      const lt = await ledger.recordLocalTest({ testId: 'npm-test-1', durationMs: 120, passed: true });
       assert.equal(lt.ok, true);
       assert.equal(ledger.getSnapshot().localTests.length, 1);
       assert.equal(ledger.getSnapshot().callsUsed, 0);
@@ -129,48 +133,48 @@ async function runR10BudgetTests(test) {
       // 2 次普通调用成功（保留 2 次必需验收名额）
       const r1 = await ledger.reserve({
         reservationId: 'res-1', purpose: 'draft_or_work', provider: 'openai', model: 'codex-cli',
-        family: 'openai', strength: 'default', unit: 'cny_fen', upperBoundAmount: 0, paid: false, isAcceptance: false,
+        strength: 'default', isAcceptance: false,
       });
       assert.equal(r1.ok, true);
       await ledger.markIntended('res-1', { effectId: 'eff-1' });
-      await ledger.settle('res-1', { callId: 'call-1', outcome: 'ok', amount: 0, unit: 'cny_fen', quality: 'reported' });
+      await ledger.settle('res-1', { callId: 'call-1', outcome: 'ok', amount: 0, unit: 'calls', quality: 'reported' });
 
       const r2 = await ledger.reserve({
         reservationId: 'res-2', purpose: 'work', provider: 'openai', model: 'codex-cli',
-        family: 'openai', strength: 'default', unit: 'cny_fen', upperBoundAmount: 0, paid: false, isAcceptance: false,
+        strength: 'default', isAcceptance: false,
       });
       assert.equal(r2.ok, true);
       await ledger.markIntended('res-2', { effectId: 'eff-2' });
-      await ledger.settle('res-2', { callId: 'call-2', outcome: 'ok', amount: 0, unit: 'cny_fen', quality: 'reported' });
+      await ledger.settle('res-2', { callId: 'call-2', outcome: 'ok', amount: 0, unit: 'calls', quality: 'reported' });
 
       // 第 3 次普通调用必须被拦（保护必需验收保留额）
       const r3 = await ledger.reserve({
         reservationId: 'res-3', purpose: 'work', provider: 'openai', model: 'codex-cli',
-        family: 'openai', strength: 'default', unit: 'cny_fen', upperBoundAmount: 0, paid: false, isAcceptance: false,
+        strength: 'default', isAcceptance: false,
       });
       assert.equal(r3.ok, false);
       assert.equal(r3.error, 'CALL_BUDGET_EXCEEDED');
 
       // 进入必需验收复核：动用已保留的 2 次名额，只计一次
       const a1 = await ledger.reserve({
-        reservationId: 'acc-1', purpose: 'review', provider: 'kimi', model: 'kimi-k3.1-pro',
-        family: 'kimi', strength: 'low', unit: 'cny_fen', upperBoundAmount: 0, paid: false, isAcceptance: true,
+        reservationId: 'acc-1', purpose: 'review', provider: 'zhipu', model: 'glm-4.7-flash',
+        strength: 'default', isAcceptance: true,
       });
       assert.equal(a1.ok, true);
       await ledger.markIntended('acc-1', { effectId: 'eff-a1' });
       await ledger.settle('acc-1', { callId: 'call-a1', outcome: 'ok', amount: 0, unit: 'cny_fen', quality: 'reported' });
 
       const a2 = await ledger.reserve({
-        reservationId: 'acc-2', purpose: 'review', provider: 'kimi', model: 'kimi-k3.1-pro',
-        family: 'kimi', strength: 'low', unit: 'cny_fen', upperBoundAmount: 0, paid: false, isAcceptance: true,
+        reservationId: 'acc-2', purpose: 'review', provider: 'zhipu', model: 'glm-4.7-flash',
+        strength: 'default', isAcceptance: true,
       });
       assert.equal(a2.ok, true);
       await ledger.markIntended('acc-2', { effectId: 'eff-a2' });
       await ledger.settle('acc-2', { callId: 'call-a2', outcome: 'ok', amount: 0, unit: 'cny_fen', quality: 'reported' });
 
       const a3 = await ledger.reserve({
-        reservationId: 'acc-3', purpose: 'review', provider: 'kimi', model: 'kimi-k3.1-pro',
-        family: 'kimi', strength: 'low', unit: 'cny_fen', upperBoundAmount: 0, paid: false, isAcceptance: true,
+        reservationId: 'acc-3', purpose: 'review', provider: 'zhipu', model: 'glm-4.7-flash',
+        strength: 'default', isAcceptance: true,
       });
       assert.equal(a3.ok, false);
       assert.equal(a3.error, 'CALL_BUDGET_EXCEEDED');
@@ -193,14 +197,24 @@ async function runR10BudgetTests(test) {
           { provider: 'codebuddy', model: 'hy4std', family: 'tencent', strength: 'default', purpose: 'review', unit: 'credits', maxSpend: 50 },
         ],
       });
-      const ledger = openBudgetLedger({ dataDir: root, spaceId: SPACE_ID, runId: 'run-spend', card });
+      const customPricing = {
+        'custom:usd-only': {
+          billingMode: 'per_call', paid: true, unit: 'usd_cent', perCallAmount: 5, enforceableCap: true,
+        },
+        'custom:unbounded-pro': {
+          billingMode: 'per_token', paid: true, unit: 'cny_fen',
+          inputPer1M: 100, outputPer1M: 400, enforceableCap: false,
+        },
+      };
+      const ledger = openBudgetLedger({ dataDir: root, spaceId: SPACE_ID, runId: 'run-spend', card, pricingTable: customPricing });
 
-      // 预留 60 分 cny_fen，实报 30 分 → 释放 30 分，剩余可用 100 - 30 - 20(保留) = 50 分
+      // 预留 60 分 cny_fen（50k in + 62.5k out），实报 30 分 → 释放 30 分，剩余可用 100 - 30 - 20(保留) = 50 分
       const r1 = await ledger.reserve({
         reservationId: 'spend-1', purpose: 'review', provider: 'deepseek', model: 'deepseek-v4-pro',
-        family: 'deepseek', strength: 'high', unit: 'cny_fen', upperBoundAmount: 60, paid: true, isAcceptance: false,
+        strength: 'high', maxInputTokens: 50000, maxOutputTokens: 62500, isAcceptance: false,
       });
       assert.equal(r1.ok, true);
+      assert.equal(r1.reservation.upperBoundAmount, 60);
       await ledger.markIntended('spend-1', { effectId: 'eff-s1' });
       const s1 = await ledger.settle('spend-1', {
         callId: 'call-s1', outcome: 'ok', amount: 30, unit: 'cny_fen', quality: 'reported',
@@ -211,15 +225,15 @@ async function runR10BudgetTests(test) {
       // 55 > 50 → 金额先尽拦截
       const rTooMuch = await ledger.reserve({
         reservationId: 'spend-too-much', purpose: 'review', provider: 'deepseek', model: 'deepseek-v4-pro',
-        family: 'deepseek', strength: 'high', unit: 'cny_fen', upperBoundAmount: 55, paid: true, isAcceptance: false,
+        strength: 'high', maxInputTokens: 50000, maxOutputTokens: 56250, isAcceptance: false,
       });
       assert.equal(rTooMuch.ok, false);
       assert.equal(rTooMuch.error, 'SPEND_BUDGET_EXCEEDED');
 
       // 未声明单位 usd_cent 被拒（跨单位不互相折算）
       const rUndeclared = await ledger.reserve({
-        reservationId: 'spend-usd', purpose: 'review', provider: 'deepseek', model: 'deepseek-v4-pro',
-        family: 'deepseek', strength: 'high', unit: 'usd_cent', upperBoundAmount: 5, paid: true, isAcceptance: false,
+        reservationId: 'spend-usd', purpose: 'review', provider: 'custom', model: 'usd-only',
+        strength: 'default', isAcceptance: false,
       });
       assert.equal(rUndeclared.ok, false);
       assert.equal(rUndeclared.error, 'UNDECLARED_SPEND_UNIT');
@@ -227,7 +241,7 @@ async function runR10BudgetTests(test) {
       // credits 51 超出 credits 50 上限
       const rCredFail = await ledger.reserve({
         reservationId: 'cred-over', purpose: 'review', provider: 'codebuddy', model: 'hy4std',
-        family: 'tencent', strength: 'default', unit: 'credits', upperBoundAmount: 51, paid: true, isAcceptance: false,
+        strength: 'default', maxTurns: 51, isAcceptance: false,
       });
       assert.equal(rCredFail.ok, false);
       assert.equal(rCredFail.error, 'SPEND_BUDGET_EXCEEDED');
@@ -235,24 +249,18 @@ async function runR10BudgetTests(test) {
       // credits 40 成功，且不占用 cny_fen 额度
       const rCredOk = await ledger.reserve({
         reservationId: 'cred-ok', purpose: 'review', provider: 'codebuddy', model: 'hy4std',
-        family: 'tencent', strength: 'default', unit: 'credits', upperBoundAmount: 40, paid: true, isAcceptance: false,
+        strength: 'default', maxTurns: 40, isAcceptance: false,
       });
       assert.equal(rCredOk.ok, true);
 
       // cny_fen 预留 50 依然可用（credits 独立核算）
       const rCnyExact = await ledger.reserve({
         reservationId: 'cny-exact', purpose: 'review', provider: 'deepseek', model: 'deepseek-v4-pro',
-        family: 'deepseek', strength: 'high', unit: 'cny_fen', upperBoundAmount: 50, paid: true, isAcceptance: false,
+        strength: 'high', maxInputTokens: 50000, maxOutputTokens: 50000, isAcceptance: false,
       });
       assert.equal(rCnyExact.ok, true);
 
       // 无法约束内部成本且无渠道侧硬限额的付费模型必须拦截
-      const customPricing = {
-        'custom:unbounded-pro': {
-          billingMode: 'per_token', paid: true, unit: 'cny_fen',
-          inputPer1M: 100, outputPer1M: 400, enforceableCap: false,
-        },
-      };
       const boundRes = estimateCallCostBound({
         provider: 'custom', model: 'unbounded-pro', maxInputTokens: 4000, maxOutputTokens: 2000,
         pricingTable: customPricing,
@@ -283,11 +291,11 @@ async function runR10BudgetTests(test) {
       const [resA, resB] = await Promise.all([
         winA.reserve({
           reservationId: 'winA-1', purpose: 'review', provider: 'deepseek', model: 'deepseek-v4-pro',
-          family: 'deepseek', strength: 'high', unit: 'cny_fen', upperBoundAmount: 40, paid: true,
+          strength: 'high', maxInputTokens: 40000, maxOutputTokens: 40000,
         }),
         winB.reserve({
           reservationId: 'winB-1', purpose: 'review', provider: 'deepseek', model: 'deepseek-v4-pro',
-          family: 'deepseek', strength: 'high', unit: 'cny_fen', upperBoundAmount: 40, paid: true,
+          strength: 'high', maxInputTokens: 40000, maxOutputTokens: 40000,
         }),
       ]);
       const okCount = [resA, resB].filter(r => r.ok).length;
@@ -310,7 +318,7 @@ async function runR10BudgetTests(test) {
       const idemB = openBudgetLedger({ dataDir: root, spaceId: SPACE_ID, runId: 'run-idem', card: card2 });
       const req = {
         reservationId: 'same-id-1', purpose: 'review', provider: 'deepseek', model: 'deepseek-v4-pro',
-        family: 'deepseek', strength: 'high', unit: 'cny_fen', upperBoundAmount: 30, paid: true,
+        strength: 'high', maxInputTokens: 30000, maxOutputTokens: 30000,
       };
       const [first, second] = await Promise.all([idemA.reserve(req), idemB.reserve({ ...req })]);
       assert.equal(first.ok, true);
@@ -318,7 +326,7 @@ async function runR10BudgetTests(test) {
       assert.equal([first.repeated, second.repeated].filter(Boolean).length, 1);
       assert.equal(idemA.getSnapshot().callsInFlight, 1);
 
-      const conflict = await idemB.reserve({ ...req, upperBoundAmount: 35 });
+      const conflict = await idemB.reserve({ ...req, maxInputTokens: 35000 });
       assert.equal(conflict.ok, false);
       assert.equal(conflict.error, 'RESERVATION_CONFLICT');
     } finally {
@@ -343,7 +351,7 @@ async function runR10BudgetTests(test) {
       // 1) 未知费用保留占位（70 分未知后剩余可用仅 30 分，不当 0）
       await ledger.reserve({
         reservationId: 'unk-1', purpose: 'review', provider: 'deepseek', model: 'deepseek-v4-pro',
-        family: 'deepseek', strength: 'high', unit: 'cny_fen', upperBoundAmount: 70, paid: true,
+        strength: 'high', maxInputTokens: 50000, maxOutputTokens: 75000,
       });
       await ledger.markIntended('unk-1', { effectId: 'eff-u1' });
       const sUnk = await ledger.settle('unk-1', {
@@ -360,7 +368,7 @@ async function runR10BudgetTests(test) {
 
       const r40 = await ledger.reserve({
         reservationId: 'after-unk', purpose: 'review', provider: 'deepseek', model: 'deepseek-v4-pro',
-        family: 'deepseek', strength: 'high', unit: 'cny_fen', upperBoundAmount: 40, paid: true,
+        strength: 'high', maxInputTokens: 40000, maxOutputTokens: 40000,
       });
       assert.equal(r40.ok, false);
       assert.equal(r40.error, 'SPEND_BUDGET_EXCEEDED');
@@ -368,7 +376,7 @@ async function runR10BudgetTests(test) {
       // 2) 未发送的预留可 abortUnsent 释放；已 markIntended 的不允许释放且失败/超时仍计 1 次
       await ledger.reserve({
         reservationId: 'unsent-1', purpose: 'review', provider: 'deepseek', model: 'deepseek-v4-pro',
-        family: 'deepseek', strength: 'high', unit: 'cny_fen', upperBoundAmount: 20, paid: true,
+        strength: 'high', maxInputTokens: 20000, maxOutputTokens: 20000,
       });
       const abortOk = await ledger.abortUnsent('unsent-1', { reason: 'pre_send_abort' });
       assert.equal(abortOk.ok, true);
@@ -376,7 +384,7 @@ async function runR10BudgetTests(test) {
 
       await ledger.reserve({
         reservationId: 'timeout-1', purpose: 'review', provider: 'deepseek', model: 'deepseek-v4-pro',
-        family: 'deepseek', strength: 'high', unit: 'cny_fen', upperBoundAmount: 15, paid: true,
+        strength: 'high', maxInputTokens: 15000, maxOutputTokens: 15000,
       });
       await ledger.markIntended('timeout-1', { effectId: 'eff-t1' });
       const abortAmb = await ledger.abortUnsent('timeout-1', { reason: 'too_late' });
@@ -385,7 +393,7 @@ async function runR10BudgetTests(test) {
 
       // 模拟重启：未决 intended 标记 doNotResend=true，继续占用次数与金额
       const reopened = openBudgetLedger({ dataDir: root, spaceId: SPACE_ID, runId: 'run-unknown', card });
-      const rec = reopened.reconcileOnRestart();
+      const rec = await reopened.reconcileOnRestart();
       assert.equal(rec.inFlightIntended.length, 1);
       assert.equal(rec.inFlightIntended[0].reservationId, 'timeout-1');
       assert.equal(rec.inFlightIntended[0].doNotResend, true);
@@ -421,7 +429,7 @@ async function runR10BudgetTests(test) {
 
       await ledger.reserve({
         reservationId: 'v2-r1', purpose: 'review', provider: 'deepseek', model: 'deepseek-v4-pro',
-        family: 'deepseek', strength: 'high', unit: 'cny_fen', upperBoundAmount: 30, paid: true,
+        strength: 'high', maxInputTokens: 30000, maxOutputTokens: 30000,
       });
       await ledger.markIntended('v2-r1', { effectId: 'eff-v2-1' });
       await ledger.settle('v2-r1', {
@@ -430,7 +438,7 @@ async function runR10BudgetTests(test) {
 
       await ledger.reserve({
         reservationId: 'v2-r2', purpose: 'review', provider: 'deepseek', model: 'deepseek-v4-pro',
-        family: 'deepseek', strength: 'high', unit: 'cny_fen', upperBoundAmount: 20, paid: true,
+        strength: 'high', maxInputTokens: 20000, maxOutputTokens: 20000,
       });
       await ledger.markIntended('v2-r2', { effectId: 'eff-v2-2' });
       await ledger.settle('v2-r2', {
@@ -514,16 +522,10 @@ async function runR10BudgetTests(test) {
         return pm;
       };
 
-      // 1) 开关开启、无付费起草授权 → 直接拦截、deepseek 调用 0 次
+      // 1) 开关开启、无付费起草授权（含直传伪造 draftingAuth/paidGrants）→ 直接拦截、deepseek 调用 0 次
       const pmV2 = makePm(true);
       assert.equal(pmV2.isAutonomyV2Enabled(), true);
-      const blocked = await pmV2.proposeProject({ text: '做个小功能' });
-      assert.equal(blocked.ok, false);
-      assert.equal(blocked.error, 'PAID_DRAFTING_UNAUTHORIZED');
-      assert.equal(deepseekCalls, 0);
-
-      // 2) 开关开启、带已批准付费起草授权 → 放行 1 次并记录 draftingUsed 结转
-      const authorized = await pmV2.proposeProject({
+      const blocked = await pmV2.proposeProject({
         text: '做个小功能',
         draftingAuth: {
           paidGrants: [{
@@ -531,6 +533,28 @@ async function runR10BudgetTests(test) {
             strength: 'high', purpose: 'drafting', unit: 'cny_fen', maxSpend: 20,
           }],
         },
+      });
+      assert.equal(blocked.ok, false);
+      assert.equal(blocked.error, 'PAID_DRAFTING_UNAUTHORIZED');
+      assert.equal(deepseekCalls, 0);
+
+      // 2) 开关开启、经宿主批准起草卡并传入引用 → 放行 1 次并记录 draftingUsed 结转
+      const draftCard = makeCard({
+        cardId: 'card-draft-ok',
+        bindingEpoch: pmV2.getMemberBindingEpoch(),
+        maxCalls: 1,
+        maxSpend: [{ unit: 'cny_fen', amount: 30 }],
+        acceptanceReserve: { calls: 0, spend: [] },
+        paidGrants: [{
+          provider: 'deepseek', model: 'deepseek-v4-pro', family: 'deepseek',
+          strength: 'high', purpose: 'drafting', unit: 'cny_fen', maxSpend: 30,
+        }],
+      });
+      const approved = pmV2.approveDraftingCard({ card: draftCard });
+      assert.equal(approved.ok, true, JSON.stringify(approved));
+      const authorized = await pmV2.proposeProject({
+        text: '做个小功能',
+        draftingApprovalRef: approved.approvalRef,
       });
       assert.equal(authorized.ok, true, JSON.stringify(authorized));
       assert.equal(deepseekCalls, 1);
@@ -733,6 +757,623 @@ async function runR10BudgetTests(test) {
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  await test('R10-CF P1-1 宿主批准起草卡、拒认直传授权、实算输入/传 maxTokens、失败扣减与普通起草/回退/下轮门禁', async () => {
+    const root = makeTempDir('r10-cf-p1-');
+    const projDir = path.join(root, 'proj');
+    const projDir2 = path.join(root, 'proj2');
+    fs.mkdirSync(projDir, { recursive: true });
+    fs.mkdirSync(projDir2, { recursive: true });
+    fs.writeFileSync(path.join(projDir, 'package.json'), '{"name":"p1","scripts":{"test":"node -e \\"process.exit(0)\\""}}\n');
+    fs.writeFileSync(path.join(projDir2, 'package.json'), '{"name":"p2","scripts":{"test":"node -e \\"process.exit(0)\\""}}\n');
+
+    // 验证 deepseek buildBody 严格传递 max_tokens 且拒非正整数
+    const origFetch = global.fetch;
+    const seenBodies = [];
+    global.fetch = async (_url, init) => {
+      seenBodies.push(JSON.parse(init.body));
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        json: async () => ({ choices: [{ message: { content: '{}' } }] }),
+        text: async () => JSON.stringify({ choices: [{ message: { content: '{}' } }] }),
+      };
+    };
+    try {
+      await deepseekProvider.projectChat([{ role: 'user', content: 'hi' }], {
+        hostConfig: { apiKey: 'sk-test-fake', baseUrl: 'https://api.deepseek.com/chat/completions' },
+        maxTokens: 2048,
+      });
+      await deepseekProvider.projectChat([{ role: 'user', content: 'hi' }], {
+        hostConfig: { apiKey: 'sk-test-fake', baseUrl: 'https://api.deepseek.com/chat/completions' },
+        maxTokens: -5,
+      });
+      assert.equal(seenBodies[0].max_tokens, 2048);
+      assert.equal(Object.hasOwn(seenBodies[1], 'max_tokens'), false);
+    } finally {
+      global.fetch = origFetch;
+    }
+
+    try {
+      // 1) 项目路径：伪造 payload.draftingAuth 被拒；大提示词重算超上界调用前拦截；失败也持久扣减；重绑目录失效
+      let dsCalls = 0;
+      let dsMode = 'fail';
+      const seenMaxTokens = [];
+      const fakeProjProvider = () => ({
+        projectChat: async (_msgs, opts = {}) => {
+          dsCalls++;
+          seenMaxTokens.push(opts.maxTokens);
+          if (dsMode === 'fail') return { ok: false, error: 'HTTP', detail: 'simulated error' };
+          return {
+            ok: true,
+            usage: { inputTokens: 200, outputTokens: 100 },
+            message: {
+              content: JSON.stringify({
+                goal: '目标',
+                statusSummary: '现状',
+                acceptance: [{ id: 'A1', text: '通过' }],
+                testCommand: 'npm test',
+                roundPlan: {
+                  title: 'R1',
+                  tasks: [{
+                    id: 'T1', title: '文本', providerId: 'deepseek', model: 'deepseek-v4-pro',
+                    selectionReason: 'ok', quotaSource: '按量', capability: 'text',
+                    writeScope: [], acceptanceIds: ['A1'], instruction: 'go', dependsOn: [],
+                  }],
+                },
+              }),
+            },
+          };
+        },
+      });
+      const gc1 = createGroupChat({ spaceId: SPACE_ID, getProvider: fakeProjProvider, availabilityOf: async () => true });
+      const pm = createProjectManager({
+        spaceId: SPACE_ID,
+        groupChat: gc1,
+        getProvider: fakeProjProvider,
+        projectAvailabilityOf: async (id) => ({ available: id === 'deepseek' }),
+        memberDataDir: path.join(root, 'pm-data'),
+        lockDir: path.join(root, 'locks'),
+        backupBaseDir: path.join(root, 'backups'),
+        autonomyEventsV2: true,
+        workerRegistry: createWorkerRegistry({ codexOptions: { binFinder: () => null } }),
+      });
+      assert.equal(pm.bindFolder(projDir).ok, true);
+
+      // 伪造 payload.draftingAuth 必须无效
+      const forgedRes = await pm.proposeProject({
+        text: '测试',
+        draftingAuth: {
+          paidGrants: [{ provider: 'deepseek', model: 'deepseek-v4-pro', family: 'deepseek', strength: 'high', purpose: 'drafting', unit: 'cny_fen', maxSpend: 999 }],
+        },
+      });
+      assert.equal(forgedRes.ok, false);
+      assert.equal(forgedRes.error, 'PAID_DRAFTING_UNAUTHORIZED');
+      assert.equal(dsCalls, 0);
+
+      // 批准一张仅允许 1 次、20 分的起草卡；用大输入导致重算超额在调用前即拦
+      const tightCard = makeCard({
+        cardId: 'card-tight',
+        bindingEpoch: pm.getMemberBindingEpoch(),
+        maxCalls: 1,
+        maxSpend: [{ unit: 'cny_fen', amount: 1 }],
+        acceptanceReserve: { calls: 0, spend: [] },
+        paidGrants: [{ provider: 'deepseek', model: 'deepseek-v4-pro', family: 'deepseek', strength: 'high', purpose: 'drafting', unit: 'cny_fen', maxSpend: 1 }],
+      });
+      const tightApp = pm.approveDraftingCard({ card: tightCard });
+      assert.equal(tightApp.ok, true);
+      const bigText = 'x'.repeat(20000);
+      const overPromptRes = await pm.proposeProject({ text: bigText, draftingApprovalRef: tightApp.approvalRef });
+      assert.equal(overPromptRes.ok, false);
+      assert.equal(overPromptRes.error, 'SPEND_BUDGET_EXCEEDED');
+      assert.equal(dsCalls, 0);
+
+      // 批准 1 次 30 分卡，首调失败后回执已消耗，第 2 次必须被 CALL_BUDGET_EXCEEDED 拦截
+      const oneShotCard = makeCard({
+        cardId: 'card-oneshot',
+        bindingEpoch: pm.getMemberBindingEpoch(),
+        maxCalls: 1,
+        maxSpend: [{ unit: 'cny_fen', amount: 30 }],
+        acceptanceReserve: { calls: 0, spend: [] },
+        paidGrants: [{ provider: 'deepseek', model: 'deepseek-v4-pro', family: 'deepseek', strength: 'high', purpose: 'drafting', unit: 'cny_fen', maxSpend: 30 }],
+      });
+      const oneApp = pm.approveDraftingCard({ card: oneShotCard });
+      assert.equal(oneApp.ok, true);
+      const failCall = await pm.proposeProject({ text: '正常目标', draftingApprovalRef: oneApp.approvalRef });
+      assert.equal(failCall.ok, false);
+      assert.equal(dsCalls, 1);
+      assert.ok(Number.isSafeInteger(seenMaxTokens[0]) && seenMaxTokens[0] > 0, '必须把 maxTokens 传给适配器');
+
+      dsMode = 'ok';
+      const replayFail = await pm.proposeProject({ text: '正常目标', draftingApprovalRef: oneApp.approvalRef });
+      assert.equal(replayFail.ok, false);
+      assert.equal(replayFail.error, 'CALL_BUDGET_EXCEEDED');
+      assert.equal(dsCalls, 1);
+
+      // 重绑新目录后旧 approvalRef 必须因代次不符被拒绝
+      const freshCard = makeCard({
+        cardId: 'card-rebind',
+        bindingEpoch: pm.getMemberBindingEpoch(),
+        maxCalls: 2,
+        maxSpend: [{ unit: 'cny_fen', amount: 50 }],
+        acceptanceReserve: { calls: 0, spend: [] },
+        paidGrants: [{ provider: 'deepseek', model: 'deepseek-v4-pro', family: 'deepseek', strength: 'high', purpose: 'drafting', unit: 'cny_fen', maxSpend: 50 }],
+      });
+      const rebindApp = pm.approveDraftingCard({ card: freshCard });
+      assert.equal(pm.bindFolder(projDir2).ok, true);
+      const staleEpochRes = await pm.proposeProject({ text: '目标2', draftingApprovalRef: rebindApp.approvalRef });
+      assert.equal(staleEpochRes.ok, false);
+      assert.equal(staleEpochRes.error, 'STALE_BINDING_EPOCH');
+      pm.closeMemberStores();
+
+      // 2) Codex 优先路径也必须先预留再启动，失败时持久结算扣减
+      let codexStarts = 0;
+      const codexFailReg = createWorkerRegistry({
+        codexOptions: {
+          binFinder: () => '/usr/local/bin/codex',
+          spawnFn: () => { throw new Error('unexpected spawn'); },
+        },
+      });
+      // 用可控假 executor 测 Codex 优先预留
+      const fakeCodexPm = createProjectManager({
+        spaceId: SPACE_ID,
+        groupChat: createGroupChat({ spaceId: SPACE_ID, getProvider: fakeProjProvider, availabilityOf: async () => true }),
+        getProvider: fakeProjProvider,
+        projectAvailabilityOf: async (id) => ({ available: id === 'openai' }),
+        memberDataDir: path.join(root, 'codex-data'),
+        lockDir: path.join(root, 'locks'),
+        backupBaseDir: path.join(root, 'backups'),
+        autonomyEventsV2: true,
+        workerRegistry: {
+          ...codexFailReg,
+          getExecutor: (id) => id === 'openai' ? {
+            start: () => {
+              codexStarts++;
+              return { result: Promise.resolve({ ok: false, error: 'HTTP', detail: 'codex fail' }), stop: () => {} };
+            },
+          } : null,
+        },
+      });
+      assert.equal(fakeCodexPm.bindFolder(projDir).ok, true);
+      const codexCard = makeCard({
+        cardId: 'card-codex-1',
+        bindingEpoch: fakeCodexPm.getMemberBindingEpoch(),
+        maxCalls: 1,
+        maxSpend: [{ unit: 'calls', amount: 0 }],
+        acceptanceReserve: { calls: 0, spend: [] },
+      });
+      const codexApp = fakeCodexPm.approveDraftingCard({ card: codexCard });
+      const c1 = await fakeCodexPm.proposeProject({ text: 'codex test', draftingApprovalRef: codexApp.approvalRef });
+      assert.equal(c1.ok, false);
+      assert.equal(codexStarts, 1);
+      const c2 = await fakeCodexPm.proposeProject({ text: 'codex test', draftingApprovalRef: codexApp.approvalRef });
+      assert.equal(c2.ok, false);
+      assert.equal(c2.error, 'CALL_BUDGET_EXCEEDED');
+      assert.equal(codexStarts, 1);
+      fakeCodexPm.closeMemberStores();
+
+      // 3) leader.js 普通起草（手动选 DeepSeek 与自动回退 DeepSeek）在 autonomyEventsV2: true 下同样受门禁约束
+      let leaderDsCalls = 0;
+      const leaderMaxTokens = [];
+      const leaderGetProv = (id) => {
+        if (id === 'openai') {
+          return {
+            chatCli: async () => ({ ok: false, error: 'AUTH', detail: 'not logged in' }),
+          };
+        }
+        if (id === 'deepseek') {
+          return {
+            chat: async (_msgs, opts = {}) => {
+              leaderDsCalls++;
+              leaderMaxTokens.push(opts.maxTokens);
+              return {
+                ok: true,
+                usage: { inputTokens: 150, outputTokens: 80 },
+                message: {
+                  content: JSON.stringify({
+                    schemaVersion: 1,
+                    title: '普通计划',
+                    tasks: [{
+                      id: 't1', title: '任务1', providerId: 'deepseek', instruction: '完成',
+                      kind: 'code', capability: 'text', dependsOn: [],
+                    }],
+                  }),
+                },
+              };
+            },
+          };
+        }
+        return null;
+      };
+      const leaderGc = createGroupChat({
+        spaceId: SPACE_ID,
+        getProvider: leaderGetProv,
+        availabilityOf: async (id) => id === 'openai' || id === 'deepseek',
+      });
+      const leaderInst = createLeader({
+        spaceId: SPACE_ID,
+        groupChat: leaderGc,
+        getProvider: leaderGetProv,
+        availabilityOf: async (id) => ({ available: id === 'openai' || id === 'deepseek' }),
+        projectAvailabilityOf: async (id) => ({ available: id === 'deepseek' }),
+        autonomyEventsV2: true,
+        autonomyDataDir: path.join(root, 'leader-v2'),
+        backupBaseDir: path.join(root, 'backups'),
+        lockDir: path.join(root, 'locks'),
+        config: {
+          deepseekModel: 'deepseek-v4-pro',
+          preferences: { code: ['deepseek'], review: ['deepseek'], longDocument: ['deepseek'], research: ['deepseek'], chineseChat: ['deepseek'] },
+        },
+      });
+
+      // 手动选 DeepSeek 且未批准 → 拦截 0 调用
+      const lManualUnauth = await leaderInst.propose({
+        text: '写个脚本', providerId: 'deepseek', skipFolderSearch: true,
+        draftingAuth: { paidGrants: [{ provider: 'deepseek', model: 'deepseek-v4-pro', family: 'deepseek', strength: 'high', purpose: 'drafting', unit: 'cny_fen', maxSpend: 99 }] },
+      });
+      assert.equal(lManualUnauth.ok, false);
+      assert.equal(lManualUnauth.error, 'PAID_DRAFTING_UNAUTHORIZED');
+      assert.equal(leaderDsCalls, 0);
+
+      // 自动回退到 DeepSeek 且未批准 → 拦截 0 调用
+      const lAutoFallbackUnauth = await leaderInst.propose({ text: '写个脚本', providerId: 'auto', skipFolderSearch: true });
+      assert.equal(lAutoFallbackUnauth.ok, false);
+      assert.equal(lAutoFallbackUnauth.error, 'PAID_DRAFTING_UNAUTHORIZED');
+      assert.equal(leaderDsCalls, 0);
+
+      // 经宿主批准普通起草卡 → 放行、传 maxTokens、消耗额度
+      const lCard = makeCard({
+        cardId: 'card-leader-casual',
+        bindingEpoch: 0,
+        maxCalls: 2,
+        maxSpend: [{ unit: 'cny_fen', amount: 30 }],
+        acceptanceReserve: { calls: 0, spend: [] },
+        paidGrants: [{ provider: 'deepseek', model: 'deepseek-v4-pro', family: 'deepseek', strength: 'high', purpose: 'drafting', unit: 'cny_fen', maxSpend: 30 }],
+      });
+      const lApp = leaderInst.approveDraftingCard({ card: lCard });
+      assert.equal(lApp.ok, true, JSON.stringify(lApp));
+      const lOk = await leaderInst.propose({
+        text: '写个脚本', providerId: 'auto', skipFolderSearch: true, draftingApprovalRef: lApp.approvalRef,
+      });
+      assert.equal(lOk.ok, true, JSON.stringify(lOk));
+      assert.equal(leaderDsCalls, 1);
+      assert.ok(Number.isSafeInteger(leaderMaxTokens[0]) && leaderMaxTokens[0] > 0);
+      leaderInst.closeMemberStores();
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  await test('R10-CF P2-2 锁文件所有者 PID 安全回收、全入口共用锁与崩溃后从 v2 事实补齐且不重复写', async () => {
+    const root = makeTempDir('r10-cf-p22-');
+    try {
+      const { openBudgetLedger } = budgetApi();
+      const card = makeCard({
+        cardId: 'card-p22',
+        bindingEpoch: 1,
+        maxCalls: 4,
+        maxSpend: [{ unit: 'cny_fen', amount: 100 }],
+        acceptanceReserve: { calls: 0, spend: [] },
+        paidGrants: [{ provider: 'deepseek', model: 'deepseek-v4-pro', family: 'deepseek', strength: 'high', purpose: 'review', unit: 'cny_fen', maxSpend: 100 }],
+      });
+
+      // 1) 死进程残留锁可安全回收；活进程持有的锁绝不回收
+      const budgetsDir = path.join(root, 'spaces', SPACE_ID, 'budgets');
+      fs.mkdirSync(budgetsDir, { recursive: true, mode: 0o700 });
+      const deadLockPath = path.join(budgetsDir, 'run-lock-dead.lock');
+      fs.writeFileSync(deadLockPath, JSON.stringify({ pid: 999991, acquiredAt: 1000, token: 'dead-tok' }), { mode: 0o600 });
+
+      const ledgerDead = openBudgetLedger({
+        dataDir: root, spaceId: SPACE_ID, runId: 'run-lock-dead', bindingEpoch: 1, card,
+        isPidAlive: (pid) => pid !== 999991,
+      });
+      const recDead = await ledgerDead.reserve({
+        reservationId: 'dead-1', purpose: 'review', provider: 'deepseek', model: 'deepseek-v4-pro',
+      });
+      assert.equal(recDead.ok, true);
+
+      const aliveLockPath = path.join(budgetsDir, 'run-lock-alive.lock');
+      fs.writeFileSync(aliveLockPath, JSON.stringify({ pid: 888881, acquiredAt: Date.now(), token: 'alive-tok' }), { mode: 0o600 });
+      const ledgerAlive = openBudgetLedger({
+        dataDir: root, spaceId: SPACE_ID, runId: 'run-lock-alive', bindingEpoch: 1, card,
+        isPidAlive: () => true,
+        lockTimeoutMs: 60,
+      });
+      await assert.rejects(() => ledgerAlive.reserve({
+        reservationId: 'alive-1', purpose: 'review', provider: 'deepseek', model: 'deepseek-v4-pro',
+      }), (err) => err && (err.code === 'LOCK_BUSY' || err.code === 'EEXIST'));
+      assert.equal(fs.existsSync(aliveLockPath), true, '存活进程持有的锁不得被误删');
+
+      // 2) recordLocalTest 与 reconcileOnRestart 走同一锁，与并发 reserve 串行不互相覆盖
+      const ledgerSync = openBudgetLedger({ dataDir: root, spaceId: SPACE_ID, runId: 'run-lock-sync', bindingEpoch: 1, card });
+      const [ltRes, rRes, recRes] = await Promise.all([
+        ledgerSync.recordLocalTest({ testId: 'lt-1', durationMs: 50, passed: true }),
+        ledgerSync.reserve({ reservationId: 'sync-1', purpose: 'review', provider: 'deepseek', model: 'deepseek-v4-pro' }),
+        ledgerSync.reconcileOnRestart(),
+      ]);
+      assert.equal(ltRes.ok, true);
+      assert.equal(rRes.ok, true);
+      assert.ok(recRes);
+      const snapAfterRace = ledgerSync.getSnapshot();
+      assert.equal(snapAfterRace.localTests.length, 1);
+      assert.equal(snapAfterRace.callsInFlight, 1);
+
+      // 3) 崩溃缺口恢复：v2 store 已提交 usage.reserved + effect.intended，但账本 JSON 未落盘
+      const v2Store = openTestAutonomyStore(root);
+      const runIdGap = 'run-v2-gap';
+      const runScope = { spaceId: SPACE_ID, bindingEpoch: 1, runId: runIdGap, round: null, taskId: null, attempt: null };
+      const reqPayload = {
+        reservationId: 'gap-1', purpose: 'review', provider: 'deepseek', model: 'deepseek-v4-pro',
+        family: 'deepseek', strength: 'high', unit: 'cny_fen', upperBoundAmount: 10, paid: true, isAcceptance: false,
+      };
+      const crypto = require('node:crypto');
+      const { canonicalize } = require('../project/member-events');
+      const refHash = (kind, obj) => ({ kind, sha256: crypto.createHash('sha256').update(canonicalize(obj)).digest('hex') });
+      const revEv = v2Store.appendInternal({
+        action: 'usage.reserved',
+        scope: runScope,
+        causationId: null,
+        host: { reservationId: 'gap-1', purpose: 'review', reservationRef: refHash('usage-reservation', reqPayload) },
+      });
+      v2Store.appendInternal({
+        action: 'effect.intended',
+        scope: runScope,
+        causationId: revEv.eventId,
+        host: { effectId: 'eff-gap-1', kind: 'model_call', subjectRef: refHash('effect-subject', { reservationId: 'gap-1', provider: 'deepseek', model: 'deepseek-v4-pro' }) },
+      });
+      const eventsCountBefore = v2Store.read().events.length;
+
+      const ledgerGap = openBudgetLedger({
+        dataDir: root, spaceId: SPACE_ID, runId: runIdGap, bindingEpoch: 1, card, autonomyStore: v2Store,
+      });
+      const recon = await ledgerGap.reconcileOnRestart();
+      assert.equal(recon.inFlightIntended.length, 1);
+      assert.equal(recon.inFlightIntended[0].reservationId, 'gap-1');
+      assert.equal(recon.inFlightIntended[0].doNotResend, true);
+
+      // 重试同笔 reserve / markIntended 不产生重复 v2 事实
+      const retryReserve = await ledgerGap.reserve({
+        reservationId: 'gap-1', purpose: 'review', provider: 'deepseek', model: 'deepseek-v4-pro',
+      });
+      assert.equal(retryReserve.ok, true);
+      assert.equal(retryReserve.repeated, true);
+      const retryIntended = await ledgerGap.markIntended('gap-1', { effectId: 'eff-gap-1' });
+      assert.equal(retryIntended.ok, true);
+      assert.equal(retryIntended.repeated, true);
+      assert.equal(v2Store.read().events.length, eventsCountBefore, '重试已恢复事实绝不可产生重复事件');
+
+      v2Store.close();
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  await test('R10-CF P2-3 预留宿主重算、结算须匹配同一预留/同单位/已记意图、拒绝异文重试、超上界实报拦下一笔', async () => {
+    const root = makeTempDir('r10-cf-p23-');
+    try {
+      const { openBudgetLedger } = budgetApi();
+      const card = makeCard({
+        cardId: 'card-p23',
+        bindingEpoch: 1,
+        maxCalls: 5,
+        maxSpend: [{ unit: 'cny_fen', amount: 100 }],
+        acceptanceReserve: { calls: 0, spend: [] },
+        paidGrants: [{ provider: 'deepseek', model: 'deepseek-v4-pro', family: 'deepseek', strength: 'high', purpose: 'review', unit: 'cny_fen', maxSpend: 100 }],
+      });
+      const ledger = openBudgetLedger({ dataDir: root, spaceId: SPACE_ID, runId: 'run-p23', bindingEpoch: 1, card });
+
+      // 1) 调用方伪造 paid=false / unit=calls / upperBoundAmount=0 → 宿主按模型重算为 paid=true, cny_fen, >0
+      const spoofed = await ledger.reserve({
+        reservationId: 'p23-1', purpose: 'review', provider: 'deepseek', model: 'deepseek-v4-pro',
+        family: 'openai', paid: false, unit: 'calls', upperBoundAmount: 0,
+      });
+      assert.equal(spoofed.ok, true);
+      assert.equal(spoofed.reservation.paid, true);
+      assert.equal(spoofed.reservation.unit, 'cny_fen');
+      assert.equal(spoofed.reservation.family, 'deepseek');
+      assert.ok(spoofed.reservation.upperBoundAmount > 0);
+
+      // 2) 未记发出意图直接结算 → INTENT_NOT_RECORDED
+      const settleNoIntent = await ledger.settle('p23-1', {
+        callId: 'call-1', outcome: 'ok', amount: 10, unit: 'cny_fen', quality: 'reported',
+      });
+      assert.equal(settleNoIntent.ok, false);
+      assert.equal(settleNoIntent.error, 'INTENT_NOT_RECORDED');
+
+      // 3) 记意图后传错单位结算 → UNIT_MISMATCH
+      await ledger.markIntended('p23-1', { effectId: 'eff-p23-1' });
+      const wrongUnit = await ledger.settle('p23-1', {
+        callId: 'call-1', outcome: 'ok', amount: 10, unit: 'credits', quality: 'reported',
+      });
+      assert.equal(wrongUnit.ok, false);
+      assert.equal(wrongUnit.error, 'UNIT_MISMATCH');
+
+      // 4) 实报金额高于预留上界（如实报 85 分，上限 100 分）→ 按实报 85 记账（released=0），异文重结被拒，下一笔 20 分被拦截
+      const overSettle = await ledger.settle('p23-1', {
+        callId: 'call-1', outcome: 'ok', amount: 85, unit: 'cny_fen', quality: 'reported',
+      });
+      assert.equal(overSettle.ok, true);
+      assert.equal(overSettle.amount, 85);
+      assert.equal(overSettle.released, 0);
+
+      const conflictSettle = await ledger.settle('p23-1', {
+        callId: 'call-1', outcome: 'ok', amount: 10, unit: 'cny_fen', quality: 'reported',
+      });
+      assert.equal(conflictSettle.ok, false);
+      assert.equal(conflictSettle.error, 'SETTLEMENT_CONFLICT');
+
+      const nextOver = await ledger.reserve({
+        reservationId: 'p23-2', purpose: 'review', provider: 'deepseek', model: 'deepseek-v4-pro',
+        maxInputTokens: 20000, maxOutputTokens: 16000,
+      });
+      assert.equal(nextOver.ok, false);
+      assert.equal(nextOver.error, 'SPEND_BUDGET_EXCEEDED');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  await test('R10-CF P2-4 authorize 逐一绑定身份与角色、缺失绑定必拒、账本入口不可被外部 options 覆盖', async () => {
+    const root = makeTempDir('r10-cf-p24-');
+    const projDir = path.join(root, 'proj');
+    const evilDir = path.join(root, 'evil-data');
+    fs.mkdirSync(projDir, { recursive: true });
+    fs.mkdirSync(evilDir, { recursive: true });
+    fs.writeFileSync(path.join(projDir, 'package.json'), '{"name":"p24"}\n');
+    try {
+      const dataDir = path.join(root, 'host-data');
+      const pm = createProjectManager({
+        spaceId: SPACE_ID,
+        groupChat: createGroupChat({ spaceId: SPACE_ID, getProvider: () => null, availabilityOf: async () => false }),
+        memberDataDir: dataDir,
+        lockDir: path.join(root, 'locks'),
+        backupBaseDir: path.join(root, 'backups'),
+        autonomyEventsV2: true,
+      });
+
+      // 未绑定目录前不可打开运行账本
+      const card = makeCard({
+        cardId: 'card-p24', bindingEpoch: 1, maxCalls: 2,
+        maxSpend: [{ unit: 'cny_fen', amount: 50 }], acceptanceReserve: { calls: 0, spend: [] },
+      });
+      assert.equal(pm.openRunBudgetLedger({ runId: 'run-nobind', card }), null);
+
+      assert.equal(pm.bindFolder(projDir).ok, true);
+      const epoch = pm.getMemberBindingEpoch();
+      const boundCard = makeCard({
+        cardId: 'card-p24-bound', bindingEpoch: epoch, maxCalls: 2,
+        maxSpend: [{ unit: 'cny_fen', amount: 50 }], acceptanceReserve: { calls: 0, spend: [] },
+        paidGrants: [{ provider: 'deepseek', model: 'deepseek-v4-pro', family: 'deepseek', strength: 'high', purpose: 'review', unit: 'cny_fen', maxSpend: 50 }],
+      });
+
+      // 1) openRunBudgetLedger 忽略恶意 dataDir / spaceId / autonomyStore / bindingEpoch
+      let evilStoreCalled = false;
+      const evilStore = {
+        appendInternal: () => { evilStoreCalled = true; return { eventId: 'x' }; },
+        read: () => ({ events: [] }),
+      };
+      const ledger = pm.openRunBudgetLedger({
+        runId: 'run-p24',
+        card: boundCard,
+        dataDir: evilDir,
+        spaceId: 'spc-evil',
+        bindingEpoch: 999999,
+        autonomyStore: evilStore,
+      });
+      assert.ok(ledger);
+      const r = await ledger.reserve({
+        reservationId: 'p24-r1', purpose: 'review', provider: 'deepseek', model: 'deepseek-v4-pro',
+      });
+      assert.equal(r.ok, true);
+      assert.equal(evilStoreCalled, false);
+      assert.equal(fs.existsSync(path.join(evilDir, 'spaces')), false);
+      assert.equal(fs.existsSync(path.join(dataDir, 'spaces', SPACE_ID, 'budgets', 'run-p24.json')), true);
+      pm.closeMemberStores();
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  await test('R10-CF P2-4 补充：直接校验宿主 authorizeAutonomyEvent 身份绑定与 clearFolder 断绑拒绝', async () => {
+    const root = makeTempDir('r10-cf-p24-auth-');
+    const projDir = path.join(root, 'proj');
+    fs.mkdirSync(projDir, { recursive: true });
+    fs.writeFileSync(path.join(projDir, 'package.json'), '{"name":"p24a"}\n');
+    try {
+      const pm = createProjectManager({
+        spaceId: SPACE_ID,
+        groupChat: createGroupChat({ spaceId: SPACE_ID, getProvider: () => null, availabilityOf: async () => false }),
+        memberDataDir: path.join(root, 'data'),
+        lockDir: path.join(root, 'locks'),
+        backupBaseDir: path.join(root, 'backups'),
+        autonomyEventsV2: true,
+      });
+      assert.equal(pm.bindFolder(projDir).ok, true);
+      const epoch = pm.getMemberBindingEpoch();
+      const draftScope = { spaceId: SPACE_ID, bindingEpoch: epoch, runId: null, round: null, taskId: 'draft-1', attempt: null };
+      const runScope = { spaceId: SPACE_ID, bindingEpoch: epoch, runId: 'run-1', round: 1, taskId: null, attempt: null };
+
+      // 合法精确配对放行
+      assert.equal(pm.authorizeAutonomyEvent({ scope: draftScope, action: 'clarification.answered', who: { id: 'project-owner', role: 'owner' } }), true);
+      assert.equal(pm.authorizeAutonomyEvent({ scope: runScope, action: 'plan.amendmentProposed', who: { id: 'project-leader', role: 'leader' } }), true);
+      assert.equal(pm.authorizeAutonomyEvent({ scope: runScope, action: 'usage.reserved', who: { id: 'host', role: 'host' } }), true);
+
+      // 通用 owner/leader 与角色错配、错代次一律拒
+      assert.equal(pm.authorizeAutonomyEvent({ scope: draftScope, action: 'clarification.answered', who: { id: 'owner', role: 'owner' } }), false);
+      assert.equal(pm.authorizeAutonomyEvent({ scope: runScope, action: 'plan.amendmentProposed', who: { id: 'leader', role: 'leader' } }), false);
+      assert.equal(pm.authorizeAutonomyEvent({ scope: draftScope, action: 'clarification.answered', who: { id: 'project-leader', role: 'owner' } }), false);
+      assert.equal(pm.authorizeAutonomyEvent({ scope: { ...runScope, bindingEpoch: epoch + 1 }, action: 'plan.amendmentProposed', who: { id: 'project-leader', role: 'leader' } }), false);
+
+      // 解绑目录后全部拒绝
+      assert.equal(pm.clearFolder().ok, true);
+      assert.equal(pm.authorizeAutonomyEvent({ scope: runScope, action: 'plan.amendmentProposed', who: { id: 'project-leader', role: 'leader' } }), false);
+      pm.closeMemberStores();
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  await test('R10-CF P2-5 DeepSeek/Kimi 缺数值/空串/非数字余额必须返回 unknown 且参考表绝不显示为 0', async () => {
+    // DeepSeek 畸形余额形状
+    for (const payload of [
+      { is_available: true, balance_infos: [{ currency: 'CNY', total_balance: null }] },
+      { is_available: true, balance_infos: [{ currency: 'CNY', total_balance: '' }] },
+      { is_available: true, balance_infos: [{ currency: 'CNY', total_balance: '   ' }] },
+      { is_available: true, balance_infos: [{ currency: 'CNY', total_balance: 'abc' }] },
+      { is_available: false, balance_infos: [] },
+      { is_available: false, balance_infos: [{ currency: 'CNY', total_balance: null }] },
+    ]) {
+      const res = await fetchDeepSeekBalance('sk-ds-fake', {
+        httpGet: async () => ({ ok: true, status: 200, json: payload }),
+      });
+      assert.equal(res.status, 'unknown', JSON.stringify(payload));
+      assert.equal(res.amount, null, JSON.stringify(payload));
+    }
+
+    // 真实 '0.00' 仍正常解析为 0
+    const realZeroDs = await fetchDeepSeekBalance('sk-ds-fake', {
+      httpGet: async () => ({ ok: true, status: 200, json: { is_available: false, balance_infos: [{ currency: 'CNY', total_balance: '0.00' }] } }),
+    });
+    assert.equal(realZeroDs.status, 'ok');
+    assert.equal(realZeroDs.amount, 0);
+
+    // Kimi 畸形余额形状
+    for (const payload of [
+      { status: true, data: { available_balance: null } },
+      { status: true, data: { available_balance: '' } },
+      { status: true, data: { available_balance: '   ' } },
+      { status: true, data: { available_balance: false } },
+      { status: true, data: { available_balance: 'NaN' } },
+      { status: true, data: {} },
+    ]) {
+      const res = await fetchKimiBalance('sk-kimi-fake', {
+        httpGet: async () => ({ ok: true, status: 200, json: payload }),
+      });
+      assert.equal(res.status, 'unknown', JSON.stringify(payload));
+      assert.equal(res.amount, null, JSON.stringify(payload));
+    }
+
+    // 参考视图结合 quotaService：is_available=false + 空列表 → 触发冷却，但金额仍为 null / '未知'
+    const qs = createQuotaService({
+      httpGet: async (url) => {
+        if (url.includes('deepseek')) return { ok: true, status: 200, json: { is_available: false, balance_infos: [] } };
+        if (url.includes('moonshot')) return { ok: true, status: 200, json: { status: true, data: { available_balance: '' } } };
+        return { ok: false, status: 404, json: null };
+      },
+      binFinder: () => null,
+      getHostConfig: () => ({ deepseek: { apiKey: 'sk-ds' }, kimi: { apiKey: 'sk-km' } }),
+    });
+    await qs.refreshBackground(['deepseek', 'kimi']);
+    const refView = qs.getReferenceQuotaView();
+    assert.equal(refView.providers.deepseek.balanceKind, 'unknown');
+    assert.equal(refView.providers.deepseek.amount, null);
+    assert.equal(refView.providers.deepseek.displayBalance, '未知');
+    assert.equal(qs.isOnCooldown('deepseek'), true);
+    assert.equal(refView.providers.kimi.balanceKind, 'unknown');
+    assert.equal(refView.providers.kimi.amount, null);
+    assert.equal(refView.providers.kimi.displayBalance, '未知');
   });
 }
 

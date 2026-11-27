@@ -39,11 +39,13 @@ const {
 const { buildQoderDispatchCapability, createWorkerRegistry, UNINTEGRATED_WORKERS, WRITE_INTERCEPTION_MODE } = require('../workers');
 const { createMemberDispatch, createDispatchQuestions } = require('./member-dispatch');
 const { actionRoles, canonicalize, openMemberEventStore } = require('./member-events');
-const { openAutonomyEventStore, selectRunEventVersion } = require('./autonomy-events');
+const { autonomyActionRoles, openAutonomyEventStore, selectRunEventVersion } = require('./autonomy-events');
 const {
+  DEFAULT_DRAFTING_MAX_OUTPUT_TOKENS,
   authorizeDraftingCall,
   buildLeaderReferenceTable,
   computeActualSpend,
+  createDraftingApprovalStore,
   openBudgetLedger,
   openSpendHistoryStore,
   openTrackRecordStore,
@@ -1624,6 +1626,7 @@ function createProjectManager(deps = {}) {
   let autonomyEventStore = null;
   let spendHistoryStore = null;
   let trackRecordStore = null;
+  let draftingApprovalStore = null;
 
   function ensureAutonomyDataRoot() {
     if (!autonomyDataDir) return null;
@@ -1647,6 +1650,27 @@ function createProjectManager(deps = {}) {
     return trackRecordStore;
   }
 
+  function authorizeAutonomyEvent({ who, scope, action }) {
+    const binding = currentMemberBinding();
+    if (!binding || !who || !scope || typeof action !== 'string') return false;
+    if (scope.spaceId !== memberSpaceId || scope.bindingEpoch !== binding.bindingEpoch) return false;
+    const expectedRole = autonomyActionRoles[action];
+    if (!expectedRole || who.role !== expectedRole) return false;
+    if (who.role === 'host') return who.id === 'host';
+    if (who.role === 'tester') return who.id === 'project-tester';
+    if (who.role === 'owner') return who.id === memberOwner.id;
+    if (who.role === 'leader') return who.id === memberLeader.id;
+    if (who.role === 'reviewer') {
+      return Boolean(
+        activeRun?.memberCard &&
+        scope.runId === activeRun.runId &&
+        Array.isArray(activeRun.memberCard.reviewerPool) &&
+        activeRun.memberCard.reviewerPool.includes(who.id)
+      );
+    }
+    return false;
+  }
+
   function getAutonomyStore() {
     if (!autonomyEventsV2 || !autonomyDataDir || memberSpaceId === 'casual') return null;
     if (!autonomyEventStore) {
@@ -1658,12 +1682,34 @@ function createProjectManager(deps = {}) {
         supportedVersions: [1, 2],
         now: questionNow,
         secrets: [...collectHostSecrets(), ...resolveAllHostSecrets()],
-        authorize: ({ scope, who }) => scope.spaceId === memberSpaceId
-          && (!currentMemberBinding() || scope.bindingEpoch === currentMemberBinding().bindingEpoch)
-          && ['host', 'tester', 'owner', 'leader', memberOwner.id, memberLeader.id].includes(who.id || who.role),
+        authorize: authorizeAutonomyEvent,
       });
     }
     return autonomyEventStore;
+  }
+
+  function getDraftingApprovalStore() {
+    if (!autonomyEventsV2 || !autonomyDataDir) return null;
+    if (!draftingApprovalStore) {
+      draftingApprovalStore = createDraftingApprovalStore({
+        spaceId: memberSpaceId,
+        dataDir: () => ensureAutonomyDataRoot(),
+        getAutonomyStore,
+        getSpendHistoryStore,
+        getBindingEpoch: () => currentMemberBinding()?.bindingEpoch ?? null,
+        pricingTable: deps.autonomyPricingTable,
+        now: questionNow,
+      });
+    }
+    return draftingApprovalStore;
+  }
+
+  function approveDraftingCard({ card, ownerWho = memberOwner, requestId } = {}) {
+    if (!autonomyEventsV2 || !autonomyDataDir) {
+      return { ok: false, error: 'AUTONOMY_DISABLED' };
+    }
+    const store = getDraftingApprovalStore();
+    return store ? store.approveDraftingCard({ card, ownerWho, requestId }) : { ok: false, error: 'AUTONOMY_DISABLED' };
   }
 
   function getAutonomyReferenceTable(options = {}) {
@@ -1684,15 +1730,29 @@ function createProjectManager(deps = {}) {
   }
 
   function openRunBudgetLedger(options = {}) {
-    if (!autonomyEventsV2 || !autonomyDataDir) return null;
+    const binding = currentMemberBinding();
+    if (!autonomyEventsV2 || !autonomyDataDir || !binding) return null;
+    const {
+      runId,
+      card,
+      isPidAlive,
+      lockTimeoutMs,
+      staleEmptyLockGraceMs,
+    } = isPlainObject(options) ? options : {};
     const dataDir = ensureAutonomyDataRoot();
     return openBudgetLedger({
       dataDir,
       spaceId: memberSpaceId,
+      bindingEpoch: binding.bindingEpoch,
+      runId,
+      card,
       autonomyStore: getAutonomyStore(),
       spendHistoryStore: getSpendHistoryStore(),
+      pricingTable: deps.autonomyPricingTable,
       now: questionNow,
-      ...options,
+      ...(typeof isPidAlive === 'function' ? { isPidAlive } : {}),
+      ...(typeof lockTimeoutMs === 'number' ? { lockTimeoutMs } : {}),
+      ...(typeof staleEmptyLockGraceMs === 'number' ? { staleEmptyLockGraceMs } : {}),
     });
   }
 
@@ -3276,10 +3336,22 @@ function createProjectManager(deps = {}) {
   }
 
   // 调用负责人（只读理解项目或规划下一轮）：每次热读 skills/leader/SKILL.md，并只提供 ready 工人列表
-  async function invokeProjectLeader({ binding, promptText, readyIds, signal, memberWriterReady = false, draftingAuth = null }) {
+  async function invokeProjectLeader({
+    binding,
+    promptText,
+    readyIds,
+    signal,
+    memberWriterReady = false,
+    budgetLedger = null,
+    budgetPurpose = 'drafting',
+    round = null,
+  }) {
     const skill = loadLeaderSkill(skillPath);
     if (!skill.ok) {
       return { ok: false, error: skill.error, detail: skill.detail };
+    }
+    if (autonomyEventsV2 && !budgetLedger) {
+      return { ok: false, error: 'RUN_BUDGET_REQUIRED', detail: '缺少宿主批准的预算账本，禁止调用负责人模型。' };
     }
 
     const readyWorkers = workerRegistry.filterReadyWorkers(readyIds);
@@ -3297,27 +3369,71 @@ function createProjectManager(deps = {}) {
       workerSummary.join('\n') || '- （无）',
     ].join('\n');
 
+    const mapReserveFailure = (rev) => {
+      const err = rev.error === 'PAID_MODEL_UNAUTHORIZED' && budgetPurpose === 'drafting'
+        ? 'PAID_DRAFTING_UNAUTHORIZED'
+        : rev.error;
+      return {
+        ok: false,
+        error: err,
+        detail: rev.detail || '未经确认卡授权的付费模型禁止用于起草/规划。',
+      };
+    };
+
     // 默认优先使用 GPT Codex CLI 只读模式（--sandbox read-only -C <项目文件夹>）
     const openaiAvail = await checkAvail('openai');
     const codexExec = workerRegistry.getExecutor('openai');
 
     if (codexExec && openaiAvail && openaiAvail.available !== false) {
-      const handle = codexExec.start(
-        {
-          mode: 'read-only',
-          capability: 'projectRead',
-          systemPrompt: fullSystem,
-          instruction: promptText,
-        },
-        binding,
-        { signal, timeoutMs: taskTimeoutMs }
-      );
-      if (activeRun) activeRun.currentHandle = handle;
-      if (activeDraft) activeDraft.currentHandle = handle;
-      const exitEv = await handle.result;
-      if (activeRun && activeRun.currentHandle === handle) activeRun.currentHandle = null;
-      if (activeDraft && activeDraft.currentHandle === handle) activeDraft.currentHandle = null;
-      if (exitEv.ok) {
+      let codexResId = null;
+      if (autonomyEventsV2 && budgetLedger) {
+        codexResId = `leader-codex-${crypto.randomUUID()}`;
+        const rev = await budgetLedger.reserve({
+          reservationId: codexResId,
+          purpose: budgetPurpose,
+          provider: 'openai',
+          model: 'codex-cli',
+          strength: 'default',
+          promptText: `${fullSystem}\n\n${promptText}`,
+          round,
+        });
+        if (!rev.ok) return mapReserveFailure(rev);
+        await budgetLedger.markIntended(codexResId, { effectId: `eff-${crypto.randomUUID()}`, round });
+      }
+
+      let exitEv = null;
+      try {
+        const handle = codexExec.start(
+          {
+            mode: 'read-only',
+            capability: 'projectRead',
+            systemPrompt: fullSystem,
+            instruction: promptText,
+          },
+          binding,
+          { signal, timeoutMs: taskTimeoutMs }
+        );
+        if (activeRun) activeRun.currentHandle = handle;
+        if (activeDraft) activeDraft.currentHandle = handle;
+        exitEv = await handle.result;
+        if (activeRun && activeRun.currentHandle === handle) activeRun.currentHandle = null;
+        if (activeDraft && activeDraft.currentHandle === handle) activeDraft.currentHandle = null;
+      } finally {
+        if (autonomyEventsV2 && budgetLedger && codexResId) {
+          const outcome = exitEv?.ok ? 'ok' : (exitEv?.error === ErrorCode.CANCELLED ? 'cancelled' : (exitEv?.error || 'error'));
+          await budgetLedger.settle(codexResId, {
+            callId: exitEv?.ok ? `codex-${codexResId}` : null,
+            outcome,
+            amount: exitEv?.ok ? 0 : null,
+            unit: 'calls',
+            quality: exitEv?.ok ? 'reported' : 'unknown',
+            durationMs: exitEv?.durationMs || 0,
+            taskType: budgetPurpose,
+          }).catch(() => {});
+        }
+      }
+
+      if (exitEv && exitEv.ok) {
         return {
           ok: true,
           providerId: 'openai',
@@ -3328,11 +3444,11 @@ function createProjectManager(deps = {}) {
           draftingUsed: { calls: 1, spend: [] },
         };
       }
-      if (exitEv.error === ErrorCode.CANCELLED) {
+      if (exitEv && exitEv.error === ErrorCode.CANCELLED) {
         return { ok: false, error: ErrorCode.CANCELLED, detail: '已取消' };
       }
       // 仅在 GPT CLI 不可用时回退 DeepSeek Pro（不吞其他错误）
-      if (exitEv.error !== ErrorCode.AUTH && exitEv.error !== ErrorCode.CLI_NOT_FOUND) {
+      if (exitEv && exitEv.error !== ErrorCode.AUTH && exitEv.error !== ErrorCode.CLI_NOT_FOUND) {
         return { ok: false, error: exitEv.error || ErrorCode.CLI_FAILED, detail: exitEv.detail || '负责人执行失败', ...formatCodexServiceError(exitEv.error, exitEv.detail) };
       }
     }
@@ -3341,26 +3457,6 @@ function createProjectManager(deps = {}) {
     const dsAvail = await checkAvail('deepseek');
     const dsProv = typeof getProvider === 'function' ? getProvider('deepseek') : null;
     if (dsAvail && dsAvail.available === true && dsProv) {
-      let paidDraftAuth = null;
-      if (autonomyEventsV2) {
-        paidDraftAuth = authorizeDraftingCall({
-          provider: 'deepseek',
-          model: deepseekModel,
-          family: 'deepseek',
-          strength: 'high',
-          paidGrants: draftingAuth?.paidGrants || [],
-          draftingBudget: draftingAuth?.budget || null,
-          pricingTable: deps.autonomyPricingTable,
-        });
-        if (!paidDraftAuth.ok) {
-          return {
-            ok: false,
-            error: paidDraftAuth.error,
-            detail: paidDraftAuth.detail || '未经确认卡授权的付费模型禁止用于起草/规划。',
-          };
-        }
-      }
-
       const started = Date.now();
       const listed = enumerateProjectFiles(binding, { includeProjectMd: true });
       const fileNames = listed.ok ? listed.files.slice(0, 80).map((f) => f.relPath).join('\n') : '';
@@ -3374,37 +3470,85 @@ function createProjectManager(deps = {}) {
         .filter(Boolean)
         .join('\n\n');
 
-      const hc = resolveHostConfig();
-      const res = await callProjectTextProvider(
-        dsProv,
-        [
-          { role: 'system', content: fullSystem },
-          { role: 'user', content: `${contextBlock}\n\n${promptText}` },
-        ],
-        {
-          mode: 'chat',
+      const dsMessages = [
+        { role: 'system', content: fullSystem },
+        { role: 'user', content: `${contextBlock}\n\n${promptText}` },
+      ];
+      const maxTokens = DEFAULT_DRAFTING_MAX_OUTPUT_TOKENS;
+
+      let dsResId = null;
+      let reservedBound = null;
+      if (autonomyEventsV2 && budgetLedger) {
+        dsResId = `leader-ds-${crypto.randomUUID()}`;
+        const rev = await budgetLedger.reserve({
+          reservationId: dsResId,
+          purpose: budgetPurpose,
+          provider: 'deepseek',
           model: deepseekModel,
-          leaderMode: true,
-          signal,
-          hostConfig: hc && hc.deepseek,
+          strength: 'high',
+          messages: dsMessages,
+          maxOutputTokens: maxTokens,
+          round,
+        });
+        if (!rev.ok) return mapReserveFailure(rev);
+        reservedBound = rev.reservation;
+        await budgetLedger.markIntended(dsResId, { effectId: `eff-${crypto.randomUUID()}`, round });
+      }
+
+      const hc = resolveHostConfig();
+      let res = null;
+      let thrown = null;
+      try {
+        res = await callProjectTextProvider(
+          dsProv,
+          dsMessages,
+          {
+            mode: 'chat',
+            model: deepseekModel,
+            leaderMode: true,
+            ...(autonomyEventsV2 ? { maxTokens } : {}),
+            signal,
+            hostConfig: hc && hc.deepseek,
+          }
+        );
+      } catch (err) {
+        thrown = err;
+        res = { ok: false, error: ErrorCode.HTTP, detail: (err && err.message) || 'DeepSeek 调用异常' };
+      } finally {
+        if (autonomyEventsV2 && budgetLedger && dsResId) {
+          const actual = res && res.ok
+            ? computeActualSpend({
+                provider: 'deepseek',
+                model: deepseekModel,
+                inputTokens: res.usage?.inputTokens,
+                outputTokens: res.usage?.outputTokens,
+                pricingTable: deps.autonomyPricingTable,
+              })
+            : { amount: null, unit: reservedBound?.unit || 'cny_fen', quality: 'unknown' };
+          const outcome = res?.ok ? 'ok' : (res?.error === ErrorCode.CANCELLED ? 'cancelled' : (res?.error || 'error'));
+          await budgetLedger.settle(dsResId, {
+            callId: res?.ok ? `ds-${dsResId}` : null,
+            outcome,
+            amount: actual.amount,
+            unit: actual.unit,
+            quality: actual.quality,
+            inputTokens: res?.usage?.inputTokens ?? null,
+            outputTokens: res?.usage?.outputTokens ?? null,
+            durationMs: Date.now() - started,
+            taskType: budgetPurpose,
+          }).catch(() => {});
         }
-      );
+      }
+      if (thrown) {
+        return { ok: false, error: ErrorCode.HTTP, detail: (thrown && thrown.message) || 'DeepSeek Pro 负责人调用失败' };
+      }
       if (res && res.ok) {
         let draftingUsed = { calls: 1, spend: [] };
-        if (paidDraftAuth && paidDraftAuth.paid) {
-          const actual = computeActualSpend({
-            provider: 'deepseek',
-            model: deepseekModel,
-            inputTokens: res.usage?.inputTokens,
-            outputTokens: res.usage?.outputTokens,
-            pricingTable: deps.autonomyPricingTable,
-          });
+        if (autonomyEventsV2 && budgetLedger) {
+          const snap = budgetLedger.getSnapshot();
           draftingUsed = {
-            calls: 1,
-            spend: [{
-              unit: actual.unit,
-              amount: actual.amount !== null ? actual.amount : paidDraftAuth.upperBoundAmount,
-            }],
+            calls: snap.callsUsed,
+            spend: Object.entries(snap.spendTotalsByUnit || {}).map(([unit, amount]) => ({ unit, amount })),
           };
         }
         return {
@@ -3542,13 +3686,32 @@ function createProjectManager(deps = {}) {
           ] : []),
       ].join('\n');
 
+      let draftingLedger = null;
+      if (autonomyEventsV2) {
+        const approvalStore = getDraftingApprovalStore();
+        const curEpoch = currentMemberBinding()?.bindingEpoch ?? 0;
+        if (payload.draftingApprovalRef || payload.draftingCardId) {
+          const resolvedApproval = approvalStore?.resolveApprovedDrafting({
+            approvalRef: payload.draftingApprovalRef || null,
+            cardId: payload.draftingCardId || null,
+          });
+          if (!resolvedApproval || !resolvedApproval.ok) {
+            return resolvedApproval || { ok: false, error: 'PAID_DRAFTING_UNAUTHORIZED', detail: '未找到宿主批准的起草卡。' };
+          }
+          draftingLedger = resolvedApproval.ledger;
+        } else if (approvalStore) {
+          draftingLedger = approvalStore.buildFreeDefaultLedger(`draft-free-${curEpoch}-${draftRun.draftId}`, curEpoch);
+        }
+      }
+
       const leaderRes = await invokeProjectLeader({
         binding,
         promptText,
         readyIds,
         signal: controller.signal,
         memberWriterReady,
-        draftingAuth: payload.draftingAuth || null,
+        budgetLedger: draftingLedger,
+        budgetPurpose: 'drafting',
       });
 
       if (draftRun.cancelled || controller.signal.aborted) {
@@ -4396,6 +4559,9 @@ function createProjectManager(deps = {}) {
       promptText: prompt,
       readyIds,
       signal: run.signal,
+      budgetLedger: autonomyEventsV2 ? (run.autonomyBudgetLedger || null) : null,
+      budgetPurpose: 'planning',
+      round: run.round,
     });
     if (!res.ok) return res;
 
@@ -6295,6 +6461,9 @@ function createProjectManager(deps = {}) {
     stop,
     whenIdle,
     isAutonomyV2Enabled: () => autonomyEventsV2,
+    getMemberBindingEpoch: () => currentMemberBinding()?.bindingEpoch ?? null,
+    approveDraftingCard,
+    authorizeAutonomyEvent,
     getAutonomyReferenceTable,
     openRunBudgetLedger,
     recordMemberTrackRecord,

@@ -1930,7 +1930,15 @@ ipcMain.handle('leader:propose', async (event, payload = {}) => {
     return { ok: false, error: 'BINDING_CHANGED', detail: meta.bindingWarning || '绑定的项目目录已移动或替换，请重新选择目录确认。' };
   }
   const rt = spacesManager.getRuntime(chk.spaceId);
-  const res = await rt.leader.propose(payload);
+  const sanitizedPayload = payload && typeof payload === 'object' && !Array.isArray(payload)
+    ? { ...payload }
+    : {};
+  delete sanitizedPayload.draftingAuth;
+  delete sanitizedPayload.paidGrants;
+  delete sanitizedPayload.approvedDraftingCard;
+  delete sanitizedPayload.draftingLedger;
+  delete sanitizedPayload.draftingReceipt;
+  const res = await rt.leader.propose(sanitizedPayload);
   if (res && res.ok && res.draft) {
     const provIds = res.draft.plan && res.draft.plan.tasks
       ? res.draft.plan.tasks.map((t) => t.providerId)

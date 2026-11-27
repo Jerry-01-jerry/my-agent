@@ -70,7 +70,7 @@ function buildBody(body, options = {}) {
   if (options.reasoningEffort) {
     body.reasoning_effort = options.reasoningEffort;
   }
-  if (options.maxTokens) {
+  if (Number.isSafeInteger(options.maxTokens) && options.maxTokens > 0) {
     body.max_tokens = options.maxTokens;
   }
 }
