@@ -430,6 +430,24 @@ async function runR9SessionTests(test) {
     }
   });
 
+  await test('R9-L9F 聊天角色返回 CLEAN_CONTEXT，已有写手会话也不续接', async () => {
+    const base = makeBase();
+    const store = sessionStore.openSessionStore({ rootDir: path.join(base, 'store') });
+    try {
+      const dir = path.join(base, 'sessions', 'writer');
+      store.openSession(baseOpenArgs({ sessionDataDir: dir }));
+      store.sealSession({ key: KEY_A, sessionDataDir: dir });
+      const decision = store.loadDecision({ key: { ...KEY_A, role: 'chat' }, expect: EXPECT_A });
+      assert.strictEqual(decision.mode, 'new-from-notes');
+      assert.strictEqual(decision.reason, 'CLEAN_CONTEXT');
+      assert.strictEqual(decision.cleanContext, true);
+      assert.strictEqual(decision.record, null);
+    } finally {
+      store.close();
+      rmTree(base);
+    }
+  });
+
   // ---------------- 5. 家族隔离
   await test('R9P3-5 家族隔离：verifiedFamily 变化 → 失效 + 封存目录 + 默认笔记新开', async () => {
     const base = makeBase();
@@ -816,6 +834,68 @@ async function runR9SessionTests(test) {
       assert.strictEqual(fs.existsSync(dir), false);
       assert.strictEqual(store.isDispatchAllowed({ spaceId: 'spc-r9p3a', memberId: 'muse-w', role: 'writer' }).allowed, true);
       assert.strictEqual(store.readRecord({ key: KEY_A }), null, '删除后索引必须消失');
+    } finally {
+      store.close();
+      rmTree(base);
+    }
+  });
+
+  await test('R9-L9F 撤销只删除当前会话的固定副本', async () => {
+    const base = makeBase();
+    const storeRoot = path.join(base, 'harness-sessions');
+    const store = sessionStore.openSessionStore({ rootDir: storeRoot });
+    try {
+      const dir = store.sessionDirFor(KEY_A);
+      const copiesRoot = path.join(base, 'copies');
+      const copy = path.join(copiesRoot, store.keyOf(KEY_A).keyId);
+      const other = path.join(copiesRoot, store.keyOf({ ...KEY_A, memberId: 'other' }).keyId);
+      fs.mkdirSync(copy, { recursive: true });
+      fs.mkdirSync(other);
+      fs.writeFileSync(path.join(copy, 'residue.txt'), 'abandoned copy');
+      store.openSession(baseOpenArgs({ sessionDataDir: dir }));
+      store.sealSession({ key: KEY_A, sessionDataDir: dir });
+      const invalidated = store.invalidate({ key: KEY_A, reason: 'OWNER_REVOKE' });
+      const reopened = sessionStore.openSessionStore({ rootDir: storeRoot });
+      try {
+        assert.deepStrictEqual(reopened.deleteSessionData({ key: KEY_A }), { deleted: true, blocked: false });
+        assert.strictEqual(fs.existsSync(copy), false);
+        assert.strictEqual(fs.existsSync(invalidated.record.quarantinedDir), false);
+        assert.strictEqual(fs.existsSync(other), true);
+        assert.strictEqual(reopened.loadDecision({ key: KEY_A, expect: EXPECT_A }).reason, 'NO_INDEX');
+      } finally {
+        reopened.close();
+      }
+    } finally {
+      store.close();
+      rmTree(base);
+    }
+  });
+
+  await test('R9-L9F 撤销拒绝指向 copiesRoot 外的符号链接，修复后可重试', async () => {
+    const base = makeBase();
+    const store = sessionStore.openSessionStore({ rootDir: path.join(base, 'harness-sessions') });
+    try {
+      const dir = store.sessionDirFor(KEY_A);
+      const copiesRoot = path.join(base, 'copies');
+      const copy = path.join(copiesRoot, store.keyOf(KEY_A).keyId);
+      const outside = path.join(base, 'outside');
+      fs.mkdirSync(copiesRoot);
+      fs.mkdirSync(outside);
+      const marker = path.join(outside, 'keep.txt');
+      fs.writeFileSync(marker, 'outside');
+      fs.symlinkSync(outside, copy, 'dir');
+      store.openSession(baseOpenArgs({ sessionDataDir: dir }));
+      store.sealSession({ key: KEY_A, sessionDataDir: dir });
+      const invalidated = store.invalidate({ key: KEY_A, reason: 'OWNER_REVOKE' });
+      const refused = store.deleteSessionData({ key: KEY_A });
+      assert.strictEqual(refused.deleted, false);
+      assert.strictEqual(refused.blocked, true);
+      assert.strictEqual(fs.lstatSync(copy).isSymbolicLink(), true);
+      assert.strictEqual(fs.readFileSync(marker, 'utf8'), 'outside');
+      assert.strictEqual(fs.existsSync(invalidated.record.quarantinedDir), true);
+      assert.strictEqual(store.isDispatchAllowed(KEY_A).reason, 'SESSION_DIR_DELETE_FAILED');
+      fs.unlinkSync(copy);
+      assert.strictEqual(store.deleteSessionData({ key: KEY_A }).deleted, true);
     } finally {
       store.close();
       rmTree(base);

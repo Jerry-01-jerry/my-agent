@@ -13,6 +13,7 @@
 // 全部用假 CLI / 假 ACP 与离线夹具，零真实模型调用、零外网、零读真实凭证。
 
 const assert = require('assert');
+const { createHash } = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -667,7 +668,7 @@ async function runR9SessionQoderTests(test) {
   });
 
   // ---------------- 8. ACP 写手全链路（假 ACP 子进程、会话目录同步、散列篡改退回新开）
-  await test('R9P6W-8 qoder-writer.js：ACP 写手全链路（空 mcpServers、白名单放行、目录外/auth 拒绝、续接与散列失配）', async () => {
+  await test('R9P6W-8 / R9-L9F：假 CLI 按 cwd 落盘并续接（含权限与散列失配）', async () => {
     const root = mkCleanRoot('r9p6w-acp-e2e-');
     try {
       const { realHome, fakeCliBin } = makeFakeHomeAndCli(root);
@@ -679,8 +680,8 @@ async function runR9SessionQoderTests(test) {
       });
       const binding = bindProj(projDir);
 
-      const fakeSessions = new Map();
       const observedRpc = [];
+      const sessionProject = (cwd) => createHash('sha256').update(cwd).digest('hex');
       let roundNum = 0;
 
       const launcher = launcherMod.createSandboxLauncher({
@@ -691,6 +692,7 @@ async function runR9SessionQoderTests(test) {
           roundNum += 1;
           const myRound = roundNum;
           const sandboxHome = opts.env.HOME;
+          const projectSessions = (cwd) => path.join(sandboxHome, '.qoder-cn', 'projects', sessionProject(cwd));
           const decoyPath = path.join(sandboxHome, 'decoy.txt');
           fs.writeFileSync(decoyPath, 'SYNTHETIC_DECOY\n', { mode: 0o600 });
           let pendingPromptId = null;
@@ -711,17 +713,15 @@ async function runR9SessionQoderTests(test) {
               } else if (msg.method === 'session/new') {
                 observedRpc.push({ round: myRound, method: msg.method, params: msg.params });
                 const sid = `q-sess-${myRound}`;
-                fakeSessions.set(sid, { cwd: msg.params.cwd, notes: [] });
                 // 模拟 Qoder 在 SANDBOX_HOME/.qoder-cn/projects 落盘会话文件
-                const pDir = path.join(sandboxHome, '.qoder-cn', 'projects', 'proj');
+                const pDir = projectSessions(msg.params.cwd);
                 fs.mkdirSync(pDir, { recursive: true, mode: 0o700 });
                 fs.writeFileSync(path.join(pDir, `${sid}.jsonl`), `{"sid":"${sid}"}\n`);
                 emitOut({ jsonrpc: '2.0', id: msg.id, result: { sessionId: sid } });
               } else if (msg.method === 'session/load') {
                 observedRpc.push({ round: myRound, method: msg.method, params: msg.params });
-                const s = fakeSessions.get(msg.params.sessionId);
-                if (!s) {
-                  emitOut({ jsonrpc: '2.0', id: msg.id, error: { code: -32002, message: 'not found' } });
+                if (!fs.existsSync(path.join(projectSessions(msg.params.cwd), `${msg.params.sessionId}.jsonl`))) {
+                  emitOut({ jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'session not found for cwd' } });
                   return;
                 }
                 emitOut({
@@ -840,6 +840,8 @@ async function runR9SessionQoderTests(test) {
       const rec1 = store.readRecord({ key: sessionKey });
       assert.strictEqual(rec1.state, 'sealed');
       assert.ok(rec1.sessionDirHash && rec1.sessionDirHash.length === 64);
+      fs.mkdirSync(r1.copyDir, { recursive: true });
+      fs.writeFileSync(path.join(r1.copyDir, 'stale.txt'), '不得留下上次副本的文件');
 
       // 第 2 轮：从第 1 轮冻结暂存重建副本 + session/load 续接
       const r2 = await qw.runSandboxedWriteAndFreeze({
@@ -857,15 +859,20 @@ async function runR9SessionQoderTests(test) {
         previousFrozenStaging: r1.frozen,
       });
       assert.strictEqual(r2.ok, true, JSON.stringify(r2));
-      assert.strictEqual(r2.sessionMode, 'acp-resume');
+      assert.strictEqual(r2.sessionMode, 'acp-resume', '假 CLI 只从相同 cwd 读取封存的 sessionId');
+      assert.strictEqual(r2.sessionId, r1.sessionId);
+      assert.strictEqual(r2.copyDir, r1.copyDir);
       assert.strictEqual(r2.rebuiltFromFrozen, true);
+      assert.strictEqual(fs.existsSync(path.join(r2.frozen.stagingDir, 'stale.txt')), false);
       const loadReq2 = observedRpc.find((r) => r.round === 2 && r.method === 'session/load');
       assert.ok(loadReq2, '第 2 轮必须走 session/load');
+      assert.strictEqual(loadReq2.params.cwd, newReq1.params.cwd);
       assert.deepStrictEqual(loadReq2.params.mcpServers, []);
+      assert.strictEqual(observedRpc.some((r) => r.round === 2 && r.method === 'session/new'), false);
 
       // 篡改会话目录后再跑第 3 轮 → 必须拒绝 session/load、落 session.invalidated 并退回 session/new
       const rec2 = store.readRecord({ key: sessionKey });
-      fs.writeFileSync(path.join(rec2.sessionDataDir, 'projects', 'proj', 'tamper.jsonl'), 'BAD\n');
+      fs.writeFileSync(path.join(rec2.sessionDataDir, 'projects', sessionProject(r2.copyDir), 'tamper.jsonl'), 'BAD\n');
 
       const r3 = await qw.runSandboxedWriteAndFreeze({
         runId: 'run-acp-1',
@@ -894,6 +901,64 @@ async function runR9SessionQoderTests(test) {
       store.close();
       events.close();
     } finally {
+      cleanupTree(root);
+    }
+  });
+
+  await test('R9-L9F：同会话派工在启动前互斥，拒绝者不能清理占用中的副本', async () => {
+    const root = mkCleanRoot('r9l9f-lock-');
+    let releasePrepare;
+    let first;
+    try {
+      const { realHome, fakeCliBin } = makeFakeHomeAndCli(root);
+      const appDataRoot = path.join(root, 'appdata');
+      const binding = bindProj(makeProjectDir(root, 'proj', { 'baseline.txt': 'accepted' }));
+      const key = { spaceId: binding.spaceId, bindingEpoch: 0, bindingIdentity: 'bind-1', memberId: 'qoder', role: 'writer', verifiedFamily: 'alibaba' };
+      let observePrepare;
+      const entered = new Promise((resolve) => { observePrepare = resolve; });
+      const prepareBarrier = new Promise((resolve) => { releasePrepare = resolve; });
+      const preparedCopies = [];
+      const launcher = {
+        async prepare({ projectDir }) {
+          preparedCopies.push(projectDir);
+          if (preparedCopies.length === 1) {
+            observePrepare(projectDir);
+            await prepareBarrier;
+          }
+          throw Object.assign(new Error('fixture stops before launch'), { code: 'FIXTURE_STOP' });
+        },
+      };
+      const makeWriter = () => qoderWriterMod.createQoderSandboxWriter({
+        launcher, appDataRoot, realHome, binFinder: () => fakeCliBin,
+        tunTrustGate: createTrustGate(makeFakeNetwork()),
+      });
+      const options = { binding, instruction: 'fixture', sessionKey: key, transportMode: 'acp' };
+      first = makeWriter().runSandboxedWriteAndFreeze({ ...options, runId: 'first' });
+      const copy = await Promise.race([entered, first.then((result) => { throw new Error(JSON.stringify(result)); })]);
+      const contender = makeWriter();
+      for (const transportMode of ['acp', 'print']) {
+        const second = await contender.runSandboxedWriteAndFreeze({ ...options, runId: `second-${transportMode}`, transportMode });
+        assert.strictEqual(second.error, 'SESSION_STILL_OPEN');
+        assert.strictEqual(preparedCopies.length, 1);
+        assert.strictEqual(fs.readFileSync(path.join(copy, 'baseline.txt'), 'utf8'), 'accepted');
+      }
+      const otherProject = bindProj(makeProjectDir(root, 'other-proj', { 'baseline.txt': 'other' }));
+      for (const [otherBinding, otherKey] of [
+        [otherProject, { ...key, spaceId: 'spc-other', bindingIdentity: 'bind-2' }],
+        [binding, { ...key, memberId: 'qoder-2' }],
+      ]) {
+        const other = await contender.runSandboxedWriteAndFreeze({ ...options, binding: otherBinding, sessionKey: otherKey });
+        assert.strictEqual(other.error, 'FIXTURE_STOP');
+      }
+      assert.strictEqual(new Set(preparedCopies).size, 3);
+      releasePrepare();
+      assert.strictEqual((await first).error, 'FIXTURE_STOP');
+      const retry = await contender.runSandboxedWriteAndFreeze({ ...options, runId: 'print-retry', transportMode: 'print' });
+      assert.strictEqual(retry.error, 'FIXTURE_STOP');
+      assert.strictEqual(preparedCopies[3], copy, 'print 与 ACP 共用同一会话键的固定副本路径');
+    } finally {
+      if (releasePrepare) releasePrepare();
+      if (first) await first;
       cleanupTree(root);
     }
   });
