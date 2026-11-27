@@ -1,6 +1,8 @@
 // 第七轮 B 步单元测试：
 // - 任务 1：负责人自己找执行文件夹（主进程纯元数据扫描、禁读与符号链接、敏感目录不推荐、200 上限、确认前零写入、普通闲聊不触发、createSpace 全校验）
 // - 任务 2：Notion 工作日志（四种终态、2025-09-03 data_source_id 发现缓存、14 列映射与 <=2000 截断、无 diff/无 key、非白名单与重定向拒绝、重试策略、失败不改运行结果、缺 key 跳过、假 key 不泄露）
+if (require.main === module) require('./_isolate-env');
+
 const assert = require('assert');
 const fs = require('fs');
 const os = require('os');

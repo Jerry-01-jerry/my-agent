@@ -103,3 +103,10 @@
 | R9-L9RG | Codex · GPT-6.2 Sol · 中 | Muse 11-27 23:25：备用标记目录 deletions-fallback + 派工门禁双读、两处都失败报 SESSION_DELETE_INTENT_FAILED；先红 5/3→8/0，变异 2 条变红；npm test 520/0/0，集成 43+7 |
 | R9-DEL | Antigravity · New Conversation | Muse 11-27 19:45：闸门侧删除确认完成，先红 0/6→绿 6/6，变异 3 条变红；报出 qoder-writer 接线缺口 → DEL2 |
 | R9-DEL2 | Qoder CN · HungerG · High（试岗） | Muse 11-27 20:00：HungerG 试岗合格（0 Credits）；qoder-writer.js:546-547 生产路径补删除判据；r9-del 9/0，npm test 507 |
+| R9-L9RGR | WorkBuddy 第二个号 · GLM-5.4 | Muse 11-27 23:50：二期基线验收通过（520/520）；揭出 r9-l9rf.js 直跑空跑（无 require.main）；84.53 积分 |
+| R9-L9RH | Codex · GPT-6.2 Sol · 中 | Muse 11-28 00:10：双标记失败重启按 undo.finished 事实阻断 + 自动重试一次 + 透传 SESSION_DELETE_PENDING；13 个测试文件补直跑入口；528/0 |
+| R10-B | Codex · GPT-6.2 Sol · 高 | Muse 11-28 00:10：新建 project/autonomy-events.js（v2 契约，未接线、默认关）+ member-views 双版本读取；变异 2 条被抓；528/0 |
+| R10-BR | WorkBuddy 第二个号 · GLM-5.4 | Muse 11-28 00:20：无 P0/P1；P2-1 v1 写入口不查 v2（归接线行，之前不开 v2 开关）；P2-3 直跑测试会读真 .env → L9RI；158.61 积分 |
+| R9-L9RI | Codex · GPT-6.2 Sol · 中 | Muse 11-28 00:45：test/_isolate-env.js + test/r9-isolation.js（16 个直跑入口零 .env 回退）；535/0；两条既有用例首跑偶发 ORPHANS_REMAINING，复跑过，待观察 |
+| R10-C | Antigravity · Gemini 4 Neon（Orchestrator） | Muse 11-28 00:30：project/leader-budget.js 预算账本 + 参考表，全部在 autonomyEventsV2 开关内；变异 2 条被抓；535/0 |
+| R10-CR | Codex · GPT-6.2 Sol · 高 | Muse 11-28 00:45：P1×1（付费起草授权可由请求自带）P2×5 P3×2；开关关着安全、打开前不合格 → R10-CF |

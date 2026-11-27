@@ -3,6 +3,8 @@
 // - B2：Kiro camelCase 工具事件（toolUse/toolCall/permissionRequest 等）必须拒收
 // - B3（Muse 裁定 11-24 21:20）：AutoClaw 移出复核池——入口硬停用，填了 token 也零调用；
 //   面板/确认卡/.env.example/DSH 草案池同步修正
+if (require.main === module) require('./_isolate-env');
+
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');

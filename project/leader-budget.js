@@ -454,6 +454,14 @@ function authorizeDraftingCall({
   const usedSpend = Number.isSafeInteger(draftingBudget?.spendUsedByUnit?.[bound.unit])
     ? draftingBudget.spendUsedByUnit[bound.unit]
     : 0;
+  const usedByGrantIndex = new Map(
+    (Array.isArray(paidGrants) ? paidGrants : []).map((g, i) => [
+      i,
+      Number.isSafeInteger(draftingBudget?.spendUsedByUnit?.[g?.unit])
+        ? draftingBudget.spendUsedByUnit[g.unit]
+        : 0,
+    ])
+  );
   const auth = checkPaidAuthorization({
     provider,
     model,
@@ -464,7 +472,7 @@ function authorizeDraftingCall({
     upperBoundAmount: bound.upperBoundAmount,
     paid: true,
     paidGrants,
-    usedByGrantIndex: new Map([[0, usedSpend]]),
+    usedByGrantIndex,
   });
   if (!auth.ok) {
     return {

@@ -1,6 +1,8 @@
 // 第八轮 A4 步（R8-A4）回归测试。全部假适配器/假 CLI/假时钟：
 // - 零真实 API / CLI 模型调用；零 .env 读取。
 // ③ 适配器层 killProcAndWait 永不 resolve 修复（killCliProcGroup，ref'd 定时器）。
+if (require.main === module) require('./_isolate-env');
+
 const assert = require('assert');
 const fs = require('fs');
 const os = require('os');

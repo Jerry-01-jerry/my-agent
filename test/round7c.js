@@ -4,6 +4,8 @@
 // - 任务 3：可用性检测（未安装 / 未登录 / 已就绪）
 // - 任务 4：写手资格未打开（UNINTEGRATED_WORKERS 仍拦截三者）
 // - 任务 5：R7B-C O-A（闲聊已有未派发草案修订命中项目意图 → 提示文案 + findFolder 直达建议卡）
+if (require.main === module) require('./_isolate-env');
+
 const assert = require('assert');
 const fs = require('fs');
 const os = require('os');

@@ -1,5 +1,7 @@
 // 阶段② 负责人窗口后端单元测试（纯 Node，无真实网络/真实 Codex 调用，不读写 .env）。
 // 覆盖 docs/group-chat.md「阶段②验收」全部单测项及 R3-C 交接的 bodyCostOf 同步维护验证。
+if (require.main === module) require('./_isolate-env');
+
 const assert = require('assert');
 const http = require('http');
 const fs = require('fs');

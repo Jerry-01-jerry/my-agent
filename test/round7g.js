@@ -2,6 +2,8 @@
 // 覆盖：主机白名单、拒重定向/3xx、超时、无 key 零请求、请求不带 tools、tool_calls/function_call 拒收、
 // 官方错误码分类（1302/1113/1305/401）、并发=1 串行队列、quota.js 短退避->冷却阶梯与 1113 耗尽换人、
 // 七家复核池顺序、异厂规则（写手为智谱跳过智谱及选 glm* 的 CodeBuddy）、禁派写手、key 零泄露。
+if (require.main === module) require('./_isolate-env');
+
 const assert = require('assert');
 const fs = require('fs');
 const os = require('os');

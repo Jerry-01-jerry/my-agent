@@ -3,6 +3,8 @@
 // 覆盖：① 白名单/降级 argv 与 allow_local_binding 恒 false；② 默认写手 env 与 R8-D2 一致；
 // ③ 受管 .npmrc/缓存在 stop/超时/报错/spawn 失败各路径清理、O_EXCL 不误删用户文件、崩溃残留 fail-closed；
 // ④ extractAddedDependencies 改版本/移动分组/只改锁文件边界；⑤ leader.html 装包文案不再硬编码。
+if (require.main === module) require('./_isolate-env');
+
 const assert = require('assert');
 const fs = require('fs');
 const os = require('os');

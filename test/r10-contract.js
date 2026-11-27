@@ -1,5 +1,7 @@
 'use strict';
 
+if (require.main === module) require('./_isolate-env');
+
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -337,16 +339,19 @@ async function runR10ContractTests(test) {
 module.exports = { runR10ContractTests };
 
 if (require.main === module) {
+  let passed = 0;
   let failed = 0;
   runR10ContractTests(async (name, fn) => {
     try {
       await fn();
+      passed++;
       console.log('ok  ' + name);
     } catch (error) {
       failed++;
       console.error('FAIL  ' + name, error);
     }
   }).then(() => {
+    console.log(`${passed} passed, ${failed} failed`);
     if (failed) process.exitCode = 1;
   });
 }

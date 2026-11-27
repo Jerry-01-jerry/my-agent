@@ -1,5 +1,7 @@
 // 第七轮 A 步（R7-A）完整单元测试与 Muse 复核修正项回归测试。
 // 覆盖 docs/round7a-arch.md §7 全部验收项 + tasks/13-round7a.md P0-1/P0-2/P1-1~P1-10/P2-1~P2-14/P3-2/P3-3/P3-6/P3-7。
+if (require.main === module) require('./_isolate-env');
+
 const assert = require('assert');
 const fs = require('fs');
 const os = require('os');

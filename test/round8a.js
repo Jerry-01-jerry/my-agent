@@ -6,6 +6,8 @@
 //   智谱 429 走 quota.js 退避与 ≤2 发上限、连续 2 题失败停测、不就绪跳过、
 //   脱敏（含双段式/Bearer/URL 参数）以及 JSON/MD 报告完整输出。
 // R8-A3 追加：静默退出根因复现与回归（keepalive/守卫/看门狗）、增量落盘、BAKEOFF_ONLY。
+if (require.main === module) require('./_isolate-env');
+
 const assert = require('assert');
 const fs = require('fs');
 const os = require('os');

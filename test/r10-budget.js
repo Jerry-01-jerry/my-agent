@@ -1,5 +1,7 @@
 'use strict';
 
+if (require.main === module) require('./_isolate-env');
+
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -575,7 +577,7 @@ async function runR10BudgetTests(test) {
         child.stdin = new PassThrough();
         child.stdout = new PassThrough();
         child.stderr = new PassThrough();
-        child.kill = () => { child.exitCode = 0; child.emit('close', 0); return true; };
+        child.kill = () => { setImmediate(() => { child.exitCode = 0; child.emit('close', 0); }); return true; };
         child.stdin.on('data', (chunk) => {
           const lines = chunk.toString('utf8').trim().split('\n').filter(Boolean);
           for (const line of lines) {

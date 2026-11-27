@@ -1,17 +1,13 @@
 // 第六轮项目模式后端单元测试（纯 Node，无真实网络/真实 Codex 调用，不读写 .env）。
 // 覆盖 docs/round6-arch.md「验收用例」与 tasks/12-round6.md「验收」全部核心项。
+if (require.main === module) require('./_isolate-env');
+
 const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const http = require('http');
 const { execFileSync } = require('child_process');
-
-if (require.main === module) {
-  // Match the unit runner's isolation before loading modules that capture get/hasKey.
-  const get = name => process.env[name]?.trim() || '';
-  Object.assign(require('../providers/env'), { get, hasKey: name => Boolean(get(name)) });
-}
 
 const {
   APP_ROOT,

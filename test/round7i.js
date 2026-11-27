@@ -8,6 +8,8 @@
 //   I5 冷却期内瞬时错误绝不重发（退避唯一权威是 quota.js）
 //   I6 超时不算成功也不误标耗尽
 //   I7 O-A：已完成项目再发同目标、负责人返回 0 子任务 → 专门提示
+if (require.main === module) require('./_isolate-env');
+
 const assert = require('assert');
 const fs = require('fs');
 const os = require('os');

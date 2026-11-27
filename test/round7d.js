@@ -4,6 +4,8 @@
 // - D3：Kiro CLI 复核骨架与单测（未安装跳过、拒 IDE kiro 启动器、禁 --trust-all-tools/--trust-workspace、假 stream-json 解析、拒收工具调用）
 // - 扩展复核池顺序：DeepSeek Pro → Kimi → Qoder → CodeBuddy → Kiro → Copilot（AutoClaw 按 Muse 裁定 11-24 21:20 硬停用，零调用）
 // - R7C-C O-1：草稿实算可用性通过 onReviewerAvailabilityObserved 同步刷新面板 + 状态未知提示校验
+if (require.main === module) require('./_isolate-env');
+
 const assert = require('assert');
 const fs = require('fs');
 const http = require('http');
