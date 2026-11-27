@@ -41,7 +41,7 @@ const MY_AGENT_ASK_TOOL_SCHEMA = Object.freeze({
   inputSchema: Object.freeze({
     type: 'object',
     additionalProperties: false,
-    required: ['reason', 'question', 'to'],
+    required: ['reason', 'question'],
     properties: {
       reason: { type: 'string', description: 'Why clarification is needed (<= 2048 UTF-8 bytes).', maxLength: LIMITS.reason },
       question: { type: 'string', description: 'The question to ask (<= 8192 UTF-8 bytes).', maxLength: LIMITS.question },
@@ -114,15 +114,22 @@ function validateQuestionArguments(args) {
     return { ok: false, error: 'INVALID_QUESTION_ARGS' };
   }
   const keys = Object.keys(args);
-  if (keys.length !== 3) {
+  if (keys.length < 2 || keys.length > 3) {
     return { ok: false, error: 'INVALID_QUESTION_ARGS' };
   }
-  for (const [k, limit] of Object.entries(LIMITS)) {
-    if (!Object.hasOwn(args, k) || !isSafeText(args[k], limit)) {
+  for (const k of keys) {
+    if (!Object.hasOwn(LIMITS, k)) {
       return { ok: false, error: 'INVALID_QUESTION_ARGS' };
     }
   }
-  if (!args.question.trim()) {
+  if (!Object.hasOwn(args, 'reason') || !isSafeText(args.reason, LIMITS.reason)) {
+    return { ok: false, error: 'INVALID_QUESTION_ARGS' };
+  }
+  if (!Object.hasOwn(args, 'question') || !isSafeText(args.question, LIMITS.question) || !args.question.trim()) {
+    return { ok: false, error: 'INVALID_QUESTION_ARGS' };
+  }
+  const toVal = Object.hasOwn(args, 'to') ? args.to : '';
+  if (!isSafeText(toVal, LIMITS.to)) {
     return { ok: false, error: 'INVALID_QUESTION_ARGS' };
   }
   return {
@@ -130,7 +137,7 @@ function validateQuestionArguments(args) {
     payload: {
       reason: args.reason,
       question: args.question,
-      to: args.to,
+      to: toVal,
     },
   };
 }
@@ -202,6 +209,7 @@ function createMemberAskServer(options = {}) {
     maxBodyBytes = DEFAULT_MAX_BODY_BYTES,
     maxConnections = DEFAULT_MAX_CONNECTIONS,
     maxTotalRequests = DEFAULT_MAX_TOTAL_REQUESTS,
+    listenOnce: customListenOnce = null,
   } = options;
 
   const boundScope = validateScope(scope);
@@ -622,8 +630,9 @@ function createMemberAskServer(options = {}) {
       return { host: '127.0.0.1', port: boundPort, url: `http://127.0.0.1:${boundPort}/mcp` };
     }
     const rejectPort = proxyPort !== null && proxyPort !== undefined ? Number(proxyPort) : null;
+    const listenFn = typeof customListenOnce === 'function' ? customListenOnce : listenOnce;
     for (let i = 0; i < 6; i += 1) {
-      const { srv, port } = await listenOnce();
+      const { srv, port } = await listenFn();
       if (!Number.isInteger(port) || port < 1024 || port > 65535 || (rejectPort !== null && port === rejectPort)) {
         await new Promise((r) => srv.close(r));
         continue;

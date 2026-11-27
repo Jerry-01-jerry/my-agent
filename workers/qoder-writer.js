@@ -1489,6 +1489,8 @@ function createQoderSandboxWriter(options = {}) {
     let onAbort = null;
     let abortDetached = false;
 
+    const activeMcpTokens = () => (askServer ? [askServer.getAuthToken()] : []);
+
     const cleanup = async () => {
       if (cleaned) return;
       cleaned = true;
@@ -2034,7 +2036,7 @@ function createQoderSandboxWriter(options = {}) {
           return await finalizeAbnormalExit({
             reason: handshakeErr.code,
             errorCode: handshakeErr.code,
-            errorDetail: sanitizeErrorDetail(redactProxyCredentials(handshakeErr.message || String(handshakeErr), [])),
+            errorDetail: sanitizeErrorDetail(redactProxyCredentials(handshakeErr.message || String(handshakeErr), [], { mcpTokens: activeMcpTokens() })),
           });
         }
         if (fallbackToSingleShot && !promptDispatched && !aborted) {
@@ -2057,7 +2059,7 @@ function createQoderSandboxWriter(options = {}) {
         return await finalizeAbnormalExit({
           reason: aborted ? 'RUN_CANCELLED' : 'ACP_HANDSHAKE_FAILED',
           errorCode: aborted ? ErrorCode.CANCELLED : ((handshakeErr && handshakeErr.code) || ErrorCode.CLI_FAILED),
-          errorDetail: sanitizeErrorDetail(redactProxyCredentials((handshakeErr && handshakeErr.message) || String(handshakeErr), [])),
+          errorDetail: sanitizeErrorDetail(redactProxyCredentials((handshakeErr && handshakeErr.message) || String(handshakeErr), [], { mcpTokens: activeMcpTokens() })),
         });
       }
 
@@ -2098,7 +2100,7 @@ function createQoderSandboxWriter(options = {}) {
           return await finalizeAbnormalExit({
             reason: (surfErr && surfErr.code) || 'MCP_SURFACE_VIOLATION',
             errorCode: (surfErr && surfErr.code) || 'MCP_SURFACE_VIOLATION',
-            errorDetail: sanitizeErrorDetail(redactProxyCredentials((surfErr && surfErr.message) || 'MCP 配置校验失败', [askServer.getAuthToken()])),
+            errorDetail: sanitizeErrorDetail(redactProxyCredentials((surfErr && surfErr.message) || 'MCP 配置校验失败', [], { mcpTokens: activeMcpTokens() })),
           });
         }
         const ctrs = askServer.getCounters();
@@ -2117,28 +2119,33 @@ function createQoderSandboxWriter(options = {}) {
           });
         }
         const handshakeMode = (askOptions && askOptions.handshakeMode) || 'eager';
+        if (handshakeMode !== 'eager') {
+          return await finalizeAbnormalExit({
+            reason: 'UNSUPPORTED_HANDSHAKE_MODE',
+            errorCode: 'UNSUPPORTED_HANDSHAKE_MODE',
+            errorDetail: `不支持的 MCP 握手模式: ${String(handshakeMode)}`,
+          });
+        }
         const handshakeWaitMs = (askOptions && Number.isFinite(askOptions.handshakeWaitMs))
           ? askOptions.handshakeWaitMs
           : 2000;
-        if (handshakeMode === 'eager') {
-          const deadlineMs = Date.now() + handshakeWaitMs;
-          while (!askServer.getHandshakeState().handshakeCompleted && Date.now() < deadlineMs) {
-            if (askServer.getCounters().auth_failed > 0) {
-              return await finalizeAbnormalExit({
-                reason: 'MCP_TOKEN_MISMATCH',
-                errorCode: 'MCP_TOKEN_MISMATCH',
-                errorDetail: 'MCP 握手期间发生令牌认证失败，已拒绝发送 prompt',
-              });
-            }
-            await new Promise((r) => setTimeout(r, 20));
-          }
-          if (!askServer.getHandshakeState().handshakeCompleted) {
+        const deadlineMs = Date.now() + handshakeWaitMs;
+        while (!askServer.getHandshakeState().handshakeCompleted && Date.now() < deadlineMs) {
+          if (askServer.getCounters().auth_failed > 0) {
             return await finalizeAbnormalExit({
-              reason: 'MCP_HANDSHAKE_MISSING',
-              errorCode: 'MCP_HANDSHAKE_MISSING',
-              errorDetail: '在发送 prompt 前未收到合法的 my_agent MCP 握手（initialize + tools/list）',
+              reason: 'MCP_TOKEN_MISMATCH',
+              errorCode: 'MCP_TOKEN_MISMATCH',
+              errorDetail: 'MCP 握手期间发生令牌认证失败，已拒绝发送 prompt',
             });
           }
+          await new Promise((r) => setTimeout(r, 20));
+        }
+        if (!askServer.getHandshakeState().handshakeCompleted) {
+          return await finalizeAbnormalExit({
+            reason: 'MCP_HANDSHAKE_MISSING',
+            errorCode: 'MCP_HANDSHAKE_MISSING',
+            errorDetail: '在发送 prompt 前未收到合法的 my_agent MCP 握手（initialize + tools/list）',
+          });
         }
       }
 
@@ -2156,7 +2163,7 @@ function createQoderSandboxWriter(options = {}) {
           errorCode: cancelledDuringPrompt ? ErrorCode.CANCELLED : ((promptErr && promptErr.code) || ErrorCode.CLI_FAILED),
           errorDetail: cancelledDuringPrompt
             ? 'Qoder ACP 写手已取消。'
-            : sanitizeErrorDetail(redactProxyCredentials((promptErr && promptErr.message) || String(promptErr), [])),
+            : sanitizeErrorDetail(redactProxyCredentials((promptErr && promptErr.message) || String(promptErr), [], { mcpTokens: activeMcpTokens() })),
         });
       } finally {
         if (signal && onAbort && !abortDetached) {
@@ -2210,7 +2217,7 @@ function createQoderSandboxWriter(options = {}) {
         return await finalizeAbnormalExit({
           reason: 'SEAL_FAILED',
           errorCode: (sealErr && sealErr.code) || ErrorCode.CLI_FAILED,
-          errorDetail: sanitizeErrorDetail(redactProxyCredentials((sealErr && sealErr.message) || String(sealErr), [])),
+          errorDetail: sanitizeErrorDetail(redactProxyCredentials((sealErr && sealErr.message) || String(sealErr), [], { mcpTokens: activeMcpTokens() })),
         });
       }
 
@@ -2281,7 +2288,7 @@ function createQoderSandboxWriter(options = {}) {
       return await finalizeAbnormalExit({
         reason: aborted ? 'RUN_CANCELLED' : 'ABNORMAL_EXIT',
         errorCode: code,
-        errorDetail: sanitizeErrorDetail(redactProxyCredentials((err && err.message) || String(err), [])),
+        errorDetail: sanitizeErrorDetail(redactProxyCredentials((err && err.message) || String(err), [], { mcpTokens: activeMcpTokens() })),
       });
     }
   }

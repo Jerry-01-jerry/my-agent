@@ -18,7 +18,6 @@ const { spawn } = require('node:child_process');
 
 const {
   canonicalRealpath,
-  generateQoderProfile,
 } = require('./gen-profile');
 const { createMemberAskServer } = require('../../project/member-ask-server');
 const {
@@ -527,25 +526,25 @@ async function main() {
       trustFakeIp,
       askServer: z3Ask,
     });
-    const genZ3 = generateQoderProfile({
-      realHome: REAL_HOME,
-      appDataRoot,
-      copiesRoot,
-      sandboxHome: z3Home,
-      projectDir: z3Proj,
-      sandboxTmp: z3Tmp,
-      proxyPort: z3Handle.proxyPort,
-      mcpPort: z3Ask.port,
-    });
+    const z3ProfilePath = path.join(z3Tmp, `qoder-${z3Handle.handleId}.sb`);
+    const z3GeneratedText = fs.readFileSync(z3ProfilePath, 'utf8');
     const overlayPath = path.join(z3Tmp, 'z3-node-overlay.sb');
-    const overlayText = genZ3.profileText + `\n
+    const overlayText = z3GeneratedText + `\n
 (allow file-read-metadata (literal "/usr") (literal "/usr/local") (literal "/usr/local/bin"))
 (allow process-exec (literal "${NODE_BIN}"))
 (allow file-map-executable (literal "${NODE_BIN}"))
 (allow file-read* (literal "${NODE_BIN}"))
 `;
     fs.writeFileSync(overlayPath, overlayText, { mode: 0o600 });
-    const z3SbArgs = ['-f', overlayPath, ...genZ3.sbArgs];
+    const z3SbArgs = [
+      '-f', overlayPath,
+      '-D', `REAL_HOME=${REAL_HOME}`,
+      '-D', `SANDBOX_HOME=${z3Home}`,
+      '-D', `PROJECT_DIR=${z3Proj}`,
+      '-D', `SANDBOX_TMP=${z3Tmp}`,
+      '-D', `PROXY_PORT=${z3Handle.proxyPort}`,
+      '-D', `MCP_PORT=${z3Ask.port}`,
+    ];
     const netProbeScript = `
 const net = require('net');
 const http = require('http');

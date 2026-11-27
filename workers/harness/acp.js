@@ -68,11 +68,31 @@ function assertText(text, label, maxBytes = MAX_TEXT_BYTES) {
   if (Buffer.byteLength(text, 'utf8') > maxBytes) fail('INVALID_ARGUMENT', `${label} 超过 ${maxBytes} 字节`);
 }
 
-function redactBearerTokens(text) {
-  return String(text || '').replace(/\bBearer\s+[0-9a-f]{32,}\b/gi, 'Bearer [REDACTED_MCP_TOKEN]');
+function redactBearerTokens(text, extraTokens = []) {
+  let out = String(text || '').replace(/\bBearer\s+[0-9a-f]{32,}\b/gi, 'Bearer [REDACTED_MCP_TOKEN]');
+  for (const tok of extraTokens) {
+    if (typeof tok === 'string' && tok.length >= 16) {
+      out = out.split(tok).join('[REDACTED_MCP_TOKEN]');
+    }
+  }
+  return out;
 }
 
-function assertMcpSurface(mcpServers, { allowStdio = true } = {}) {
+function redactTokenValue(value, extraTokens = [], depth = 0) {
+  if (depth > 8 || value === null || value === undefined) return value;
+  if (typeof value === 'string') return redactBearerTokens(value, extraTokens);
+  if (Array.isArray(value)) return value.map((item) => redactTokenValue(item, extraTokens, depth + 1));
+  if (typeof value === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = redactTokenValue(v, extraTokens, depth + 1);
+    }
+    return out;
+  }
+  return value;
+}
+
+function assertMcpSurface(mcpServers, { allowStdio = false } = {}) {
   const list = mcpServers === undefined || mcpServers === null ? [] : mcpServers;
   if (!Array.isArray(list)) fail('ACP_MCP_SURFACE_REJECTED', 'mcpServers 必须是数组');
   if (list.length > 1) fail('ACP_MCP_SURFACE_REJECTED', `只允许一个 MCP 服务，实际 ${list.length} 个`);
@@ -659,7 +679,7 @@ function createAcpClient(options = {}) {
     cancelTimeoutHard = true,
     permissionPolicy = null,
     onPermissionDecision = null,
-    allowStdioMcp = true,
+    allowStdioMcp = false,
   } = options;
   if (!transport || typeof transport.write !== 'function') fail('INVALID_ARGUMENT', 'transport.write 必填');
 
@@ -677,6 +697,20 @@ function createAcpClient(options = {}) {
   const pending = new Map();
   const turnsBySession = new Map();
   const permissionLog = [];
+  const mcpTokens = new Set();
+
+  function trackServerTokens(servers) {
+    for (const s of servers) {
+      if (s && s.type === 'http' && Array.isArray(s.headers)) {
+        for (const h of s.headers) {
+          if (h && typeof h.value === 'string') {
+            const raw = h.value.replace(/^Bearer\s+/i, '').trim();
+            if (raw.length >= 16) mcpTokens.add(raw);
+          }
+        }
+      }
+    }
+  }
 
   const reader = createFrameReader({
     maxFrameBytes,
@@ -820,10 +854,11 @@ function createAcpClient(options = {}) {
     if (msg.id === undefined || msg.id === null) { stats.errors += 1; return; }
     const error = msg.error;
     if (error) {
+      const tokenList = [...mcpTokens];
       settle(msg.id, (entry) => entry.reject(makeError(
-        `${entry.method} 失败: ${redactBearerTokens(error.message || 'agent error')}`,
+        `${entry.method} 失败: ${redactBearerTokens(error.message || 'agent error', tokenList)}`,
         'ACP_AGENT_ERROR',
-        { rpcCode: error.code, data: error.data === undefined ? null : error.data })));
+        { rpcCode: error.code, data: error.data === undefined ? null : redactTokenValue(error.data, tokenList) })));
       return;
     }
     settle(msg.id, (entry) => entry.resolve(msg.result === undefined ? null : msg.result));
@@ -869,6 +904,7 @@ function createAcpClient(options = {}) {
       if (!initialized) fail('ACP_NOT_INITIALIZED', '必须先 initialize');
       if (typeof cwd !== 'string' || !cwd) fail('INVALID_ARGUMENT', 'cwd 必填');
       const servers = assertMcpSurface(mcpServers, { allowStdio: allowStdioMcp });
+      trackServerTokens(servers);
       return request('session/new', { cwd, mcpServers: servers }).then((result) => {
         if (!result || typeof result.sessionId !== 'string' || !result.sessionId) {
           fail('ACP_PROTOCOL_ERROR', 'session/new 没有返回 sessionId');
@@ -885,6 +921,7 @@ function createAcpClient(options = {}) {
         fail('ACP_LOAD_UNSUPPORTED', '该 agent 未声明 loadSession 能力');
       }
       const servers = assertMcpSurface(mcpServers, { allowStdio: allowStdioMcp });
+      trackServerTokens(servers);
       loading = { sessionId, replayedUpdates: [], violation: null };
       const state = loading;
       return request('session/load', { sessionId, cwd, mcpServers: servers })

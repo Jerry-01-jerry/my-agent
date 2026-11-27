@@ -406,6 +406,7 @@ async function runR9AskServerTests(test) {
       assert.strictEqual(listRes.status, 200);
       assert.strictEqual(listRes.json.result.tools.length, 1);
       assert.strictEqual(listRes.json.result.tools[0].name, ASK_TOOL_NAME);
+      assert.deepStrictEqual(listRes.json.result.tools[0].inputSchema.required, ['reason', 'question']);
 
       const pingRes = await makeHttpRequest({
         port: info.port,
@@ -687,23 +688,25 @@ async function runR9AskServerTests(test) {
         }),
       });
 
-      // 非法字段与超限字段全拒
+      // 非法字段与超限字段全拒（to 已改为可省，不再因缺 to 被拒）
       const badArgsList = [
         { reason: 'r', question: 'q', to: 'owner', extra: 'x' },
-        { reason: 'r', question: 'q' },
+        { reason: 'r' },
+        { question: 'q' },
         { reason: 'r', question: '   \n ', to: 'owner' },
         { reason: 'a'.repeat(2049), question: 'q', to: 'owner' },
         { reason: 'r', question: 'q'.repeat(8193), to: 'owner' },
         { reason: 'r', question: 'q', to: 't'.repeat(129) },
         { reason: 123, question: 'q', to: 'owner' },
+        { reason: 'r', question: 'q', to: 123 },
       ];
       for (let i = 0; i < badArgsList.length; i += 1) {
         const bad = await call(`bad-${i}`, badArgsList[i]);
         assert.strictEqual(bad.json.error.code, -32602, `非法参数 #${i} 必须返回 -32602`);
       }
 
-      // 第 1 问打开中 → 第 2 问拒 QUESTION_OPEN
-      const q1Res = await call('q1', { reason: 'r1', question: '第 1 问？', to: 'owner' });
+      // 省掉 to 默认视为空串且正常登记；第 1 问打开中 → 第 2 问拒 QUESTION_OPEN
+      const q1Res = await call('q1', { reason: 'r1', question: '第 1 问（可省 to）？' });
       assert.strictEqual(q1Res.json.result.isError, false);
       const qConcurrent = await call('q-concurrent', { reason: 'r2', question: '并发第 2 问？', to: 'owner' });
       assert.strictEqual(qConcurrent.json.error.data.code, 'QUESTION_OPEN');
@@ -1024,12 +1027,446 @@ async function runR9AskServerTests(test) {
       assert.ok(capturedToken && capturedToken.length === 64);
       const sealedJsonl = fs.readFileSync(path.join(okRes.sealedSessionRecord.sessionDataDir, 'projects', 'p', 's-ok.jsonl'), 'utf8');
       assert.strictEqual(sealedJsonl.includes(capturedToken), false, '封存后的会话目录不能残留令牌');
+      // P3-6：先断言真的读到了 qodercli.log 且含脱敏占位符，再断言无明文令牌
+      assert.ok(okRes.sanitizedLogs && Array.isArray(okRes.sanitizedLogs.files) && okRes.sanitizedLogs.files.length >= 1, '必须读到至少一份日志');
+      const qoderLogEntry = okRes.sanitizedLogs.files.find((f) => f.relPath === 'qodercli.log');
+      assert.ok(qoderLogEntry, '必须读到 qodercli.log');
+      assert.ok(qoderLogEntry.content.includes('[REDACTED_MCP_TOKEN]'), 'qodercli.log 必须含 [REDACTED_MCP_TOKEN]');
+      assert.strictEqual(qoderLogEntry.content.includes(capturedToken), false);
       const logsText = JSON.stringify(okRes.sanitizedLogs || {});
       assert.strictEqual(logsText.includes(capturedToken), false, '脱敏日志不能残留令牌');
       await okRes.cleanup();
       store.close();
     } finally {
       cleanupTree(root);
+    }
+  });
+
+  // ---------------- L6aAF ① (P2-1): handshakeMode 非 eager 一律拒发 prompt ----------------
+  await test('R9L6AAF-1 P2-1：handshakeMode 为 lazy 或未知值时直接走异常收尾，绝不发 prompt', async () => {
+    const root = mkCleanRoot('r9-l6aaf-p21-');
+    try {
+      const { realHome, fakeCliBin } = makeFakeHomeAndCli(root);
+      const appDataRoot = path.join(root, 'app');
+      const projDir = path.join(root, 'proj');
+      fs.mkdirSync(projDir, { recursive: true, mode: 0o700 });
+      fs.writeFileSync(path.join(projDir, 'package.json'), '{"name":"p","scripts":{"test":"node t.js"}}');
+      fs.writeFileSync(path.join(projDir, 't.js'), 'console.log("ok");\n');
+      const bind = createFolderRegistry().bind(projDir);
+      assert.strictEqual(bind.ok, true);
+      const binding = Object.assign({}, bind.binding, { spaceId: 'spc-l6aaf', bindingEpoch: 0, bindingIdentity: 'b1' });
+
+      const store = sessionStore.openSessionStore({ rootDir: path.join(appDataRoot, 'store') });
+      store.registerAdmission({
+        cliVersion: '1.1.96',
+        protocolVersion: 1,
+        capability: 'acp-resume',
+        evidenceRef: 'synthetic-test-only',
+        meta: { askSupported: true, mcpServersAllowed: ['my_agent'] },
+      });
+
+      let promptsSent = 0;
+      const launcher = launcherMod.createSandboxLauncher({
+        probeRunner: async () => ({ ok: true, checks: { sandboxBackend: true, shExecBlocked: true, proxyAuth407: true, cliVersion: '1.1.96' } }),
+        processScanner: async () => [],
+        spawnFn: () => makeFakeAcpChild({
+          handler: (msg, emitOut) => {
+            if (msg.method === 'initialize') emitOut({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true }, agentInfo: { name: 'q', version: '1.1.96' } } });
+            else if (msg.method === 'session/new') emitOut({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 's-lazy' } });
+            else if (msg.method === 'session/prompt') {
+              promptsSent += 1;
+              emitOut({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+            }
+          },
+        }),
+      });
+      const qw = qoderWriterMod.createQoderSandboxWriter({
+        launcher,
+        tunTrustGate: createTrustGate(makeFakeNetwork()),
+        tunTrustStorePath: path.join(appDataRoot, 'tun.json'),
+        appDataRoot,
+        realHome,
+        binFinder: () => fakeCliBin,
+      });
+
+      for (const badMode of ['lazy', 'unknown']) {
+        const res = await qw.runSandboxedAcpWriteAndFreeze({
+          runId: `r-${badMode}`,
+          binding,
+          instruction: 'hi',
+          sessionStore: store,
+          enableAskA1: true,
+          askOptions: { handshakeMode: badMode },
+        });
+        assert.strictEqual(res.ok, false, `handshakeMode=${badMode} 必须失败`);
+        assert.strictEqual(res.error, 'UNSUPPORTED_HANDSHAKE_MODE');
+        assert.strictEqual(promptsSent, 0);
+      }
+      store.close();
+    } finally {
+      cleanupTree(root);
+    }
+  });
+
+  // ---------------- L6aAF ② (P2-2): MCP_TOKEN_MISMATCH & MCP_SURFACE_VIOLATION ----------------
+  await test('R9L6AAF-2a P2-2：握手期收到错令牌请求 → MCP_TOKEN_MISMATCH 且 promptsSent===0', async () => {
+    const root = mkCleanRoot('r9-l6aaf-p22a-');
+    try {
+      const { realHome, fakeCliBin } = makeFakeHomeAndCli(root);
+      const appDataRoot = path.join(root, 'app');
+      const projDir = path.join(root, 'proj');
+      fs.mkdirSync(projDir, { recursive: true, mode: 0o700 });
+      fs.writeFileSync(path.join(projDir, 'package.json'), '{"name":"p","scripts":{"test":"node t.js"}}');
+      const binding = Object.assign({}, createFolderRegistry().bind(projDir).binding, { spaceId: 'spc-l6aaf', bindingEpoch: 0, bindingIdentity: 'b1' });
+      const store = sessionStore.openSessionStore({ rootDir: path.join(appDataRoot, 'store') });
+      store.registerAdmission({
+        cliVersion: '1.1.96',
+        protocolVersion: 1,
+        capability: 'acp-resume',
+        evidenceRef: 'synthetic-test-only',
+        meta: { askSupported: true, mcpServersAllowed: ['my_agent'] },
+      });
+
+      let promptsSent = 0;
+      const launcher = launcherMod.createSandboxLauncher({
+        probeRunner: async () => ({ ok: true, checks: { sandboxBackend: true, shExecBlocked: true, proxyAuth407: true, cliVersion: '1.1.96' } }),
+        processScanner: async () => [],
+        spawnFn: () => makeFakeAcpChild({
+          handler: (msg, emitOut) => {
+            if (msg.method === 'initialize') {
+              emitOut({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true }, agentInfo: { name: 'q', version: '1.1.96' } } });
+            } else if (msg.method === 'session/new') {
+              const srvCfg = msg.params.mcpServers[0];
+              const url = new URL(srvCfg.url);
+              const goodAuth = srvCfg.headers[0].value;
+              const badAuth = `Bearer ${'0'.repeat(64)}`;
+              Promise.resolve().then(async () => {
+                // 先发一次错令牌触发 auth_failed=1，再完成合法握手确保走的是 auth_failed 门禁而不是 MCP_HANDSHAKE_MISSING
+                await makeHttpRequest({
+                  port: Number(url.port),
+                  headers: { Host: `127.0.0.1:${url.port}`, 'Content-Type': 'application/json', Authorization: badAuth },
+                  body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize' }),
+                });
+                await makeHttpRequest({
+                  port: Number(url.port),
+                  headers: { Host: `127.0.0.1:${url.port}`, 'Content-Type': 'application/json', Authorization: goodAuth },
+                  body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'initialize', params: { protocolVersion: '2025-03-26' } }),
+                });
+                await makeHttpRequest({
+                  port: Number(url.port),
+                  headers: { Host: `127.0.0.1:${url.port}`, 'Content-Type': 'application/json', Authorization: goodAuth },
+                  body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/list' }),
+                });
+                emitOut({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 's-tok-err' } });
+              });
+            } else if (msg.method === 'session/prompt') {
+              promptsSent += 1;
+              emitOut({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+            }
+          },
+        }),
+      });
+      const qw = qoderWriterMod.createQoderSandboxWriter({
+        launcher,
+        tunTrustGate: createTrustGate(makeFakeNetwork()),
+        tunTrustStorePath: path.join(appDataRoot, 'tun.json'),
+        appDataRoot,
+        realHome,
+        binFinder: () => fakeCliBin,
+      });
+      const res = await qw.runSandboxedAcpWriteAndFreeze({
+        runId: 'r-tok-err',
+        binding,
+        instruction: 'hi',
+        sessionStore: store,
+        enableAskA1: true,
+        askOptions: { handshakeMode: 'eager', handshakeWaitMs: 1500 },
+      });
+      assert.strictEqual(res.ok, false);
+      assert.strictEqual(res.error, 'MCP_TOKEN_MISMATCH');
+      assert.strictEqual(promptsSent, 0);
+      store.close();
+    } finally {
+      cleanupTree(root);
+    }
+  });
+
+  await test('R9L6AAF-2b P2-2：握手期调用非白名单工具 → MCP_SURFACE_VIOLATION 且 promptsSent===0', async () => {
+    const root = mkCleanRoot('r9-l6aaf-p22b-');
+    try {
+      const { realHome, fakeCliBin } = makeFakeHomeAndCli(root);
+      const appDataRoot = path.join(root, 'app');
+      const projDir = path.join(root, 'proj');
+      fs.mkdirSync(projDir, { recursive: true, mode: 0o700 });
+      fs.writeFileSync(path.join(projDir, 'package.json'), '{"name":"p","scripts":{"test":"node t.js"}}');
+      const binding = Object.assign({}, createFolderRegistry().bind(projDir).binding, { spaceId: 'spc-l6aaf', bindingEpoch: 0, bindingIdentity: 'b1' });
+      const store = sessionStore.openSessionStore({ rootDir: path.join(appDataRoot, 'store') });
+      store.registerAdmission({
+        cliVersion: '1.1.96',
+        protocolVersion: 1,
+        capability: 'acp-resume',
+        evidenceRef: 'synthetic-test-only',
+        meta: { askSupported: true, mcpServersAllowed: ['my_agent'] },
+      });
+
+      let promptsSent = 0;
+      const launcher = launcherMod.createSandboxLauncher({
+        probeRunner: async () => ({ ok: true, checks: { sandboxBackend: true, shExecBlocked: true, proxyAuth407: true, cliVersion: '1.1.96' } }),
+        processScanner: async () => [],
+        spawnFn: () => makeFakeAcpChild({
+          handler: (msg, emitOut) => {
+            if (msg.method === 'initialize') {
+              emitOut({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true }, agentInfo: { name: 'q', version: '1.1.96' } } });
+            } else if (msg.method === 'session/new') {
+              const srvCfg = msg.params.mcpServers[0];
+              const url = new URL(srvCfg.url);
+              const goodAuth = srvCfg.headers[0].value;
+              Promise.resolve().then(async () => {
+                await makeHttpRequest({
+                  port: Number(url.port),
+                  headers: { Host: `127.0.0.1:${url.port}`, 'Content-Type': 'application/json', Authorization: goodAuth },
+                  body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } }),
+                });
+                await makeHttpRequest({
+                  port: Number(url.port),
+                  headers: { Host: `127.0.0.1:${url.port}`, 'Content-Type': 'application/json', Authorization: goodAuth },
+                  body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }),
+                });
+                await makeHttpRequest({
+                  port: Number(url.port),
+                  headers: { Host: `127.0.0.1:${url.port}`, 'Content-Type': 'application/json', Authorization: goodAuth },
+                  body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'Bash', arguments: {} } }),
+                });
+                emitOut({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 's-surf-err' } });
+              });
+            } else if (msg.method === 'session/prompt') {
+              promptsSent += 1;
+              emitOut({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+            }
+          },
+        }),
+      });
+      const qw = qoderWriterMod.createQoderSandboxWriter({
+        launcher,
+        tunTrustGate: createTrustGate(makeFakeNetwork()),
+        tunTrustStorePath: path.join(appDataRoot, 'tun.json'),
+        appDataRoot,
+        realHome,
+        binFinder: () => fakeCliBin,
+      });
+      const res = await qw.runSandboxedAcpWriteAndFreeze({
+        runId: 'r-surf-err',
+        binding,
+        instruction: 'hi',
+        sessionStore: store,
+        enableAskA1: true,
+        askOptions: { handshakeMode: 'eager', handshakeWaitMs: 1500 },
+      });
+      assert.strictEqual(res.ok, false);
+      assert.strictEqual(res.error, 'MCP_SURFACE_VIOLATION');
+      assert.strictEqual(promptsSent, 0);
+      store.close();
+    } finally {
+      cleanupTree(root);
+    }
+  });
+
+  // ---------------- L6aAF ③ (P2-3): launcher.prepare 禁裸 mcpPort ----------------
+  await test('R9L6AAF-3 P2-3：launcher.prepare 传裸 mcpPort 不传 askServer → BARE_MCP_PORT_FORBIDDEN 且无含 MCP_PORT 的 .sb 落盘', async () => {
+    const root = mkCleanRoot('r9-l6aaf-p23-');
+    try {
+      const { realHome, fakeCliBin } = makeFakeHomeAndCli(root);
+      const appDataRoot = path.join(root, 'app');
+      const copiesRoot = path.join(appDataRoot, 'copies');
+      const projectDir = path.join(copiesRoot, 'proj1');
+      const sandboxHome = path.join(appDataRoot, 'sbox-home');
+      const sandboxTmp = path.join(appDataRoot, 'sbox-tmp');
+      const stagingRoot = path.join(appDataRoot, 'staging');
+      for (const d of [appDataRoot, copiesRoot, projectDir, sandboxHome, sandboxTmp, stagingRoot]) {
+        fs.mkdirSync(d, { recursive: true, mode: 0o700 });
+        fs.chmodSync(d, 0o700);
+      }
+      const launcher = launcherMod.createSandboxLauncher();
+      await assert.rejects(
+        () => launcher.prepare({
+          realHome, appDataRoot, copiesRoot, projectDir, sandboxHome, sandboxTmp, stagingRoot,
+          cliBin: fakeCliBin, mode: 'acp', mcpPort: 7897,
+        }),
+        { code: 'BARE_MCP_PORT_FORBIDDEN' }
+      );
+      const tmpFiles = fs.readdirSync(sandboxTmp);
+      assert.strictEqual(tmpFiles.length, 0, '拒绝裸 mcpPort 时不能留下任何 .sb profile');
+    } finally {
+      cleanupTree(root);
+    }
+  });
+
+  // ---------------- L6aAF ⑤ (P3-3): 裸 MCP 令牌脱敏（qoder-writer + acp error.data） ----------------
+  await test('R9L6AAF-4 P3-3：无 Bearer 前缀的裸 MCP 令牌在 qoder-writer detail 与 acp error.data 中均被脱敏', async () => {
+    const root = mkCleanRoot('r9-l6aaf-p33-');
+    try {
+      const { realHome, fakeCliBin } = makeFakeHomeAndCli(root);
+      const appDataRoot = path.join(root, 'app');
+      const projDir = path.join(root, 'proj');
+      fs.mkdirSync(projDir, { recursive: true, mode: 0o700 });
+      fs.writeFileSync(path.join(projDir, 'package.json'), '{"name":"p","scripts":{"test":"node t.js"}}');
+      const binding = Object.assign({}, createFolderRegistry().bind(projDir).binding, { spaceId: 'spc-l6aaf', bindingEpoch: 0, bindingIdentity: 'b1' });
+      const store = sessionStore.openSessionStore({ rootDir: path.join(appDataRoot, 'store') });
+      store.registerAdmission({
+        cliVersion: '1.1.96',
+        protocolVersion: 1,
+        capability: 'acp-resume',
+        evidenceRef: 'synthetic-test-only',
+        meta: { askSupported: true, mcpServersAllowed: ['my_agent'] },
+      });
+
+      // 先单测 acp.js error.message 与 error.data 中的裸令牌脱敏
+      const bareTok = 'e'.repeat(64);
+      const sides = { client: null, agent: null };
+      const clientOnly = acp.createAcpClient({
+        transport: {
+          write(chunk) {
+            const msg = JSON.parse(String(chunk).trim());
+            queueMicrotask(() => {
+              if (msg.method === 'initialize') {
+                sides.client(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true }, agentInfo: { name: 'q', version: '1.1.96' } } }) + '\n');
+              } else if (msg.method === 'session/new') {
+                sides.client(JSON.stringify({
+                  jsonrpc: '2.0',
+                  id: msg.id,
+                  error: { code: -32000, message: `leak ${bareTok}`, data: { nested: `raw:${bareTok}` } },
+                }) + '\n');
+              }
+            });
+          },
+          onData(cb) { sides.client = cb; },
+        },
+      });
+      await clientOnly.initialize({});
+      await assert.rejects(
+        () => clientOnly.newSession({
+          cwd: projDir,
+          mcpServers: [{ type: 'http', name: 'my_agent', url: 'http://127.0.0.1:45678/mcp', headers: [{ name: 'Authorization', value: `Bearer ${bareTok}` }] }],
+        }),
+        (err) => err && err.code === 'ACP_AGENT_ERROR'
+          && !err.message.includes(bareTok)
+          && !JSON.stringify(err.data).includes(bareTok)
+      );
+      clientOnly.close();
+
+      // 再测 qoder-writer prompt 错误带裸令牌时 detail 也被脱敏
+      let capturedToken = null;
+      const launcher = launcherMod.createSandboxLauncher({
+        probeRunner: async () => ({ ok: true, checks: { sandboxBackend: true, shExecBlocked: true, proxyAuth407: true, cliVersion: '1.1.96' } }),
+        processScanner: async () => [],
+        spawnFn: () => makeFakeAcpChild({
+          handler: (msg, emitOut) => {
+            if (msg.method === 'initialize') {
+              emitOut({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true }, agentInfo: { name: 'q', version: '1.1.96' } } });
+            } else if (msg.method === 'session/new') {
+              const srvCfg = msg.params.mcpServers[0];
+              const url = new URL(srvCfg.url);
+              const auth = srvCfg.headers[0].value;
+              capturedToken = auth.replace(/^Bearer\s+/, '');
+              Promise.resolve().then(async () => {
+                await makeHttpRequest({
+                  port: Number(url.port),
+                  headers: { Host: `127.0.0.1:${url.port}`, 'Content-Type': 'application/json', Authorization: auth },
+                  body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } }),
+                });
+                await makeHttpRequest({
+                  port: Number(url.port),
+                  headers: { Host: `127.0.0.1:${url.port}`, 'Content-Type': 'application/json', Authorization: auth },
+                  body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }),
+                });
+                emitOut({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 's-bare' } });
+              });
+            } else if (msg.method === 'session/prompt') {
+              emitOut({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: `bare token=${capturedToken}` } });
+            }
+          },
+        }),
+      });
+      const qw = qoderWriterMod.createQoderSandboxWriter({
+        launcher,
+        tunTrustGate: createTrustGate(makeFakeNetwork()),
+        tunTrustStorePath: path.join(appDataRoot, 'tun.json'),
+        appDataRoot,
+        realHome,
+        binFinder: () => fakeCliBin,
+      });
+      const res = await qw.runSandboxedAcpWriteAndFreeze({
+        runId: 'r-bare',
+        binding,
+        instruction: 'hi',
+        sessionStore: store,
+        enableAskA1: true,
+        askOptions: { handshakeMode: 'eager', handshakeWaitMs: 1500 },
+      });
+      assert.strictEqual(res.ok, false);
+      assert.ok(capturedToken);
+      assert.strictEqual(String(res.detail || '').includes(capturedToken), false, 'qoder-writer detail 必须脱敏裸 MCP 令牌');
+      store.close();
+    } finally {
+      cleanupTree(root);
+    }
+  });
+
+  // ---------------- L6aAF ⑥ (P3-5): listen 端口冲突重试与耗尽 ----------------
+  await test('R9L6AAF-5 P3-5：askServer listen 命中 proxyPort 或低端口时关闭并重试；全部冲突抛 ASK_SERVER_PORT_COLLISION', async () => {
+    const { createMemberAskServer } = require('../project/member-ask-server');
+    const closedPorts = [];
+    const sequence = [54321, 80, 54322];
+    let idx = 0;
+    const fakeListenOnce = async () => {
+      const port = sequence[idx++];
+      return {
+        port,
+        srv: {
+          close(cb) { closedPorts.push(port); if (cb) cb(); },
+        },
+      };
+    };
+    const srv = createMemberAskServer({
+      scope: { spaceId: 'spc-l6aaf', bindingEpoch: 0, runId: 'r1', taskId: 't1', attempt: 1, memberId: 'qoder' },
+      proxyPort: 54321,
+      listenOnce: fakeListenOnce,
+    });
+    const res = await srv.listen();
+    assert.strictEqual(res.port, 54322);
+    assert.deepStrictEqual(closedPorts, [54321, 80]);
+    await srv.close({ force: true });
+
+    const allCollide = createMemberAskServer({
+      scope: { spaceId: 'spc-l6aaf', bindingEpoch: 0, runId: 'r2', taskId: 't1', attempt: 1, memberId: 'qoder' },
+      proxyPort: 54321,
+      listenOnce: async () => ({ port: 54321, srv: { close(cb) { if (cb) cb(); } } }),
+    });
+    await assert.rejects(() => allCollide.listen(), { code: 'ASK_SERVER_PORT_COLLISION' });
+  });
+
+  // ---------------- L6aAF ⑧ (P3-7): allowStdioMcp 默认 false ----------------
+  await test('R9L6AAF-6 P3-7：acp.assertMcpSurface 与 createAcpClient 默认拒绝 stdio MCP', async () => {
+    const stdioCfg = { name: 'my_agent', type: 'stdio', command: '/fake/node', args: ['a.js'], tools: ['my_agent_ask'] };
+    assert.throws(() => acp.assertMcpSurface([stdioCfg]), { code: 'ACP_MCP_SURFACE_REJECTED' });
+    let client = null;
+    try {
+      const sides = { client: null };
+      client = acp.createAcpClient({
+        transport: {
+          write(chunk) {
+            const m = JSON.parse(String(chunk).trim());
+            if (m.method === 'initialize') {
+              queueMicrotask(() => sides.client(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true }, agentInfo: { name: 'q', version: '1.1.96' } } }) + '\n'));
+            }
+          },
+          onData(cb) { sides.client = cb; },
+        },
+      });
+      await client.initialize({});
+      assert.throws(() => client.newSession({ cwd: '/tmp', mcpServers: [stdioCfg] }), { code: 'ACP_MCP_SURFACE_REJECTED' });
+    } finally {
+      if (client) client.close();
     }
   });
 }

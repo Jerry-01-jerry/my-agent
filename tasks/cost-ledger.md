@@ -75,6 +75,9 @@
 | 11-27 | R9-L8RR | 只读短复核 L8RF | WorkBuddy · GLM-5.4（新建任务） | 139.99 积分 | 约 10 分钟 | 通过（P2×1/P3×7） |
 | 11-27 | R9-L8RG | 修 L8RR 遗留（P2-1 + P3-1/3/6/7） | Codex · GPT-6.2 Sol · 中 | Codex 周额度约 1%（45%→44%） | 约 6 分钟 | 通过（482 全过，集成 43+7） |
 | 11-27 | R9-L6aA1 | 反问载体 A1 代码 + Z1–Z10 零模型探针 | Antigravity · Orchestrator (Neon) + Hydrogen High | Gemini 周额度约 4%（77%→73%） | 约 20 分钟 | 通过（490，集成 43+7，Z 10/10，0 次 prompt） |
+| 11-27 | R9-L6aAR | A1 单工具例外异厂复核 | WorkBuddy · GLM-5.4（新建任务） | 183.9 积分 | 约 10 分钟 | 通过（P2×4/P3×10） |
+| 11-27 | R9-L6aAF | 修 L6aAR 遗留 ①–⑨ | Antigravity · Orchestrator (Neon) + Hydrogen High（同对话） | Gemini 周额度约 6%（73%→67%） | 约 10 分钟 | 通过（497，集成 43+7，变异 2/2 被捕获） |
+| 11-27 | R9-L6aA2 | R1–R3 唯一一次真机取证 | Antigravity · Orchestrator (Neon) + Hydrogen High（同对话） | Gemini 周额度约 2%（67%→65%）+ Qoder Credits 约 2（推算：11-26 余 33 + 11-27 领 100 → 跑后余 131，假设当天无其他用量）（1 次 prompt） | 约 10 分钟 | 完成（R1 不通过 → 二期定格 C） |
 
 ## 余额快照
 

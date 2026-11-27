@@ -958,7 +958,7 @@ async function runR9SessionTests(test) {
     try {
       const pair = makePipePair();
       createFakeAgent({ state, transport: pair.agentTransport });
-      const client = openClientClient(pair);
+      const client = openClientClient(pair, { allowStdioMcp: true });
       await client.initialize({});
       const good = { name: 'my_agent', type: 'stdio', command: '/fake/node', args: ['ask.js'], tools: ['my_agent_ask'] };
       expectCodeSync(

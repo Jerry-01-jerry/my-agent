@@ -554,8 +554,19 @@ function escapeRegExp(s) {
   return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function redactProxyCredentials(text, credentials = []) {
+function redactProxyCredentials(text, credentials = [], { mcpTokens = [] } = {}) {
   let out = String(text || '');
+  const mcpList = Array.isArray(mcpTokens) ? mcpTokens : [mcpTokens];
+  for (const tok of mcpList) {
+    if (typeof tok !== 'string' || tok.length === 0) continue;
+    out = out.replace(new RegExp(escapeRegExp(tok), 'g'), '[REDACTED_MCP_TOKEN]');
+    const urlEnc = encodeURIComponent(tok);
+    if (urlEnc !== tok) {
+      out = out.replace(new RegExp(escapeRegExp(urlEnc), 'g'), '[REDACTED_MCP_TOKEN]');
+    }
+    const b64 = Buffer.from(tok, 'utf8').toString('base64');
+    out = out.replace(new RegExp(escapeRegExp(b64), 'g'), '[REDACTED_MCP_TOKEN]');
+  }
   const list = Array.isArray(credentials) ? credentials : [credentials];
   for (const cred of list) {
     if (typeof cred !== 'string' || cred.length === 0) continue;
@@ -600,6 +611,7 @@ function readFileNoFollow(filePath, maxBytes) {
 
 function readSandboxLogsSanitized(sandboxHome, {
   credentials = [],
+  mcpTokens = [],
   maxBytesPerFile = 256 * 1024,
   maxTotalFiles = 64,
 } = {}) {
@@ -647,7 +659,7 @@ function readSandboxLogsSanitized(sandboxHome, {
               relPath: rel,
               size: read.size,
               truncated: read.truncated,
-              content: redactProxyCredentials(read.text, credentials),
+              content: redactProxyCredentials(read.text, credentials, { mcpTokens }),
             });
           }
         } catch (e) {
@@ -1201,6 +1213,10 @@ function createSandboxLauncher(launcherOpts = {}) {
       ...(dial ? { dial } : {}),
     });
 
+    if (spec && spec.mcpPort !== undefined && spec.mcpPort !== null) {
+      throw makeError('Bare mcpPort is forbidden; pass askServer instead', 'BARE_MCP_PORT_FORBIDDEN');
+    }
+
     let effectiveMcpPort = null;
     let mcpToken = null;
     if (askServer !== null && askServer !== undefined) {
@@ -1217,8 +1233,6 @@ function createSandboxLauncher(launcherOpts = {}) {
       }
       effectiveMcpPort = askServer.port;
       mcpToken = askServer.getAuthToken();
-    } else if (mcpPort !== null && mcpPort !== undefined) {
-      effectiveMcpPort = mcpPort;
     }
 
     const handleId = 'r9-' + crypto.randomBytes(12).toString('hex');
@@ -1595,11 +1609,14 @@ function createSandboxLauncher(launcherOpts = {}) {
     const rec = requireRecord(handle);
     const creds = [
       rec.proxy.credential,
-      rec.mcpToken,
-      ...(rec.redactTokens || []),
       ...(Array.isArray(opts.credentials) ? opts.credentials : []),
     ].filter(Boolean);
-    return readSandboxLogsSanitized(rec.rpSandboxHome, { ...opts, credentials: creds });
+    const mcpTokens = [
+      rec.mcpToken,
+      ...(rec.redactTokens || []),
+      ...(Array.isArray(opts.mcpTokens) ? opts.mcpTokens : []),
+    ].filter(Boolean);
+    return readSandboxLogsSanitized(rec.rpSandboxHome, { ...opts, credentials: creds, mcpTokens });
   }
 
   async function dispose(handle, { cleanupStaging = false, forceReleasePort = false } = {}) {
