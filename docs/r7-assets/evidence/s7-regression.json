@@ -1,0 +1,114 @@
+{
+  "groupInit": {
+    "selected": [
+      "deepseek",
+      "openai",
+      "kimi",
+      "gemini",
+      "doubao"
+    ],
+    "summary": "已选 5/5 位 · 点左侧头像增减"
+  },
+  "group": {
+    "ms": 40736,
+    "sawRunning": true,
+    "newMessages": [
+      {
+        "kind": "user",
+        "author": "user",
+        "status": "complete",
+        "error": null,
+        "text": "用一句话说说你各自最擅长什么，不要互相提问。"
+      },
+      {
+        "kind": "reply",
+        "author": "deepseek",
+        "status": "complete",
+        "error": null,
+        "text": "我最擅长以清晰、结构化的方式把复杂问题讲明白，兼顾逻辑与实用。"
+      },
+      {
+        "kind": "reply",
+        "author": "openai",
+        "status": "complete",
+        "error": null,
+        "text": "我最擅长把零散的想法变成清楚、贴合场景的文字。"
+      },
+      {
+        "kind": "reply",
+        "author": "kimi",
+        "status": "complete",
+        "error": null,
+        "text": "我最擅长在长篇文档和大量信息中快速抓住重点，把繁杂资料整合、提炼成有条理、可追溯的结论。"
+      },
+      {
+        "kind": "reply",
+        "author": "gemini",
+        "status": "complete",
+        "error": null,
+        "text": "我最擅长跨模态信息的深度理解与协同推理，能够高效融汇文字、图像、代码等多维度内容并给出综合解答。"
+      },
+      {
+        "kind": "reply",
+        "author": "doubao",
+        "status": "complete",
+        "error": null,
+        "text": "我最擅长用轻松易懂的方式陪你解决日常学习、生活和创作中的各类实际问题。"
+      }
+    ],
+    "completedRounds": 1,
+    "canContinue": true
+  },
+  "leaderBadge": "项目群：闲聊",
+  "draft": {
+    "planId": "plan-1-mwuaaj4m-aca44011",
+    "tasks": [
+      {
+        "id": "T1",
+        "provider": "deepseek",
+        "capability": "text",
+        "title": "用一句话介绍自己"
+      }
+    ],
+    "issueCount": 0
+  },
+  "planRun": {
+    "ms": 39254,
+    "runId": "prun-mwuaajox-30306239",
+    "status": "complete",
+    "tasks": [
+      {
+        "id": "T1",
+        "provider": "deepseek",
+        "status": "succeeded",
+        "review": {
+          "verdict": "pass",
+          "reason": "提交结果是一句中文纯文本，以第一人称介绍了 DeepSeek 的身份和用途，符合交付要求。"
+        }
+      }
+    ],
+    "summaryHead": "【执行事实清单】DeepSeek 一句话自我介绍\n计划：plan-1-mwuaaj4m-aca44011 (rev 1) · 运行：prun-mwuaajox-30306239 · 状态：已完成\n负责人模型：GPT（codex-cli）\n- T1 用一句话介绍自己｜指派：DeepSeek｜状态：成功｜尝试：1/2｜版本"
+  },
+  "groupSyncMsgs": [
+    {
+      "kind": "reply",
+      "author": "doubao",
+      "text": "我最擅长用轻松易懂的方式陪你解决日常学习、生活和创作中的各类实际问题。"
+    },
+    {
+      "kind": "assignment",
+      "author": "leader",
+      "text": "负责人 · T1 · 第 1 次 · @DeepSeek 用一句话介绍自己：以第一人称用一句中文介绍你自己。交付物为一句纯文本，不联网、不调用工具。"
+    },
+    {
+      "kind": "reply",
+      "author": "deepseek",
+      "text": "我是 DeepSeek，一个由深度求索公司打造的 AI 助手，乐于用中文为你答疑解惑、提供帮助。"
+    },
+    {
+      "kind": "summary",
+      "author": "leader",
+      "text": "【执行事实清单】DeepSeek 一句话自我介绍\n计划：plan-1-mwuaaj4m-aca44011 (rev 1) · 运行：prun-mwuaajox-"
+    }
+  ]
+}

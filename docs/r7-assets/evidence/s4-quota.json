@@ -1,0 +1,360 @@
+{
+  "at": "2026-11-24T05:21:10.287Z",
+  "before": {
+    "deepseek": {
+      "text": "¥16.06",
+      "title": "余额 ¥16.06",
+      "cls": "member-quota"
+    },
+    "openai": {
+      "text": "5h:20% 周:13%",
+      "title": "Codex 窗口：5h 20%（重置 15:53） · 周 13%（周重置 19:24）",
+      "cls": "member-quota"
+    },
+    "kimi": {
+      "text": "¥9.45",
+      "title": "余额 ¥9.45",
+      "cls": "member-quota"
+    },
+    "gemini": {
+      "text": "估·今0次",
+      "title": "估算 · 今日调用 0 次",
+      "cls": "member-quota"
+    },
+    "doubao": {
+      "text": "估·今3次",
+      "title": "估算 · 今日调用 3 次",
+      "cls": "member-quota"
+    }
+  },
+  "beforeDto": {
+    "updatedAt": 1795497670311,
+    "providers": {
+      "deepseek": {
+        "id": "deepseek",
+        "source": "api",
+        "status": "ok",
+        "stale": false,
+        "fetchedAt": 1795497327469,
+        "lastAttemptAt": 1795497327275,
+        "cooldown": {
+          "blocked": false,
+          "probeable": false,
+          "status": "ok",
+          "reason": null,
+          "observedAt": null,
+          "resetAt": null,
+          "retryAt": null,
+          "recoveryText": null
+        },
+        "warning": null,
+        "amount": 16.06,
+        "currency": "CNY",
+        "isAvailable": true
+      },
+      "openai": {
+        "id": "openai",
+        "source": "codex_app_server",
+        "status": "ok",
+        "stale": false,
+        "fetchedAt": 1795497395201,
+        "lastAttemptAt": 1795497392044,
+        "cooldown": {
+          "blocked": false,
+          "probeable": false,
+          "status": "ok",
+          "reason": null,
+          "observedAt": null,
+          "resetAt": null,
+          "retryAt": null,
+          "recoveryText": null
+        },
+        "warning": null,
+        "fiveHour": {
+          "usedPercent": 20,
+          "resetsAtMs": 1795506836000
+        },
+        "weekly": {
+          "usedPercent": 13,
+          "resetsAtMs": 1795778647000
+        },
+        "apiCooldown": {
+          "blocked": false,
+          "status": "ok",
+          "resetAt": null,
+          "retryAt": null,
+          "recoveryText": null
+        }
+      },
+      "kimi": {
+        "id": "kimi",
+        "source": "api",
+        "status": "ok",
+        "stale": false,
+        "fetchedAt": 1795497392298,
+        "lastAttemptAt": 1795497392034,
+        "cooldown": {
+          "blocked": false,
+          "probeable": false,
+          "status": "ok",
+          "reason": null,
+          "observedAt": null,
+          "resetAt": null,
+          "retryAt": null,
+          "recoveryText": null
+        },
+        "warning": null,
+        "amount": 9.44637,
+        "currency": "CNY",
+        "isAvailable": true
+      },
+      "gemini": {
+        "id": "gemini",
+        "source": "estimated",
+        "status": "ok",
+        "stale": false,
+        "fetchedAt": null,
+        "lastAttemptAt": null,
+        "cooldown": {
+          "blocked": false,
+          "probeable": false,
+          "status": "ok",
+          "reason": null,
+          "observedAt": null,
+          "resetAt": null,
+          "retryAt": null,
+          "recoveryText": null
+        },
+        "warning": null,
+        "todayCalls": 0,
+        "todayDate": "2026-11-24",
+        "last429At": null
+      },
+      "doubao": {
+        "id": "doubao",
+        "source": "estimated",
+        "status": "ok",
+        "stale": false,
+        "fetchedAt": null,
+        "lastAttemptAt": null,
+        "cooldown": {
+          "blocked": false,
+          "probeable": false,
+          "status": "ok",
+          "reason": null,
+          "observedAt": null,
+          "resetAt": null,
+          "retryAt": null,
+          "recoveryText": null
+        },
+        "warning": null,
+        "todayCalls": 3,
+        "todayDate": "2026-11-24",
+        "last429At": null
+      }
+    }
+  },
+  "doubleRecheck": {
+    "firstAt": "13:21:10",
+    "secondAt": "13:21:11",
+    "newBalanceReqs": [
+      {
+        "at": "05:21:10",
+        "host": "api.deepseek.com"
+      },
+      {
+        "at": "05:21:10",
+        "host": "api.moonshot.cn"
+      }
+    ],
+    "appServerSpawns": 1,
+    "panelAfter": {
+      "deepseek": {
+        "text": "¥16.06",
+        "title": "余额 ¥16.06",
+        "cls": "member-quota"
+      },
+      "openai": {
+        "text": "5h:20% 周:13%",
+        "title": "Codex 窗口：5h 20%（重置 15:53） · 周 13%（周重置 19:24）",
+        "cls": "member-quota"
+      },
+      "kimi": {
+        "text": "¥9.45",
+        "title": "余额 ¥9.45",
+        "cls": "member-quota"
+      },
+      "gemini": {
+        "text": "估·今0次",
+        "title": "估算 · 今日调用 0 次",
+        "cls": "member-quota"
+      },
+      "doubao": {
+        "text": "估·今3次",
+        "title": "估算 · 今日调用 3 次",
+        "cls": "member-quota"
+      }
+    },
+    "dtoAfter": {
+      "updatedAt": 1795497679487,
+      "providers": {
+        "deepseek": {
+          "id": "deepseek",
+          "source": "api",
+          "status": "ok",
+          "stale": false,
+          "fetchedAt": 1795497670812,
+          "lastAttemptAt": 1795497670688,
+          "cooldown": {
+            "blocked": false,
+            "probeable": false,
+            "status": "ok",
+            "reason": null,
+            "observedAt": null,
+            "resetAt": null,
+            "retryAt": null,
+            "recoveryText": null
+          },
+          "warning": null,
+          "amount": 16.06,
+          "currency": "CNY",
+          "isAvailable": true
+        },
+        "openai": {
+          "id": "openai",
+          "source": "codex_app_server",
+          "status": "ok",
+          "stale": false,
+          "fetchedAt": 1795497672976,
+          "lastAttemptAt": 1795497670700,
+          "cooldown": {
+            "blocked": false,
+            "probeable": false,
+            "status": "ok",
+            "reason": null,
+            "observedAt": null,
+            "resetAt": null,
+            "retryAt": null,
+            "recoveryText": null
+          },
+          "warning": null,
+          "fiveHour": {
+            "usedPercent": 20,
+            "resetsAtMs": 1795506836000
+          },
+          "weekly": {
+            "usedPercent": 13,
+            "resetsAtMs": 1795778647000
+          },
+          "apiCooldown": {
+            "blocked": false,
+            "status": "ok",
+            "resetAt": null,
+            "retryAt": null,
+            "recoveryText": null
+          }
+        },
+        "kimi": {
+          "id": "kimi",
+          "source": "api",
+          "status": "ok",
+          "stale": false,
+          "fetchedAt": 1795497670953,
+          "lastAttemptAt": 1795497670700,
+          "cooldown": {
+            "blocked": false,
+            "probeable": false,
+            "status": "ok",
+            "reason": null,
+            "observedAt": null,
+            "resetAt": null,
+            "retryAt": null,
+            "recoveryText": null
+          },
+          "warning": null,
+          "amount": 9.44637,
+          "currency": "CNY",
+          "isAvailable": true
+        },
+        "gemini": {
+          "id": "gemini",
+          "source": "estimated",
+          "status": "ok",
+          "stale": false,
+          "fetchedAt": null,
+          "lastAttemptAt": null,
+          "cooldown": {
+            "blocked": false,
+            "probeable": false,
+            "status": "ok",
+            "reason": null,
+            "observedAt": null,
+            "resetAt": null,
+            "retryAt": null,
+            "recoveryText": null
+          },
+          "warning": null,
+          "todayCalls": 0,
+          "todayDate": "2026-11-24",
+          "last429At": null
+        },
+        "doubao": {
+          "id": "doubao",
+          "source": "estimated",
+          "status": "ok",
+          "stale": false,
+          "fetchedAt": null,
+          "lastAttemptAt": null,
+          "cooldown": {
+            "blocked": false,
+            "probeable": false,
+            "status": "ok",
+            "reason": null,
+            "observedAt": null,
+            "resetAt": null,
+            "retryAt": null,
+            "recoveryText": null
+          },
+          "warning": null,
+          "todayCalls": 3,
+          "todayDate": "2026-11-24",
+          "last429At": null
+        }
+      }
+    }
+  },
+  "window5min": {
+    "note": "手动刷新后 5 分钟窗口内的后台 tick（预期 0 个余额请求 / 0 个 app-server）",
+    "windowStart": "13:21:19",
+    "windowEnd": "13:26:13",
+    "newBalanceReqs": [],
+    "appServerSpawns": 0,
+    "panelNow": {
+      "deepseek": {
+        "text": "¥16.06",
+        "title": "余额 ¥16.06",
+        "cls": "member-quota"
+      },
+      "openai": {
+        "text": "5h:20% 周:13%",
+        "title": "Codex 窗口：5h 20%（重置 15:53） · 周 13%（周重置 19:24）",
+        "cls": "member-quota"
+      },
+      "kimi": {
+        "text": "¥9.45",
+        "title": "余额 ¥9.45",
+        "cls": "member-quota"
+      },
+      "gemini": {
+        "text": "估·今0次",
+        "title": "估算 · 今日调用 0 次",
+        "cls": "member-quota"
+      },
+      "doubao": {
+        "text": "估·今3次",
+        "title": "估算 · 今日调用 3 次",
+        "cls": "member-quota"
+      }
+    }
+  }
+}

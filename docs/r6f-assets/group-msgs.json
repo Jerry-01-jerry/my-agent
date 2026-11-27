@@ -1,0 +1,59 @@
+{
+  "ok": true,
+  "result": [
+    {
+      "id": "gmsg-1",
+      "seq": 1,
+      "runId": "prun-1",
+      "kind": "assignment",
+      "authorId": "leader",
+      "text": "负责人 · 第 1 轮 · T1 · @GPT 修复加法并实现乘法及其测试：将 math.js 中的 add 改为返回 a + b，实现返回 a * b 的 multiply，并通过现有 CommonJS 入口导出两者。在 test.js 中导入 multiply，保留原有加法断…",
+      "status": "complete",
+      "planId": "pplan-1",
+      "taskId": "T1"
+    },
+    {
+      "id": "gmsg-2",
+      "seq": 2,
+      "runId": "prun-1",
+      "kind": "assignment",
+      "authorId": "leader",
+      "text": "负责人 · 第 1 轮 · T2 · @deepseek 独立复核代码变更和测试证据：由主进程在发起付费调用前取得用户确认，并在 T1 完成且实际运行 npm test 后提交脱敏快照差异、验收条目、测试输出及真实退出码。核对实现、导出、用例覆盖及退出码，报告具体缺陷或验收缺项。",
+      "status": "complete",
+      "planId": "pplan-1",
+      "taskId": "T2"
+    },
+    {
+      "id": "gmsg-3",
+      "seq": 3,
+      "runId": "prun-1",
+      "kind": "assignment",
+      "authorId": "leader",
+      "text": "负责人 · 第 2 轮 · T1 · @GPT 修正第三个乘法用例：使用 test.js 的现有测试机制，将第三个乘法用例从 multiply(4, 0) === 0 改为 multiply(0, 3) === 0，并同步更新用例标签。保留全部原有加法断言和另外两个乘法用例。写入…",
+      "status": "complete",
+      "planId": "pplan-1",
+      "taskId": "T1"
+    },
+    {
+      "id": "gmsg-4",
+      "seq": 4,
+      "runId": "prun-1",
+      "kind": "assignment",
+      "authorId": "leader",
+      "text": "负责人 · 第 2 轮 · T2 · @deepseek 独立复核测试覆盖和本轮测试证据：仅依据脱敏后的真实 diff 和主进程测试证据进行复核。确认原有加法断言全部保留，test.js 使用现有机制分别断言 multiply(2, 3) === 6、multiply(-2, 3…",
+      "status": "complete",
+      "planId": "pplan-1",
+      "taskId": "T2"
+    },
+    {
+      "id": "gmsg-5",
+      "seq": 5,
+      "runId": "prun-1",
+      "kind": "summary",
+      "authorId": "leader",
+      "text": "【1. 已完成】\n项目：/Users/a1/Desktop/r6-test-proj\n计划：pplan-1 (rev 2) · 运行：prun-1 · 终态：已完成 · 轮数：2/3\n目标：修好 add 并让测试通过，再加一个 multiply 函数和对应测试\n- A1：已验收 …",
+      "status": "complete",
+      "planId": "pplan-1"
+    }
+  ]
+}

@@ -1,0 +1,314 @@
+{
+  "code": "红色鹅卵石-7731",
+  "A": "spc-mwu8didt-e9286467",
+  "B": "spc-mwu8dj00-f3f5b463",
+  "selectA": "SELECTED",
+  "Amembers": {
+    "uiSelected": [
+      "deepseek"
+    ],
+    "persisted": [
+      "deepseek"
+    ]
+  },
+  "Agroup": {
+    "click": "CLICKED",
+    "ms": 3017,
+    "newMessages": [
+      {
+        "kind": "user",
+        "author": "user",
+        "status": "complete",
+        "text": "暗号：红色鹅卵石-7731。请只回复「收到」两个字。",
+        "error": null,
+        "detail": null
+      },
+      {
+        "kind": "reply",
+        "author": "deepseek",
+        "status": "complete",
+        "text": "收到",
+        "error": null,
+        "detail": null
+      }
+    ],
+    "completedRounds": 1,
+    "canContinue": true,
+    "hint": ""
+  },
+  "Asingle": {
+    "pressed": false,
+    "failed": false,
+    "ms": 2117,
+    "sessionId": "ssess-mwu8didu-ca14620f",
+    "newMessages": [
+      {
+        "id": "smsg-mwu8gf14-9d1a813e",
+        "seq": 1,
+        "role": "user",
+        "content": "再记一遍：暗号是红色鹅卵石-7731。只回复「好的」。",
+        "status": "complete",
+        "origin": "project_local",
+        "requestId": "req-ui-mwu8gf11-8et255",
+        "createdAt": 1795496833048
+      },
+      {
+        "id": "smsg-mwu8ggl4-2e08900c",
+        "seq": 2,
+        "role": "assistant",
+        "content": "好的",
+        "status": "complete",
+        "origin": "project_local",
+        "provider": "deepseek",
+        "reason": "这是一条日常请求。",
+        "requestId": "req-ui-mwu8gf11-8et255",
+        "createdAt": 1795496835065
+      }
+    ],
+    "summary": null,
+    "ui": {
+      "steps": [],
+      "metas": [
+        "DeepSeek 回复 · 总调度分给 DeepSeek"
+      ],
+      "errs": [],
+      "sources": 0,
+      "lastBubble": "好的"
+    }
+  },
+  "AsingleState": {
+    "ok": true,
+    "spaceId": "spc-mwu8didt-e9286467",
+    "selectionRevision": 5,
+    "sessionId": "ssess-mwu8didu-ca14620f",
+    "messages": [
+      {
+        "id": "smsg-mwu8gf14-9d1a813e",
+        "seq": 1,
+        "role": "user",
+        "content": "再记一遍：暗号是红色鹅卵石-7731。只回复「好的」。",
+        "status": "complete",
+        "origin": "project_local",
+        "requestId": "req-ui-mwu8gf11-8et255",
+        "createdAt": 1795496833048
+      },
+      {
+        "id": "smsg-mwu8ggl4-2e08900c",
+        "seq": 2,
+        "role": "assistant",
+        "content": "好的",
+        "status": "complete",
+        "origin": "project_local",
+        "provider": "deepseek",
+        "reason": "这是一条日常请求。",
+        "requestId": "req-ui-mwu8gf11-8et255",
+        "createdAt": 1795496835065
+      }
+    ],
+    "summary": null,
+    "busy": false,
+    "bindingWarning": null,
+    "recoveryNotice": null
+  },
+  "selectB": "SELECTED",
+  "BstateOnEnter": {
+    "ui": {
+      "title": "r7-proj-b",
+      "modeSubtitle": "五模型 · 自动分派",
+      "hint": "",
+      "resetDisabled": false,
+      "sendDisabled": false,
+      "boxPlaceholder": "说点什么…（Shift + Enter 换行）",
+      "spaces": [
+        {
+          "id": "casual",
+          "name": "闲聊",
+          "sub": "不绑目录",
+          "active": false,
+          "ops": []
+        },
+        {
+          "id": "spc-mwu8didt-e9286467",
+          "name": "r7-proj-a",
+          "sub": "r7-proj-a",
+          "active": false,
+          "ops": [
+            "改名",
+            "归档"
+          ]
+        },
+        {
+          "id": "spc-mwu8dj00-f3f5b463",
+          "name": "r7-proj-b",
+          "sub": "r7-proj-b",
+          "active": true,
+          "ops": [
+            "改名",
+            "归档"
+          ]
+        }
+      ],
+      "archived": [],
+      "archivedWrapDisplay": "none",
+      "noticeBanner": "none|",
+      "members": [
+        {
+          "id": "deepseek",
+          "availability": "ready",
+          "selected": "false"
+        },
+        {
+          "id": "openai",
+          "availability": "ready",
+          "selected": "false"
+        },
+        {
+          "id": "kimi",
+          "availability": "ready",
+          "selected": "false"
+        },
+        {
+          "id": "gemini",
+          "availability": "ready",
+          "selected": "false"
+        },
+        {
+          "id": "doubao",
+          "availability": "ready",
+          "selected": "false"
+        }
+      ]
+    },
+    "single": 0,
+    "group": 0
+  },
+  "Bsingle": {
+    "pressed": false,
+    "failed": false,
+    "ms": 2112,
+    "sessionId": "ssess-mwu8dj00-b4e0e3f3",
+    "newMessages": [
+      {
+        "id": "smsg-mwu8gh5q-1ba79cb9",
+        "seq": 1,
+        "role": "user",
+        "content": "刚才的暗号是什么？只回答暗号本身；如果你不知道，就只回答「不知道」。",
+        "status": "complete",
+        "origin": "project_local",
+        "requestId": "req-ui-mwu8gh5p-c45xr5",
+        "createdAt": 1795496835806
+      },
+      {
+        "id": "smsg-mwu8gigq-11ee1e38",
+        "seq": 2,
+        "role": "assistant",
+        "content": "不知道",
+        "status": "complete",
+        "origin": "project_local",
+        "provider": "deepseek",
+        "reason": "这是一条日常请求。",
+        "requestId": "req-ui-mwu8gh5p-c45xr5",
+        "createdAt": 1795496837498
+      }
+    ],
+    "summary": null,
+    "ui": {
+      "steps": [],
+      "metas": [
+        "DeepSeek 回复 · 总调度分给 DeepSeek"
+      ],
+      "errs": [],
+      "sources": 0,
+      "lastBubble": "不知道"
+    }
+  },
+  "Bmembers": {
+    "uiSelected": [
+      "deepseek"
+    ],
+    "persisted": [
+      "deepseek"
+    ]
+  },
+  "Bgroup": {
+    "click": "CLICKED",
+    "ms": 3013,
+    "newMessages": [
+      {
+        "kind": "user",
+        "author": "user",
+        "status": "complete",
+        "text": "刚才的暗号是什么？只回答暗号本身；不知道就只回复「不知道」。",
+        "error": null,
+        "detail": null
+      },
+      {
+        "kind": "reply",
+        "author": "deepseek",
+        "status": "complete",
+        "text": "不知道",
+        "error": null,
+        "detail": null
+      }
+    ],
+    "completedRounds": 1,
+    "canContinue": true,
+    "hint": ""
+  },
+  "BwindowTap": [
+    {
+      "t": 1795496835814,
+      "iso": "2026-11-24T05:07:15.814Z",
+      "host": "api.deepseek.com",
+      "path": "/chat/completions",
+      "model": "deepseek-flash",
+      "bytes": 1053,
+      "marker": false
+    },
+    {
+      "t": 1795496836930,
+      "iso": "2026-11-24T05:07:16.930Z",
+      "host": "api.deepseek.com",
+      "path": "/chat/completions",
+      "model": "deepseek-flash",
+      "bytes": 1439,
+      "marker": false
+    },
+    {
+      "t": 1795496841623,
+      "iso": "2026-11-24T05:07:21.623Z",
+      "host": "api.deepseek.com",
+      "path": "/chat/completions",
+      "model": "deepseek-flash",
+      "bytes": 759,
+      "marker": false
+    }
+  ],
+  "BwindowMarkerHits": 0,
+  "BwindowRequests": 3,
+  "backA": "SELECTED",
+  "AsingleAfter": [
+    {
+      "role": "user",
+      "provider": null,
+      "text": "再记一遍：暗号是红色鹅卵石-7731。只回复「好的」。"
+    },
+    {
+      "role": "assistant",
+      "provider": "deepseek",
+      "text": "好的"
+    }
+  ],
+  "AgroupAfter": [
+    {
+      "kind": "user",
+      "author": "user",
+      "text": "暗号：红色鹅卵石-7731。请只回复「收到」两个字。"
+    },
+    {
+      "kind": "reply",
+      "author": "deepseek",
+      "text": "收到"
+    }
+  ]
+}

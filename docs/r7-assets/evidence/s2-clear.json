@@ -1,0 +1,245 @@
+{
+  "selectA": "SELECTED",
+  "aHashBefore": "23340bf43400a93e0046d16af1cb5dc0cc9c76ca57bad9dc5756a86fa0637cea  ./math.js\nbda15de3e78929ae097d5c24c517c98c4e9ba26ec7fa49798f3626d74ee36d8f  ./package.json\nbbe7d5330ae806a6c194c2ac5ae882a50dde15e6f8cb36d09ff269cc213cdf06  ./test.js",
+  "groupBefore": {
+    "sessionId": "gsess-mwu8didu-1f5fc11e",
+    "n": 2
+  },
+  "groupCancel": {
+    "click": "CLICKED",
+    "sessionId": "gsess-mwu8didu-1f5fc11e",
+    "n": 2,
+    "unchanged": true
+  },
+  "groupReset": {
+    "click": "CLICKED",
+    "sessionId": "gsess-mwu8qcez-f7ab5245",
+    "n": 0,
+    "rotated": true,
+    "cleared": true
+  },
+  "singleReset": {
+    "click": "CLICKED",
+    "sessionIdBefore": "ssess-mwu8didu-ca14620f",
+    "sessionIdAfter": "ssess-mwu8qdzr-fe3f4073",
+    "rotated": true,
+    "cleared": true
+  },
+  "aGroupAfterClear": {
+    "ms": 3217,
+    "newMessages": []
+  },
+  "aSingleAfterClear": {
+    "pressed": false,
+    "failed": false,
+    "ms": 1417,
+    "sessionId": "ssess-mwu8qdzr-fe3f4073",
+    "newMessages": [
+      {
+        "id": "smsg-mwu8qhpg-9c30ec26",
+        "seq": 3,
+        "role": "user",
+        "content": "现在告诉我：刚才的暗号是什么？不知道就只回复「不知道」。",
+        "status": "complete",
+        "origin": "project_local",
+        "requestId": "req-ui-mwu8qhpe-mwkog5",
+        "createdAt": 1795497303076
+      },
+      {
+        "id": "smsg-mwu8qioy-fb4803f1",
+        "seq": 4,
+        "role": "assistant",
+        "content": "不知道",
+        "status": "complete",
+        "origin": "project_local",
+        "provider": "deepseek",
+        "reason": "这是一条日常请求。",
+        "requestId": "req-ui-mwu8qhpe-mwkog5",
+        "createdAt": 1795497304354
+      }
+    ],
+    "summary": null,
+    "ui": {
+      "steps": [],
+      "metas": [
+        "DeepSeek 回复 · 总调度分给 DeepSeek",
+        "DeepSeek 回复 · 总调度分给 DeepSeek"
+      ],
+      "errs": [],
+      "sources": 0,
+      "lastBubble": "不知道"
+    }
+  },
+  "aHashAfter": "23340bf43400a93e0046d16af1cb5dc0cc9c76ca57bad9dc5756a86fa0637cea  ./math.js\nbda15de3e78929ae097d5c24c517c98c4e9ba26ec7fa49798f3626d74ee36d8f  ./package.json\nbbe7d5330ae806a6c194c2ac5ae882a50dde15e6f8cb36d09ff269cc213cdf06  ./test.js",
+  "aFilesUnchanged": true,
+  "projectMdExists": false,
+  "selectCasual": "SELECTED",
+  "casualMsg1": {
+    "pressed": false,
+    "failed": false,
+    "ms": 2120,
+    "sessionId": "ssess-mwu8b15e-31d86142",
+    "newMessages": [
+      {
+        "id": "smsg-mwu8qjcb-607c4674",
+        "seq": 1,
+        "role": "user",
+        "content": "在闲聊里记一下：今天的测试编号是 R7D-42。只回复「记下了」。",
+        "status": "complete",
+        "origin": "public",
+        "requestId": "req-ui-mwu8qjca-2cary1",
+        "createdAt": 1795497305195
+      },
+      {
+        "id": "smsg-mwu8qkqj-ebd76978",
+        "seq": 2,
+        "role": "assistant",
+        "content": "记下了",
+        "status": "complete",
+        "origin": "public",
+        "provider": "deepseek",
+        "reason": "这是一条日常请求。",
+        "requestId": "req-ui-mwu8qjca-2cary1",
+        "createdAt": 1795497307003
+      }
+    ],
+    "summary": null,
+    "ui": {
+      "steps": [],
+      "metas": [
+        "DeepSeek 回复 · 总调度分给 DeepSeek"
+      ],
+      "errs": [],
+      "sources": 0,
+      "lastBubble": "记下了"
+    }
+  },
+  "casualReset": {
+    "click": "CLICKED",
+    "rotated": true,
+    "cleared": true
+  },
+  "casualAfterClear": {
+    "pressed": false,
+    "failed": false,
+    "ms": 1447,
+    "sessionId": "ssess-mwu8qkzq-f3e080e7",
+    "newMessages": [
+      {
+        "id": "smsg-mwu8qm5v-a6f8b369",
+        "seq": 1,
+        "role": "user",
+        "content": "我刚才让你记的测试编号是什么？不知道就只回复「不知道」。",
+        "status": "complete",
+        "origin": "public",
+        "requestId": "req-ui-mwu8qm5u-7pm6ts",
+        "createdAt": 1795497308851
+      },
+      {
+        "id": "smsg-mwu8qmzb-8f685eab",
+        "seq": 2,
+        "role": "assistant",
+        "content": "不知道",
+        "status": "complete",
+        "origin": "public",
+        "provider": "deepseek",
+        "reason": "这是一条日常请求。",
+        "requestId": "req-ui-mwu8qm5u-7pm6ts",
+        "createdAt": 1795497309912
+      }
+    ],
+    "summary": null,
+    "ui": {
+      "steps": [],
+      "metas": [
+        "DeepSeek 回复 · 总调度分给 DeepSeek"
+      ],
+      "errs": [],
+      "sources": 0,
+      "lastBubble": "不知道"
+    }
+  },
+  "leader": {
+    "stateBefore": {
+      "spaceId": "casual",
+      "sessionId": "lsess-mwu8b15f-f0566c50",
+      "eventSeq": 0,
+      "selectedLeaderProvider": "auto",
+      "leaderRuntime": null,
+      "config": {
+        "deepseekModel": "deepseek-v4-pro",
+        "preferences": {
+          "code": [
+            "deepseek",
+            "openai",
+            "kimi",
+            "gemini",
+            "doubao"
+          ],
+          "review": [
+            "openai",
+            "deepseek",
+            "kimi",
+            "gemini",
+            "doubao"
+          ],
+          "longDocument": [
+            "kimi",
+            "deepseek",
+            "openai",
+            "gemini",
+            "doubao"
+          ],
+          "research": [
+            "openai",
+            "gemini",
+            "deepseek",
+            "kimi",
+            "doubao"
+          ],
+          "chineseChat": [
+            "doubao",
+            "deepseek",
+            "kimi",
+            "openai",
+            "gemini"
+          ]
+        }
+      },
+      "draft": null,
+      "activeDraft": null,
+      "activePlanRun": null,
+      "lastPlanRun": null,
+      "project": {
+        "selectedFolder": null,
+        "draft": null,
+        "activeDraft": null,
+        "activeRun": null,
+        "lastRun": null
+      },
+      "summary": null,
+      "log": [],
+      "spaceName": "闲聊",
+      "isCasualSpace": true,
+      "bindingWarning": null,
+      "selectionRevision": 14
+    },
+    "draftReady": null,
+    "beforeReset": {
+      "sessionId": "lsess-mwu8b15f-f0566c50",
+      "logN": 2,
+      "draftTitle": "DeepSeek 自我介绍",
+      "hasDraft": true
+    },
+    "reset": {
+      "click": "clicked",
+      "sessionIdRotated": true,
+      "logN": 0,
+      "draftGone": true,
+      "hint": "已清空负责人短期上下文。"
+    },
+    "welcome": {
+      "welcomeBack": true
+    }
+  }
+}

@@ -1,0 +1,16 @@
+{"t":1795496697403,"iso":"2026-11-24T05:04:57.403Z","hook":"chooseFolder","returned":{"filePath":"/Users/a1/Desktop/r7-proj-a","cancelled":false}}
+{"t":1795496698223,"iso":"2026-11-24T05:04:58.223Z","hook":"chooseFolder","returned":{"filePath":"/Users/a1/Desktop/r7-proj-b","cancelled":false}}
+{"t":1795496699618,"iso":"2026-11-24T05:04:59.618Z","hook":"chooseFolder","returned":{"filePath":"/Users/a1/Desktop/r7-proj-a/nested-sub","cancelled":false}}
+{"t":1795496700389,"iso":"2026-11-24T05:05:00.389Z","hook":"chooseFolder","returned":{"filePath":"/Users/a1/Desktop","cancelled":false}}
+{"t":1795496725787,"iso":"2026-11-24T05:05:25.787Z","hook":"chooseFolder","returned":{"filePath":"/Users/a1/Desktop/r7-proj-a/nested-sub","cancelled":false}}
+{"t":1795496736078,"iso":"2026-11-24T05:05:36.078Z","hook":"chooseFolder","returned":{"filePath":"/Users/a1/Desktop/r7-proj-a/nested-sub","cancelled":false}}
+{"t":1795496736949,"iso":"2026-11-24T05:05:36.949Z","hook":"chooseFolder","returned":{"filePath":"/Users/a1/Desktop","cancelled":false}}
+{"t":1795496737712,"iso":"2026-11-24T05:05:37.712Z","hook":"chooseFolder","returned":{"filePath":"/Users/a1/Desktop/r7-proj-a","cancelled":false}}
+{"t":1795497238860,"iso":"2026-11-24T05:13:58.860Z","hook":"chooseFolder","returned":{"filePath":"/Users/a1/Desktop/r7-proj-b","cancelled":false}}
+{"t":1795497238871,"iso":"2026-11-24T05:13:58.871Z","hook":"confirmDialog","choice":true,"title":"恢复已归档项目群","message":"所选目录对应已归档项目群「项目B-改名」，是否恢复该群？","detail":"恢复后将保留原聊天记录、成员设置与 PROJECT.md，不会新建重复群。"}
+{"t":1795497294708,"iso":"2026-11-24T05:14:54.708Z","hook":"confirmDialog","choice":false,"title":"清空群聊上下文","message":"确定清空「r7-proj-a」的群聊短期上下文吗？","detail":"清空只移除该入口的短期聊天记录与摘要，不会删除项目文件、成员设置、撤销快照或 PROJECT.md。"}
+{"t":1795497296218,"iso":"2026-11-24T05:14:56.218Z","hook":"confirmDialog","choice":true,"title":"清空群聊上下文","message":"确定清空「r7-proj-a」的群聊短期上下文吗？","detail":"清空只移除该入口的短期聊天记录与摘要，不会删除项目文件、成员设置、撤销快照或 PROJECT.md。"}
+{"t":1795497298263,"iso":"2026-11-24T05:14:58.263Z","hook":"confirmDialog","choice":true,"title":"清空单聊上下文","message":"确定清空「r7-proj-a」的单聊短期上下文吗？","detail":"清空只移除该入口的短期聊天记录与摘要，不会删除项目文件、成员设置、撤销快照或 PROJECT.md。"}
+{"t":1795497307333,"iso":"2026-11-24T05:15:07.333Z","hook":"confirmDialog","choice":true,"title":"清空单聊上下文","message":"确定清空「闲聊」的单聊短期上下文吗？","detail":"清空只移除该入口的短期聊天记录与摘要，不会删除项目文件、成员设置、撤销快照或 PROJECT.md。"}
+{"t":1795497327606,"iso":"2026-11-24T05:15:27.606Z","hook":"confirmDialog","choice":true,"title":"清空负责人上下文","message":"确定清空「闲聊」的负责人短期上下文吗？","detail":"清空只移除该入口的短期聊天记录与摘要，不会删除项目文件、成员设置、撤销快照或 PROJECT.md。"}
+{"t":1795500037285,"iso":"2026-11-24T06:00:37.285Z","hook":"confirmDialog","choice":true,"title":"清空单聊上下文","message":"确定清空「r7-proj-a」的单聊短期上下文吗？","detail":"清空只移除该入口的短期聊天记录与摘要，不会删除项目文件、成员设置、撤销快照或 PROJECT.md。"}

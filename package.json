@@ -1,0 +1,19 @@
+{
+  "name": "my-agent",
+  "version": "1.0.0",
+  "description": "",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node test/unit.js",
+    "test:integration": "electron test/integration.js",
+    "bakeoff": "node scripts/bakeoff.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "devDependencies": {
+    "electron": "^45.3.2"
+  }
+}

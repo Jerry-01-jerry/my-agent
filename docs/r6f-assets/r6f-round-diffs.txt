@@ -1,0 +1,54 @@
+# R6-F 两轮真实 diff（来源：应用轮前/任务前快照 ~/Library/Application Support/my-agent/backups/6cb55957c0500781/prun-1/*/files）
+
+## 轮前快照哈希（= 原始文件）
+23340bf43400a93e0046d16af1cb5dc0cc9c76ca57bad9dc5756a86fa0637cea  math.js
+a0656db7b7258cf95423c374baf7d036d13e11fde411c39ce3fe83dcde3a9a2c  test.js
+16eeec1dda3271209f197401dc9960b87b0cc0e03a4d7b22a4fab50d7131a6ba  package.json
+
+## 第 1 轮 GPT 写入：pre-round1 → pre-round2
+@@ -1,5 +1,9 @@
+ function add(a, b) {
+-  return a - b; // 故意写错：应为 a + b
++  return a + b;
+ }
+ 
+-module.exports = { add };
++function multiply(a, b) {
++  return a * b;
++}
++
++module.exports = { add, multiply };
+@@ -1,5 +1,5 @@
+ const assert = require('assert');
+-const { add } = require('./math');
++const { add, multiply } = require('./math');
+ 
+ let failed = 0;
+ function check(name, fn) {
+@@ -9,6 +9,9 @@
+ 
+ check('add(2,3) === 5', () => assert.strictEqual(add(2, 3), 5));
+ check('add(-1,1) === 0', () => assert.strictEqual(add(-1, 1), 0));
++check('multiply(2,3) === 6', () => assert.strictEqual(multiply(2, 3), 6));
++check('multiply(-2,3) === -6', () => assert.strictEqual(multiply(-2, 3), -6));
++check('multiply(4,0) === 0', () => assert.strictEqual(multiply(4, 0), 0));
+ 
+ if (failed > 0) {
+   console.log(failed + ' test(s) failed');
+
+## 第 2 轮 GPT 写入：pre-task-T1-r2 → 当前
+@@ -11,7 +11,7 @@
+ check('add(-1,1) === 0', () => assert.strictEqual(add(-1, 1), 0));
+ check('multiply(2,3) === 6', () => assert.strictEqual(multiply(2, 3), 6));
+ check('multiply(-2,3) === -6', () => assert.strictEqual(multiply(-2, 3), -6));
+-check('multiply(4,0) === 0', () => assert.strictEqual(multiply(4, 0), 0));
++check('multiply(0,3) === 0', () => assert.strictEqual(multiply(0, 3), 0));
+ 
+ if (failed > 0) {
+   console.log(failed + ' test(s) failed');
+
+## 最终文件哈希
+4da0696dcd9f68c3a4157dd7ba7cdfbd85f19efb878b4e380af81b13ee65f2d4  math.js
+046f5bdac9a22d85ec3387f7f5cc72df4d4ee2e5f2d7e56393bf0b7d587c3249  test.js
+16eeec1dda3271209f197401dc9960b87b0cc0e03a4d7b22a4fab50d7131a6ba  package.json
+eddf760c4389bb96d4dbdeb541479a9d0e56809dceac0c2931431b709b8337ca  PROJECT.md

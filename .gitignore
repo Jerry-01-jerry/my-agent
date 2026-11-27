@@ -1,0 +1,9 @@
+logs/
+.env
+.env.*
+*.local
+node_modules/
+.DS_Store
+.my-agent/
+*.pem
+*.key

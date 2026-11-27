@@ -1,0 +1,20 @@
+07:00:09.461 REQ GET http://127.0.0.1:9222/json/version model= bodyBytes=0
+07:00:09.647 RES 200 http://127.0.0.1:9222/json/version
+07:01:09.956 REQ POST https://api.deepseek.com/chat/completions model=deepseek-flash bodyBytes=1364
+07:01:10.250 RES 200 https://api.deepseek.com/chat/completions
+07:01:18.169 REQ GET https://api.deepseek.com/user/balance model= bodyBytes=0
+07:01:18.173 REQ GET https://api.moonshot.cn/v1/users/me/balance model= bodyBytes=0
+07:01:18.369 RES 200 https://api.deepseek.com/user/balance
+07:01:18.902 RES 200 https://api.moonshot.cn/v1/users/me/balance
+07:03:03.095 REQ POST https://api.deepseek.com/chat/completions model=deepseek-flash bodyBytes=1685
+07:03:03.218 RES 200 https://api.deepseek.com/chat/completions
+07:08:36.868 REQ GET https://api.deepseek.com/user/balance model= bodyBytes=0
+07:08:36.936 REQ GET https://api.moonshot.cn/v1/users/me/balance model= bodyBytes=0
+07:08:37.045 RES 200 https://api.deepseek.com/user/balance
+07:08:37.324 RES 200 https://api.moonshot.cn/v1/users/me/balance
+07:09:36.275 REQ GET https://api.deepseek.com/user/balance model= bodyBytes=0
+07:09:36.295 REQ GET https://api.moonshot.cn/v1/users/me/balance model= bodyBytes=0
+07:09:36.406 RES 200 https://api.deepseek.com/user/balance
+07:09:36.549 RES 200 https://api.moonshot.cn/v1/users/me/balance
+07:10:51.856 REQ POST https://api.deepseek.com/chat/completions model=deepseek-v4-pro bodyBytes=2194
+07:10:52.036 RES 200 https://api.deepseek.com/chat/completions

@@ -1,0 +1,48 @@
+;; macOS Seatbelt profile for CodeBuddy CLI (codebuddy 2.186.0) — Option (a) filesystem-locked + full outbound network
+;; Note: CodeBuddy 2.186.0 binds and self-connects to an internal ephemeral 127.0.0.1:<random>
+;; port at startup, so strict single-port network-outbound (as in qoder-writer.sb) causes
+;; "connect EPERM 127.0.0.1:<ephemeral>". This profile locks the filesystem strictly to
+;; PROJECT_DIR + read-only auth dir while allowing network (explicitly denying known local
+;; proxy/gateway ports 7897 and 18789 as defense-in-depth, though blocklisting is weaker
+;; than Qoder's strict single-port allowlist).
+
+(version 1)
+(allow default)
+
+;; 1. Default-deny user data, shared temp dirs, and all writes
+(deny file-read* (subpath "/Users"))
+(deny file-read* (subpath "/private/tmp"))
+(deny file-read* (subpath "/private/var/folders"))
+(deny file-write*)
+
+;; 2. Defense-in-depth block on known local proxy/gateway ports (Option a baseline)
+(deny network-outbound (remote ip "localhost:7897"))
+(deny network-outbound (remote ip "localhost:18789"))
+
+;; 3. Minimal metadata traversal (stat/realpath only)
+(allow file-read-metadata
+  (literal "/Users")
+  (literal (param "HOME_DIR"))
+  (literal (string-append (param "HOME_DIR") "/Desktop"))
+  (literal (string-append (param "HOME_DIR") "/Library"))
+  (literal (string-append (param "HOME_DIR") "/Library/Application Support"))
+  (literal (string-append (param "HOME_DIR") "/Library/Application Support/CodeBuddyExtension"))
+  (literal (string-append (param "HOME_DIR") "/Library/Application Support/CodeBuddyExtension/Data"))
+  (literal (string-append (param "HOME_DIR") "/Library/Application Support/CodeBuddyExtension/Data/Public"))
+)
+
+;; 4. Minimal READ-ONLY allowlist for CodeBuddy CLI binary & auth dir
+(allow file-read*
+  (subpath (string-append (param "HOME_DIR") "/.npm-global"))
+  (subpath (string-append (param "HOME_DIR") "/Library/Application Support/CodeBuddyExtension/Data/Public/auth"))
+  (subpath (param "PROJECT_DIR"))
+  (subpath (param "SANDBOX_TMP"))
+)
+
+;; 5. Write allowlist: strictly confirmed PROJECT_DIR + isolated SANDBOX_TMP
+(allow file-write*
+  (subpath (param "PROJECT_DIR"))
+  (subpath (param "SANDBOX_TMP"))
+  (literal "/dev/null")
+  (literal "/dev/dtracehelper")
+)

@@ -1,0 +1,430 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>我的 Agent</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; height: 100vh; display: flex; flex-direction: column;
+    background: #17181a; color: #e8e8ea;
+    font-family: -apple-system, "PingFang SC", sans-serif; font-size: 14px;
+  }
+  header {
+    padding: 13px 20px; border-bottom: 1px solid #2a2c30;
+    font-weight: 600;
+  }
+  header span { color: #8a8f98; font-weight: 400; font-size: 12px; margin-left: 8px; }
+  #banner {
+    display: none; padding: 9px 20px; font-size: 13px;
+    background: #3a2f14; color: #f0c674; border-bottom: 1px solid #4a3c1c;
+  }
+  #banner code { background: #2a2410; padding: 1px 5px; border-radius: 4px; }
+
+  #log {
+    flex: 1; overflow-y: auto; padding: 20px;
+    display: flex; flex-direction: column; gap: 14px;
+  }
+  .msg {
+    max-width: 78%; padding: 10px 14px; border-radius: 12px;
+    line-height: 1.65; white-space: pre-wrap; word-break: break-word;
+  }
+  .me  { align-self: flex-end; background: #2f6feb; color: #fff; border-bottom-right-radius: 4px; }
+  .ai  { align-self: flex-start; background: #23262b; border-bottom-left-radius: 4px; }
+  .err {
+    align-self: flex-start; background: #3a1e1e; color: #ffb4b4;
+    border: 1px solid #5c2b2b; font-size: 13px;
+  }
+  .ai.dim { color: #8a8f98; }
+  /* 打字机效果的细光标，等回答时给个「还在动」的暗示 */
+  .ai.dim::after { content: '▌'; animation: blink 1s steps(1) infinite; }
+  @keyframes blink { 50% { opacity: 0; } }
+  .reply-meta {
+    align-self: flex-start; max-width: 78%; margin-top: -8px; padding-left: 4px;
+    color: #777e88; font-size: 11px; line-height: 1.4;
+  }
+  /* 工具调用记录：小一号、灰一点，不抢回答的位置 */
+  .step {
+    align-self: flex-start; font-size: 12px; color: #7d838c;
+    padding: 2px 4px 2px 0; font-family: ui-monospace, Menlo, monospace;
+  }
+  .step.bad { color: #d98b8b; }
+
+  footer { border-top: 1px solid #2a2c30; padding: 10px 16px 12px; }
+  #provider-row { display: flex; align-items: center; gap: 8px; }
+  #providers { display: flex; flex: 1; flex-wrap: wrap; gap: 6px; }
+  button {
+    height: 46px; padding: 0 20px; border: 0; border-radius: 10px;
+    background: #2f6feb; color: #fff; font: inherit; font-weight: 600; cursor: pointer;
+  }
+  button:disabled { background: #33373d; color: #777; cursor: default; }
+  .provider-btn {
+    height: 30px; padding: 0 11px; border: 1px solid #33373d; border-radius: 7px;
+    background: #1f2226; color: #aeb3bb; font-size: 12px; font-weight: 400;
+  }
+  .provider-btn[aria-pressed="true"] {
+    border-color: #2f6feb; background: #25344d; color: #dbe8ff;
+  }
+  .provider-btn[aria-disabled="true"] { color: #5f646c; background: #1b1d20; }
+  #recheck {
+    flex: none; height: 28px; padding: 0 8px; background: transparent;
+    color: #8a8f98; font-size: 12px; font-weight: 400;
+  }
+  #provider-hint {
+    margin: 7px 0 0; color: #d8b86a; font-size: 12px; line-height: 1.5;
+  }
+  #provider-hint:empty { display: none; }
+  #composer { display: flex; gap: 10px; align-items: flex-end; margin-top: 9px; }
+  textarea {
+    flex: 1; height: 46px; resize: none; padding: 12px 14px;
+    background: #1f2226; color: #e8e8ea;
+    border: 1px solid #33373d; border-radius: 10px;
+    font: inherit; outline: none;
+  }
+  textarea:focus { border-color: #2f6feb; }
+</style>
+</head>
+<body>
+  <header>我的 Agent <span>五模型 · 自动分派</span></header>
+
+  <div id="banner">还没有可用的 AI —— 在项目目录建 <code>.env</code>（复制 <code>.env.example</code> 改一下最快），填入下面任意一个：<code>DEEPSEEK_API_KEY</code> / <code>MOONSHOT_API_KEY</code> / <code>GEMINI_API_KEY</code> / <code>DOUBAO_API_KEY</code>；GPT 走 Codex CLI，在终端 <code>codex login</code> 登录即可。然后点 <code>重新检查</code>。</div>
+
+  <div id="log">
+    <div class="msg ai">窗口通了，桥也通了。下面输入一句话，回车发我。</div>
+  </div>
+
+  <footer>
+    <div id="provider-row">
+      <div id="providers" role="group" aria-label="选择 AI">
+        <button type="button" class="provider-btn" data-provider="auto" aria-pressed="true" aria-disabled="true">自动</button>
+        <button type="button" class="provider-btn" data-provider="deepseek" aria-pressed="false" aria-disabled="true">DeepSeek</button>
+        <button type="button" class="provider-btn" data-provider="openai" aria-pressed="false" aria-disabled="true">GPT</button>
+        <button type="button" class="provider-btn" data-provider="kimi" aria-pressed="false" aria-disabled="true">Kimi</button>
+        <button type="button" class="provider-btn" data-provider="gemini" aria-pressed="false" aria-disabled="true">Gemini</button>
+        <button type="button" class="provider-btn" data-provider="doubao" aria-pressed="false" aria-disabled="true">豆包</button>
+      </div>
+      <button type="button" id="recheck">重新检查</button>
+    </div>
+    <div id="provider-hint" role="status"></div>
+    <div id="composer">
+      <textarea id="box" placeholder="说点什么…（Shift + Enter 换行）"></textarea>
+      <button id="send" disabled>发送</button>
+    </div>
+  </footer>
+
+<script>
+  const log = document.getElementById('log');
+  const box = document.getElementById('box');
+  const send = document.getElementById('send');
+  const recheck = document.getElementById('recheck');
+  const providerHint = document.getElementById('provider-hint');
+  const providerButtons = [...document.querySelectorAll('.provider-btn')];
+
+  const LABELS = { deepseek: 'DeepSeek', openai: 'GPT', kimi: 'Kimi', gemini: 'Gemini', doubao: '豆包' };
+  const ERROR_LABELS = {
+    NO_KEY: '未配置 key', AUTH: 'key 无效', QUOTA: '余额不足', RATE_LIMIT: '被限流',
+    TIMEOUT: '超时', NETWORK: '网络错误', HTTP: '接口错误', BAD_RESPONSE: '响应异常',
+    WEB_UNAVAILABLE: '搜索不可用', CANCELLED: '已取消',
+    CLI_NOT_FOUND: '找不到 Codex CLI', CLI_FAILED: 'Codex 执行失败', TOOLS_UNSUPPORTED: '无法调用文件工具',
+  };
+
+  // 完整对话存在这里，每次整段发给模型 —— 它本身不记事，是我们在帮它记
+  const history = [];
+  let selection = 'auto';
+  let providerStatus = [];
+  let isSending = false;
+  let activeRequestId = null;
+  let activeStreamId = null;
+
+  // 当前这一轮那个「思考中…」的气泡。工具记录要插在它前面，
+  // 不然会变成「答案在上、过程在下」这种反着来的顺序。
+  let pendingEl = null;
+
+  // 「正在分给 X…」状态行的 DOM 节点。回复完成后要把它改成「已分给 X」，
+  // 否则这条状态行会一直挂在那儿，看着像还没分完。
+  let routingStepEl = null;
+
+  function label(id) {
+    return LABELS[id] || id;
+  }
+
+  // GPT 走 Codex CLI 没有 key：AUTH 对它是「未登录」，不能显示成「key 无效」。
+  function errorLabel(id, code) {
+    const p = provider(id);
+    if (code === 'AUTH' && p && p.authKind === 'cli') return '未登录 Codex';
+    return ERROR_LABELS[code] || code || '不可用';
+  }
+
+  function provider(id) {
+    return providerStatus.find((p) => p.id === id);
+  }
+
+  // unknown 不置灰：CLI 状态查询超时或无法判断时，仍允许用户尝试。
+  function providerAvailable(id) {
+    const p = provider(id === 'auto' ? 'deepseek' : id);
+    return Boolean(p && (p.availability === 'ready' || p.availability === 'unknown'));
+  }
+
+  function anyProviderAvailable() {
+    return providerStatus.some((p) => p.availability === 'ready' || p.availability === 'unknown');
+  }
+
+  function refreshProviders() {
+    for (const button of providerButtons) {
+      const id = button.dataset.provider;
+      const available = providerAvailable(id);
+      button.setAttribute('aria-pressed', String(selection === id));
+      button.setAttribute('aria-disabled', String(!available));
+      if (id === 'auto') {
+        button.title = available ? '由 DeepSeek 总调度自动分派' : '自动分派需要 DEEPSEEK_API_KEY';
+      } else {
+        const p = provider(id);
+        if (p && p.availability === 'unknown') button.title = label(id) + ' 状态未知，可尝试使用';
+        else if (available) button.title = '手动选择 ' + label(id);
+        else if (p && p.authKind === 'cli') button.title = '在终端运行 codex login';
+        else button.title = '未配置 ' + ((p && p.keyEnv) || 'API key');
+      }
+    }
+  }
+
+  function refreshComposer() {
+    const anyAvailable = anyProviderAvailable();
+    const available = providerAvailable(selection);
+    document.getElementById('banner').style.display = anyAvailable ? 'none' : 'block';
+    box.disabled = !anyAvailable || !available;
+    send.disabled = isSending || !anyAvailable || !available;
+    recheck.disabled = isSending;
+    if (!anyAvailable) {
+      box.placeholder = '先配置一个 API key 或登录 Codex CLI';
+    } else if (!available) {
+      box.placeholder = '当前 AI 不可用，请换一个或重新检查';
+    } else {
+      box.placeholder = '说点什么…（Shift + Enter 换行）';
+    }
+  }
+
+  function showProviderHint(id) {
+    if (id === 'auto') {
+      providerHint.textContent = '自动分派需要 DeepSeek，请在项目目录的 .env 填写 DEEPSEEK_API_KEY，然后点“重新检查”。';
+      return;
+    }
+    const p = provider(id);
+    if (p && p.authKind === 'cli') {
+      providerHint.textContent = p.error === 'CLI_NOT_FOUND'
+        ? '找不到 Codex CLI，请先安装，再在终端运行 codex login，然后点“重新检查”。'
+        : 'GPT 不可用，请在终端运行 codex login（选 Sign in with ChatGPT），然后点“重新检查”。';
+      return;
+    }
+    providerHint.textContent = label(id) + ' 未配置，请在项目目录的 .env 填写 ' +
+      ((p && p.keyEnv) || '对应 API key') + '，然后点“重新检查”。';
+  }
+
+  for (const button of providerButtons) {
+    button.addEventListener('click', () => {
+      const id = button.dataset.provider;
+      if (!providerAvailable(id)) {
+        showProviderHint(id);
+        return;
+      }
+      selection = id;
+      providerHint.textContent = '';
+      refreshProviders();
+      refreshComposer();
+      box.focus();
+    });
+  }
+
+  function bubble(cls, text) {
+    const div = document.createElement('div');
+    div.className = 'msg ' + cls;
+    div.textContent = text;
+    log.appendChild(div);
+    log.scrollTop = log.scrollHeight;
+    return div;
+  }
+
+  function addStep(text, bad = false) {
+    const div = document.createElement('div');
+    div.className = 'step' + (bad ? ' bad' : '');
+    div.textContent = text;
+    if (pendingEl && pendingEl.parentNode === log) log.insertBefore(div, pendingEl);
+    else log.appendChild(div);
+    log.scrollTop = log.scrollHeight;
+    return div;
+  }
+
+  function addReplyMeta(res, requestSelection) {
+    const div = document.createElement('div');
+    div.className = 'reply-meta';
+    if (res.fallback) {
+      div.textContent = label(res.provider) + ' 回复 · ' + label(res.fallback.from) + ' ' +
+        errorLabel(res.fallback.from, res.fallback.error) + '，已回退';
+    } else if (requestSelection === 'auto') {
+      div.textContent = label(res.provider) + ' 回复 · 总调度分给 ' + label(res.provider);
+    } else {
+      div.textContent = label(res.provider) + ' 回复 · 手动选择';
+    }
+    log.appendChild(div);
+    log.scrollTop = log.scrollHeight;
+  }
+
+  function newRequestId() {
+    return 'req-ui-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+  }
+
+  async function ask() {
+    const text = box.value.trim();
+    if (!text || isSending || !providerAvailable(selection)) return;
+
+    box.value = '';
+    bubble('me', text);
+    history.push({ role: 'user', content: text });
+
+    const requestId = newRequestId();
+    const requestSelection = selection;
+    activeRequestId = requestId;
+    activeStreamId = null;
+    isSending = true;
+    refreshComposer();
+    const pending = bubble('ai dim', '思考中…');
+    pendingEl = pending;
+
+    try {
+      let res;
+      try {
+        res = await window.api.chat(history, requestSelection, requestId);
+      } catch (e) {
+        res = { ok: false, error: 'IPC', detail: String(e) };
+      }
+
+      if (res.ok) {
+        pending.className = 'msg ai';
+        pending.textContent = res.text;
+        addReplyMeta(res, requestSelection);
+        history.push({ role: 'assistant', content: res.text });
+      } else {
+        pending.remove();
+        history.pop(); // 失败的这一轮不留进历史，免得下次带着坏上下文
+        showError(res);
+      }
+    } finally {
+      activeRequestId = null;
+      activeStreamId = null;
+      pendingEl = null;
+      // 回复完成（无论成功还是失败）：把「正在分给 X…」改成「已分给 X」，
+      // 别再挂着「正在」两个字让人以为还在干活。
+      if (routingStepEl && routingStepEl.parentNode === log) {
+        routingStepEl.textContent = routingStepEl.textContent
+          .replace('正在分给 ', '已分给 ')
+          .replace('…', '');
+      }
+      routingStepEl = null;
+      isSending = false;
+      refreshComposer();
+      box.focus();
+    }
+  }
+
+  function showError(res) {
+    const detailText = typeof res.detail === 'string' ? res.detail : JSON.stringify(res.detail || '');
+    const detail = detailText ? '\n' + detailText.slice(0, 300) : '';
+    const p = provider(res.provider);
+    if (res.error === 'NO_KEY') {
+      const keyEnv = (p && p.keyEnv) || '对应 API key';
+      bubble('err',
+        '没找到 API key。请在项目目录的 .env 填写：\n' +
+        keyEnv + '=你的key\n\n' +
+        '存好后点“重新检查”，不用在界面里粘贴 key。'
+      );
+    } else if (res.error === 'AUTH') {
+      bubble('err', p && p.authKind === 'cli'
+        ? 'Codex 未登录或登录已失效。请在终端运行 codex login 后重试。'
+        : 'key 无效。请检查 .env 里的 key 是否完整、前后有没有多余空格。');
+    } else if (res.error === 'QUOTA') {
+      bubble('err', '余额或额度不足。请检查当前 AI 的账户额度。');
+    } else if (res.error === 'RATE_LIMIT') {
+      bubble('err', '请求太密被限流（429）。等十几秒再发。');
+    } else if (res.error === 'CLI_NOT_FOUND') {
+      bubble('err', '找不到 Codex CLI。请先安装，再在终端运行 codex login。');
+    } else if (res.error === 'CLI_FAILED') {
+      bubble('err', 'Codex 执行失败。请检查终端中的 Codex 是否可用，然后重试。' + detail);
+    } else if (res.error === 'TOOLS_UNSUPPORTED') {
+      bubble('err', 'GPT 的 Codex CLI 模式不支持文件工具，请改用 DeepSeek 处理本地文件。');
+    } else if (res.error === 'NETWORK') {
+      bubble('err', '连不上当前 AI 的接口。检查网络或代理设置。\n' + (res.detail || ''));
+    } else {
+      bubble('err', '出错了：' + (ERROR_LABELS[res.error] || res.error) + detail);
+    }
+  }
+
+  // 读取五家可用状态；unavailable 置灰，ready / unknown 都允许选择。
+  async function checkProviders() {
+    try {
+      providerStatus = await window.api.getProviderStatus();
+    } catch (e) {
+      providerHint.textContent = '读取 AI 配置失败：' + String(e);
+      return;
+    }
+    refreshProviders();
+    refreshComposer();
+    const anyAvailable = anyProviderAvailable();
+    if (anyAvailable && !providerAvailable(selection)) showProviderHint(selection);
+    else providerHint.textContent = '';
+    if (anyAvailable && providerAvailable(selection)) box.focus();
+  }
+  recheck.onclick = checkProviders;
+  checkProviders();
+
+  // 只接收本轮、本次流的内容；回退后旧模型的残字不会混进新回答。
+  window.api.onChunk((chunk) => {
+    if (!pendingEl || chunk.requestId !== activeRequestId || chunk.streamId !== activeStreamId) return;
+    if (pendingEl.classList.contains('dim')) {
+      pendingEl.classList.remove('dim');
+      pendingEl.textContent = '';
+    }
+    pendingEl.textContent += chunk.text;
+    log.scrollTop = log.scrollHeight;
+  });
+
+  window.api.onStatus((status) => {
+    if (!pendingEl || status.requestId !== activeRequestId) return;
+    if (status.type === 'routing') {
+      routingStepEl = addStep('正在分给 ' + label(status.provider) + '…');
+    } else if (status.type === 'notice') {
+      addStep(status.reason || '提示');
+    } else if (status.type === 'fallback') {
+      activeStreamId = null;
+      pendingEl.className = 'msg ai dim';
+      pendingEl.textContent = '思考中…';
+      addStep(label(status.from) + ' ' + errorLabel(status.from, status.error) +
+        '，已回退 ' + label(status.to));
+    } else if (status.type === 'stream-start') {
+      activeStreamId = status.streamId;
+      pendingEl.className = 'msg ai dim';
+      pendingEl.textContent = '思考中…';
+    }
+  });
+
+  // 主进程每干完一件工具活就推一条过来，直接贴在对话里
+  window.api.onStep((step) => {
+    if (step.requestId !== activeRequestId) return;
+    addStep('工具 ' + step.name + ' · ' + step.summary, !step.ok);
+  });
+
+  send.onclick = ask;
+
+  // 回车发，Shift+回车换行 —— 聊天输入的肌肉记忆
+  box.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      ask();
+    }
+  });
+
+  refreshProviders();
+  refreshComposer();
+  box.focus();
+</script>
+</body>
+</html>

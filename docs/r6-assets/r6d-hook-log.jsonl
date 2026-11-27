@@ -1,0 +1,11 @@
+{"t":"2026-11-23T14:26:31.042Z","hook":"chooseFolder","returned":{"filePath":"/Users/a1"}}
+{"t":"2026-11-23T14:26:32.272Z","hook":"chooseFolder","returned":{"filePath":"/Users/a1"}}
+{"t":"2026-11-23T14:26:32.332Z","hook":"chooseFolder","returned":{"filePath":"/Users/a1/Desktop/my-agent"}}
+{"t":"2026-11-23T14:26:33.565Z","hook":"chooseFolder","returned":{"filePath":"/Users/a1/Desktop/my-agent"}}
+{"t":"2026-11-23T14:26:33.632Z","hook":"chooseFolder","returned":{"filePath":"/Users/a1/.ssh"}}
+{"t":"2026-11-23T14:26:34.850Z","hook":"chooseFolder","returned":{"filePath":"/Users/a1/.ssh"}}
+{"t":"2026-11-23T14:26:41.881Z","hook":"chooseFolder","returned":{"filePath":"/Users/a1/Desktop/r6-test-proj"}}
+{"t":"2026-11-23T14:26:43.110Z","hook":"chooseFolder","returned":{"filePath":"/Users/a1/Desktop/r6-test-proj"}}
+{"t":"2026-11-23T14:32:51.699Z","hook":"confirmDialog","decision":true,"info":{"title":"确认撤销本轮改动","message":"将恢复 1 个文件并移除 0 个本轮新增文件","detail":"恢复：math.js"}}
+{"t":"2026-11-23T14:34:43.964Z","hook":"chooseFolder","returned":{"filePath":"/Users/a1/Desktop/r6-test-env"}}
+{"t":"2026-11-23T14:34:45.231Z","hook":"chooseFolder","returned":{"filePath":"/Users/a1/Desktop/r6-test-env"}}

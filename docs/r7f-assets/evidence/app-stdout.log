@@ -1,0 +1,9 @@
+
+> my-agent@1.0.0 start
+> electron . --remote-debugging-port=9222 --inspect=9229
+
+Debugger listening on ws://127.0.0.1:9229/f0938c95-2a1a-443a-a1d3-2053144b441d
+For help, see: https://nodejs.org/learn/getting-started/debugging
+
+DevTools listening on ws://127.0.0.1:9222/devtools/browser/261b35a4-681e-4d8c-ad77-04e15f89d799
+/Users/a1/Desktop/my-agent/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron exited with signal SIGTERM

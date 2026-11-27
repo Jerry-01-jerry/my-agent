@@ -1,0 +1,403 @@
+23:20:25 no matching processes
+23:20:27 no matching processes
+23:20:29 no matching processes
+23:20:31 no matching processes
+23:20:33 no matching processes
+23:20:35 no matching processes
+23:20:37 no matching processes
+23:20:39 no matching processes
+23:20:41 no matching processes
+23:20:44 no matching processes
+23:20:46 no matching processes
+23:20:48 no matching processes
+23:20:50 no matching processes
+23:20:52 no matching processes
+23:20:54 no matching processes
+23:20:56 no matching processes
+23:20:58 no matching processes
+23:21:00 no matching processes
+23:21:02 no matching processes
+23:21:04 no matching processes
+23:21:06 no matching processes
+23:21:08 no matching processes
+23:21:10 no matching processes
+23:21:12 no matching processes
+23:21:14 no matching processes
+23:21:16 no matching processes
+23:21:18 no matching processes
+23:21:21 no matching processes
+23:21:23 no matching processes
+23:21:25 no matching processes
+23:21:27 pid=9217 ppid=8695 etime=00:02 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-on
+23:21:29 pid=9217 ppid=8695 etime=00:04 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-on
+23:21:31 pid=9217 ppid=8695 etime=00:06 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-on
+23:21:33 pid=9217 ppid=8695 etime=00:08 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-on
+23:21:35 pid=9217 ppid=8695 etime=00:10 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-on
+23:21:37 pid=9217 ppid=8695 etime=00:12 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-on
+23:21:39 pid=9217 ppid=8695 etime=00:14 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-on
+23:21:41 pid=9217 ppid=8695 etime=00:16 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-on
+23:21:43 pid=9217 ppid=8695 etime=00:18 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-on
+23:21:45 pid=9217 ppid=8695 etime=00:20 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-on
+23:21:47 pid=9217 ppid=8695 etime=00:23 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-on
+23:21:50 pid=9217 ppid=8695 etime=00:25 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-on
+23:21:52 pid=9217 ppid=8695 etime=00:27 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-on
+23:21:54 pid=9217 ppid=8695 etime=00:29 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-on
+23:21:56 pid=9217 ppid=8695 etime=00:31 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-on
+23:21:58 pid=9217 ppid=8695 etime=00:33 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-on
+23:22:00 no matching processes
+23:22:02 no matching processes
+23:22:04 no matching processes
+23:22:06 no matching processes
+23:22:08 no matching processes
+23:22:10 no matching processes
+23:22:12 no matching processes
+23:22:14 no matching processes
+23:22:16 no matching processes
+23:22:18 no matching processes
+23:22:21 no matching processes
+23:22:23 no matching processes
+23:22:25 no matching processes
+23:22:27 no matching processes
+23:22:29 no matching processes
+23:22:31 no matching processes
+23:22:33 no matching processes
+23:22:35 no matching processes
+23:22:37 no matching processes
+23:22:39 no matching processes
+23:22:41 no matching processes
+23:22:43 no matching processes
+23:22:45 no matching processes
+23:22:47 no matching processes
+23:22:49 no matching processes
+23:22:51 no matching processes
+23:22:53 no matching processes
+23:22:56 pid=10200 ppid=8695 etime=00:01 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox workspa
+23:22:58 pid=10200 ppid=8695 etime=00:03 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox workspa
+23:23:00 pid=10200 ppid=8695 etime=00:05 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox workspa
+23:23:02 pid=10200 ppid=8695 etime=00:07 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox workspa
+23:23:04 pid=10200 ppid=8695 etime=00:09 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox workspa
+23:23:06 pid=10200 ppid=8695 etime=00:11 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox workspa
+23:23:08 pid=10200 ppid=8695 etime=00:13 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox workspa
+23:23:10 pid=10200 ppid=8695 etime=00:15 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox workspa
+23:23:12 pid=10200 ppid=8695 etime=00:17 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox workspa
+23:23:14 pid=10200 ppid=8695 etime=00:19 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox workspa
+23:23:16 pid=10200 ppid=8695 etime=00:21 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox workspa
+23:23:18 pid=10200 ppid=8695 etime=00:23 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox workspa
+23:23:20 pid=10200 ppid=8695 etime=00:25 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox workspa
+23:23:22 pid=10200 ppid=8695 etime=00:28 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox workspa
+23:23:25 no matching processes
+23:23:27 no matching processes
+23:23:29 no matching processes
+23:23:31 no matching processes
+23:23:33 no matching processes
+23:23:35 no matching processes
+23:23:37 no matching processes
+23:23:39 no matching processes
+23:23:41 no matching processes
+23:23:43 no matching processes
+23:23:45 no matching processes
+23:23:47 no matching processes
+23:23:49 no matching processes
+23:23:51 no matching processes
+23:23:53 no matching processes
+23:23:55 no matching processes
+23:23:57 no matching processes
+23:24:00 no matching processes
+23:24:02 no matching processes
+23:24:04 no matching processes
+23:24:06 pid=11211 ppid=8695 etime=00:02 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-on
+23:24:08 pid=11211 ppid=8695 etime=00:04 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-on
+23:24:10 pid=11211 ppid=8695 etime=00:06 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-on
+23:24:12 pid=11211 ppid=8695 etime=00:08 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-on
+23:24:14 pid=11211 ppid=8695 etime=00:10 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-on
+23:24:16 pid=11211 ppid=8695 etime=00:12 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-on
+23:24:18 pid=11211 ppid=8695 etime=00:14 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-on
+23:24:20 pid=11211 ppid=8695 etime=00:16 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-on
+23:24:22 pid=11211 ppid=8695 etime=00:18 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-on
+23:24:24 pid=11211 ppid=8695 etime=00:20 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-on
+23:24:26 pid=11697 ppid=8695 etime=00:02 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox workspa
+23:24:29 pid=11697 ppid=8695 etime=00:04 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox workspa
+23:24:31 pid=11697 ppid=8695 etime=00:06 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox workspa
+23:24:33 pid=11697 ppid=8695 etime=00:08 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox workspa
+23:24:35 pid=11697 ppid=8695 etime=00:10 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox workspa
+23:24:37 pid=11697 ppid=8695 etime=00:12 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox workspa
+23:24:39 pid=11697 ppid=8695 etime=00:14 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox workspa
+23:24:41 pid=11697 ppid=8695 etime=00:16 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox workspa
+23:24:43 pid=11697 ppid=8695 etime=00:18 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox workspa
+23:24:45 pid=11697 ppid=8695 etime=00:20 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox workspa
+23:24:47 pid=11697 ppid=8695 etime=00:22 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox workspa
+23:24:49 pid=11697 ppid=8695 etime=00:24 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox workspa
+23:24:51 pid=11697 ppid=8695 etime=00:26 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox workspa
+23:24:53 pid=11697 ppid=8695 etime=00:28 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox workspa
+23:24:56 no matching processes
+23:24:58 no matching processes
+23:25:00 no matching processes
+23:25:02 no matching processes
+23:25:04 no matching processes
+23:25:06 no matching processes
+23:25:08 no matching processes
+23:25:10 no matching processes
+23:25:12 no matching processes
+23:25:14 no matching processes
+23:25:16 no matching processes
+23:25:18 no matching processes
+23:25:20 no matching processes
+23:25:22 no matching processes
+23:25:24 no matching processes
+23:25:26 no matching processes
+23:25:28 no matching processes
+23:25:30 no matching processes
+23:25:33 no matching processes
+23:25:35 no matching processes
+23:25:37 no matching processes
+23:25:39 no matching processes
+23:25:41 no matching processes
+23:25:43 no matching processes
+23:25:45 no matching processes
+23:25:47 no matching processes
+23:25:49 no matching processes
+23:25:51 no matching processes
+23:25:53 no matching processes
+23:25:55 no matching processes
+23:25:57 no matching processes
+23:25:59 no matching processes
+23:26:01 no matching processes
+23:26:03 no matching processes
+23:26:05 no matching processes
+23:26:07 no matching processes
+23:26:09 no matching processes
+23:26:12 no matching processes
+23:26:14 no matching processes
+23:26:16 no matching processes
+23:26:18 no matching processes
+23:26:20 no matching processes
+23:26:22 no matching processes
+23:26:24 no matching processes
+23:26:26 no matching processes
+23:26:28 no matching processes
+23:26:30 no matching processes
+23:26:32 no matching processes
+23:26:34 no matching processes
+23:26:36 no matching processes
+23:26:38 no matching processes
+23:26:40 no matching processes
+23:26:42 no matching processes
+23:26:44 no matching processes
+23:26:46 no matching processes
+23:26:49 no matching processes
+23:26:51 no matching processes
+23:26:53 no matching processes
+23:26:55 no matching processes
+23:26:57 no matching processes
+23:26:59 no matching processes
+23:27:01 no matching processes
+23:27:03 no matching processes
+23:27:05 no matching processes
+23:27:07 no matching processes
+23:27:09 no matching processes
+23:27:11 no matching processes
+23:27:13 no matching processes
+23:27:15 no matching processes
+23:27:17 no matching processes
+23:27:19 no matching processes
+23:27:21 no matching processes
+23:27:23 no matching processes
+23:27:25 no matching processes
+23:27:28 no matching processes
+23:27:30 no matching processes
+23:27:32 no matching processes
+23:27:34 no matching processes
+23:27:36 no matching processes
+23:27:38 no matching processes
+23:27:40 no matching processes
+23:27:42 no matching processes
+23:27:44 no matching processes
+23:27:46 no matching processes
+23:27:48 no matching processes
+23:27:50 no matching processes
+23:27:52 no matching processes
+23:27:54 no matching processes
+23:27:56 no matching processes
+23:27:58 no matching processes
+23:28:00 no matching processes
+23:28:02 no matching processes
+23:28:04 no matching processes
+23:28:07 no matching processes
+23:28:09 no matching processes
+23:28:11 no matching processes
+23:28:13 no matching processes
+23:28:15 no matching processes
+23:28:17 no matching processes
+23:28:19 no matching processes
+23:28:21 no matching processes
+23:28:23 no matching processes
+23:28:25 no matching processes
+23:28:27 no matching processes
+23:28:29 no matching processes
+23:28:31 no matching processes
+23:28:33 no matching processes
+23:28:35 no matching processes
+23:28:37 no matching processes
+23:28:39 no matching processes
+23:28:41 no matching processes
+23:28:44 no matching processes
+23:28:46 no matching processes
+23:28:48 no matching processes
+23:28:50 no matching processes
+23:28:52 no matching processes
+23:28:54 no matching processes
+23:28:56 no matching processes
+23:28:58 no matching processes
+23:29:00 no matching processes
+23:29:02 no matching processes
+23:29:04 no matching processes
+23:29:06 no matching processes
+23:29:08 no matching processes
+23:29:10 no matching processes
+23:29:12 no matching processes
+23:29:14 no matching processes
+23:29:17 no matching processes
+23:29:19 no matching processes
+23:29:21 no matching processes
+23:29:23 no matching processes
+23:29:25 no matching processes
+23:29:27 no matching processes
+23:29:29 no matching processes
+23:29:31 no matching processes
+23:29:33 no matching processes
+23:29:35 no matching processes
+23:29:37 no matching processes
+23:29:39 no matching processes
+23:29:41 no matching processes
+23:29:43 no matching processes
+23:29:45 no matching processes
+23:29:48 no matching processes
+23:29:50 no matching processes
+23:29:52 no matching processes
+23:29:54 no matching processes
+23:29:56 no matching processes
+23:29:58 no matching processes
+23:30:00 no matching processes
+23:30:02 no matching processes
+23:30:04 no matching processes
+23:30:06 no matching processes
+23:30:08 no matching processes
+23:30:10 no matching processes
+23:30:12 no matching processes
+23:30:14 no matching processes
+23:30:16 no matching processes
+23:30:18 no matching processes
+23:30:21 no matching processes
+23:30:23 no matching processes
+23:30:25 no matching processes
+23:30:27 no matching processes
+23:30:29 no matching processes
+23:30:31 no matching processes
+23:30:33 no matching processes
+23:30:35 no matching processes
+23:30:37 no matching processes
+23:30:39 no matching processes
+23:30:41 no matching processes
+23:30:43 no matching processes
+23:30:45 no matching processes
+23:30:47 no matching processes
+23:30:49 no matching processes
+23:30:52 no matching processes
+23:30:54 no matching processes
+23:30:56 no matching processes
+23:30:58 no matching processes
+23:31:00 no matching processes
+23:31:02 no matching processes
+23:31:04 no matching processes
+23:31:06 no matching processes
+23:31:08 no matching processes
+23:31:10 no matching processes
+23:31:12 no matching processes
+23:31:14 no matching processes
+23:31:16 no matching processes
+23:31:18 no matching processes
+23:31:20 no matching processes
+23:31:22 no matching processes
+23:31:24 no matching processes
+23:31:27 no matching processes
+23:31:29 no matching processes
+23:31:31 no matching processes
+23:31:33 no matching processes
+23:31:35 no matching processes
+23:31:37 pid=14985 ppid=8695 etime=00:01 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable sh
+23:31:39 pid=14985 ppid=8695 etime=00:03 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable sh
+23:31:41 pid=14985 ppid=8695 etime=00:05 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable sh
+23:31:43 pid=14985 ppid=8695 etime=00:07 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable sh
+23:31:45 pid=14985 ppid=8695 etime=00:09 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable sh
+23:31:47 pid=14985 ppid=8695 etime=00:11 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable sh
+23:31:49 pid=14985 ppid=8695 etime=00:13 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable sh
+23:31:51 no matching processes
+23:31:53 no matching processes
+23:31:56 no matching processes
+23:31:58 no matching processes
+23:32:00 no matching processes
+23:32:02 no matching processes
+23:32:04 no matching processes
+23:32:06 no matching processes
+23:32:08 no matching processes
+23:32:10 no matching processes
+23:32:12 no matching processes
+23:32:14 no matching processes
+23:32:16 no matching processes
+23:32:18 no matching processes
+23:32:20 no matching processes
+23:32:22 no matching processes
+23:32:24 no matching processes
+23:32:26 no matching processes
+23:32:29 no matching processes
+23:32:31 no matching processes
+23:32:33 no matching processes
+23:32:35 no matching processes
+23:32:37 no matching processes
+23:32:39 no matching processes
+23:32:41 no matching processes
+23:32:43 no matching processes
+23:32:45 no matching processes
+23:32:47 no matching processes
+23:32:49 no matching processes
+23:32:51 no matching processes
+23:32:53 no matching processes
+23:32:55 no matching processes
+23:32:57 no matching processes
+23:32:59 no matching processes
+23:33:01 no matching processes
+23:33:04 no matching processes
+23:33:06 no matching processes
+23:33:08 no matching processes
+23:33:10 no matching processes
+23:33:12 no matching processes
+23:33:14 no matching processes
+23:33:16 no matching processes
+23:33:18 no matching processes
+23:33:20 no matching processes
+23:33:22 no matching processes
+23:33:24 pid=15803 ppid=8695 etime=00:00 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable sh
+23:33:26 pid=15803 ppid=8695 etime=00:02 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable sh
+23:33:28 pid=15803 ppid=8695 etime=00:04 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable sh
+23:33:30 pid=15803 ppid=8695 etime=00:06 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable sh
+23:33:32 pid=15803 ppid=8695 etime=00:08 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable sh
+23:33:35 pid=15803 ppid=8695 etime=00:11 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable sh
+23:33:37 no matching processes
+23:33:39 pid=16059 ppid=8695 etime=00:01 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable sh
+23:33:41 pid=16059 ppid=8695 etime=00:03 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable sh
+23:33:43 pid=16059 ppid=8695 etime=00:05 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable sh
+23:33:45 pid=16059 ppid=8695 etime=00:07 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable sh
+23:33:47 pid=16059 ppid=8695 etime=00:09 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable sh
+23:33:49 pid=16264 ppid=8695 etime=00:01 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable sh
+23:33:51 pid=16264 ppid=8695 etime=00:03 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable sh
+23:33:53 pid=16264 ppid=8695 etime=00:05 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable sh
+23:33:55 pid=16264 ppid=8695 etime=00:07 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable sh
+23:33:57 pid=16264 ppid=8695 etime=00:09 cmd=/Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable sh
+23:33:59 no matching processes
+23:34:02 no matching processes
+23:34:04 no matching processes
+23:34:06 no matching processes
+23:34:08 no matching processes
+23:34:10 no matching processes
+23:34:12 no matching processes
+23:34:14 no matching processes

@@ -1,0 +1,65 @@
+;; macOS Seatbelt profile for Qoder CLI (qoderclicn 1.1.96) — R9-A feasibility spike
+;; Usage:
+;;   /usr/bin/sandbox-exec -f scripts/sandbox/qoder-writer.sb \
+;;     -D HOME_DIR=/Users/<user> \
+;;     -D PROJECT_DIR=/realpath/to/project \
+;;     -D SANDBOX_TMP=/realpath/to/temp \
+;;     -D PROXY_PORT=<ephemeral_localhost_port> \
+;;     /Users/<user>/.local/bin/qoderclicn ...
+;;
+;; Security properties:
+;; - Denies all reads under /Users, /private/tmp, /private/var/folders by default
+;;   (blocks home markers, ~/.ssh, ~/.codex, other projects, my-agent/.env, Keychains).
+;; - Denies all writes globally by default; allows writes ONLY to PROJECT_DIR,
+;;   per-run SANDBOX_TMP, /dev/null, and /dev/dtracehelper.
+;; - Denies all network globally by default; allows outbound TCP ONLY to
+;;   localhost:<PROXY_PORT> (host-side domain-filtering proxy). Direct internet,
+;;   DNS, Clash (127.0.0.1:7897), and other local ports (e.g. 18789) are blocked.
+;; - Grants minimal READ-ONLY access to Qoder CLI install & auth dirs under ~/.qoder-cn
+;;   (discovered via macOS sandbox violation logs; zero write permission to ~/.qoder-cn).
+
+(version 1)
+(allow default)
+
+;; 1. Default-deny user data, shared temp dirs, all writes, and all network
+(deny file-read* (subpath "/Users"))
+(deny file-read* (subpath "/private/tmp"))
+(deny file-read* (subpath "/private/var/folders"))
+(deny file-write*)
+(deny network*)
+
+;; 2. Port-locked localhost proxy ONLY (blocks 127.0.0.1:7897, 18789, direct IPs, raw DNS)
+(allow network-outbound
+  (remote ip (string-append "localhost:" (param "PROXY_PORT")))
+)
+
+;; 3. Minimal metadata traversal (stat/realpath only; cannot readdir /Users or HOME)
+(allow file-read-metadata
+  (literal "/Users")
+  (literal (param "HOME_DIR"))
+  (literal (string-append (param "HOME_DIR") "/Desktop"))
+  (literal (string-append (param "HOME_DIR") "/.local"))
+  (literal (string-append (param "HOME_DIR") "/.local/bin"))
+  (literal (string-append (param "HOME_DIR") "/.qoder-cn"))
+)
+
+;; 4. Minimal READ-ONLY allowlist for Qoder CLI binary, startup config & local login state
+;;    (NEVER granted file-write*; Keychains remain denied)
+(allow file-read*
+  (literal (string-append (param "HOME_DIR") "/.local/bin/qoderclicn"))
+  (subpath (string-append (param "HOME_DIR") "/.qoder-cn/bin"))
+  (subpath (string-append (param "HOME_DIR") "/.qoder-cn/.auth"))
+  (subpath (string-append (param "HOME_DIR") "/.qoder-cn/external-commands"))
+  (literal (string-append (param "HOME_DIR") "/.qoder-cn/settings.json"))
+  (literal (string-append (param "HOME_DIR") "/.qoder-cn/installation_id"))
+  (subpath (param "PROJECT_DIR"))
+  (subpath (param "SANDBOX_TMP"))
+)
+
+;; 5. Write allowlist: strictly confirmed PROJECT_DIR + isolated SANDBOX_TMP
+(allow file-write*
+  (subpath (param "PROJECT_DIR"))
+  (subpath (param "SANDBOX_TMP"))
+  (literal "/dev/null")
+  (literal "/dev/dtracehelper")
+)

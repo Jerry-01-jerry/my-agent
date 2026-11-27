@@ -1,0 +1,77 @@
+;; macOS Seatbelt profile for CodeBuddy CLI (codebuddy 2.186.0) — R9-A feasibility spike
+;; Usage:
+;;   /usr/bin/sandbox-exec -f scripts/sandbox/codebuddy-writer.sb \
+;;     -D HOME_DIR=/Users/<user> \
+;;     -D PROJECT_DIR=/realpath/to/project \
+;;     -D SANDBOX_TMP=/realpath/to/temp \
+;;     -D PROXY_PORT=<ephemeral_localhost_port> \
+;;     /Users/<user>/.npm-global/bin/codebuddy ...
+;;
+;; Security properties:
+;; - Denies all reads under /Users, /private/tmp, /private/var/folders by default.
+;; - Denies all writes globally by default; allows writes ONLY to PROJECT_DIR,
+;;   per-run SANDBOX_TMP, /dev/null, and /dev/dtracehelper.
+;; - Denies all network globally by default; allows outbound TCP ONLY to
+;;   localhost:<PROXY_PORT> (host-side domain-filtering proxy).
+;; - Grants minimal READ-ONLY access to CodeBuddy install (~/.npm-global) and
+;;   auth dir (~/Library/Application Support/CodeBuddyExtension/Data/Public/auth).
+;;   Zero write permission to ~/.codebuddy or ~/Library.
+
+(version 1)
+(allow default)
+
+;; 1. Default-deny user data, shared temp dirs, all writes, and all network
+(deny file-read* (subpath "/Users"))
+(deny file-read* (subpath "/private/tmp"))
+(deny file-read* (subpath "/private/var/folders"))
+(deny file-write*)
+(deny network*)
+
+;; 2. Localhost-only network + host-side domain-filtering proxy:
+;;    CodeBuddy 2.186.0 binds and self-connects to an internal ephemeral 127.0.0.1:<random>
+;;    port during startup, so single-port lock (like Qoder) fails with connect EPERM.
+;;    We deny all external network/DNS globally, allow localhost:* for internal IPC + our
+;;    domain-filtering proxy, and explicitly deny known local proxy/gateway ports (7897/18789).
+;;    Note: Seatbelt uses last-match-wins, so specific denies MUST follow localhost:* allow.
+(allow network-bind
+  (local ip "localhost:*")
+)
+(allow network-inbound
+  (local ip "localhost:*")
+)
+(allow network-outbound
+  (remote ip "localhost:*")
+)
+(deny network-outbound
+  (remote ip "localhost:7897")
+  (remote ip "localhost:18789")
+)
+
+;; 3. Minimal metadata traversal (stat/realpath only)
+(allow file-read-metadata
+  (literal "/Users")
+  (literal (param "HOME_DIR"))
+  (literal (string-append (param "HOME_DIR") "/Desktop"))
+  (literal (string-append (param "HOME_DIR") "/Library"))
+  (literal (string-append (param "HOME_DIR") "/Library/Application Support"))
+  (literal (string-append (param "HOME_DIR") "/Library/Application Support/CodeBuddyExtension"))
+  (literal (string-append (param "HOME_DIR") "/Library/Application Support/CodeBuddyExtension/Data"))
+  (literal (string-append (param "HOME_DIR") "/Library/Application Support/CodeBuddyExtension/Data/Public"))
+)
+
+;; 4. Minimal READ-ONLY allowlist for CodeBuddy CLI binary & auth dir
+;;    (NEVER granted file-write*; ~/.codebuddy and Keychains remain denied)
+(allow file-read*
+  (subpath (string-append (param "HOME_DIR") "/.npm-global"))
+  (subpath (string-append (param "HOME_DIR") "/Library/Application Support/CodeBuddyExtension/Data/Public/auth"))
+  (subpath (param "PROJECT_DIR"))
+  (subpath (param "SANDBOX_TMP"))
+)
+
+;; 5. Write allowlist: strictly confirmed PROJECT_DIR + isolated SANDBOX_TMP
+(allow file-write*
+  (subpath (param "PROJECT_DIR"))
+  (subpath (param "SANDBOX_TMP"))
+  (literal "/dev/null")
+  (literal "/dev/dtracehelper")
+)

@@ -1,0 +1,3363 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>我的 Agent</title>
+<style>
+  :root {
+    color-scheme: dark;
+    /* 头像品牌色集中定义（纯 CSS，方便日后统一调整） */
+    --avatar-deepseek: #3b5bdb;
+    --avatar-openai: #0d9472;
+    --avatar-kimi: #7c4dff;
+    --avatar-gemini: #0891b2;
+    --avatar-doubao: #d97706;
+    --avatar-leader: #be3e68;
+    --avatar-default: #49505e;
+    --avatar-unavailable: #2e323a;
+    --speaking-ring: #38bdf8;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; height: 100vh; display: flex; flex-direction: row; overflow: hidden;
+    background: #17181a; color: #e8e8ea;
+    font-family: -apple-system, "PingFang SC", sans-serif; font-size: 14px;
+  }
+
+  /* ── 最左侧项目 / 群列表 ────────────────────────────────────────── */
+  #spaces-panel {
+    width: 144px; flex: 0 0 144px;
+    display: flex; flex-direction: column;
+    background: #0f1114; border-right: 1px solid #23262c;
+    padding: 10px 7px; gap: 6px; user-select: none; overflow: hidden;
+  }
+  @media (max-width: 920px) {
+    #spaces-panel { width: 126px; flex: 0 0 126px; padding: 8px 5px; }
+  }
+  .spaces-header {
+    display: flex; align-items: center; justify-content: space-between; gap: 4px;
+    padding: 0 2px; flex: none;
+  }
+  .spaces-title {
+    font-size: 11px; font-weight: 600; color: #8a92a0; letter-spacing: 0.02em;
+  }
+  #space-create-btn {
+    height: 22px; padding: 0 7px; border-radius: 6px;
+    border: 1px solid #2e3542; background: #1a202c; color: #c7d6f5;
+    font: inherit; font-size: 11px; cursor: pointer;
+  }
+  #space-create-btn:hover { background: #232c3d; }
+  #spaces-list {
+    flex: 1; min-height: 0; overflow-y: auto;
+    display: flex; flex-direction: column; gap: 4px;
+  }
+  #spaces-list::-webkit-scrollbar { width: 4px; }
+  #spaces-list::-webkit-scrollbar-thumb { background: #262a32; border-radius: 4px; }
+  .space-item {
+    display: flex; flex-direction: column; gap: 2px;
+    padding: 6px 7px; border-radius: 8px;
+    border: 1px solid transparent; background: transparent;
+    color: #c5cbd6; cursor: pointer; text-align: left;
+    transition: background 0.14s ease, border-color 0.14s ease;
+  }
+  .space-item:hover { background: #181c22; }
+  .space-item.active {
+    background: #1b273b; border-color: #2f5aa8; color: #eef4ff;
+  }
+  .space-item-top {
+    display: flex; align-items: center; justify-content: space-between; gap: 4px;
+  }
+  .space-name {
+    font-size: 12px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    flex: 1; min-width: 0;
+  }
+  .space-item.active .space-name { font-weight: 600; }
+  .space-sub {
+    font-size: 10px; color: #747c8a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .space-sub.warn { color: #e5b869; }
+  .space-ops {
+    display: none; align-items: center; gap: 3px; flex: none;
+  }
+  .space-item:hover .space-ops, .space-item.active .space-ops { display: inline-flex; }
+  .space-op-btn {
+    padding: 0 4px; height: 18px; border-radius: 4px;
+    border: 1px solid #2f3540; background: #191d24; color: #9ea6b4;
+    font: inherit; font-size: 10px; cursor: pointer;
+  }
+  .space-op-btn:hover { background: #262c36; color: #e8ecf4; }
+  .spaces-archived-wrap { flex: none; border-top: 1px solid #20232a; padding-top: 5px; }
+  #spaces-archived-toggle {
+    width: 100%; height: 22px; border: 0; background: transparent; color: #747c8a;
+    font: inherit; font-size: 10px; cursor: pointer; text-align: left; padding: 0 3px;
+  }
+  #spaces-archived-toggle:hover { color: #b5bcc8; }
+  #spaces-archived-list {
+    display: none; flex-direction: column; gap: 3px; max-height: 110px; overflow-y: auto; margin-top: 4px;
+  }
+  .archived-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 4px;
+    padding: 3px 5px; border-radius: 6px; background: #14171c; color: #838a96; font-size: 11px;
+  }
+  .archived-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+
+  /* ── 纯 CSS 圆形头像 ────────────────────────────────────────────── */
+  .avatar {
+    display: inline-flex; align-items: center; justify-content: center;
+    border-radius: 50%; color: #ffffff; font-weight: 700; letter-spacing: -0.02em;
+    background: var(--avatar-default); flex: none; user-select: none;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+    transition: box-shadow 0.18s ease, opacity 0.18s ease, filter 0.18s ease, transform 0.18s ease;
+  }
+  .avatar-lg { width: 38px; height: 38px; font-size: 13px; }
+  .avatar-sm { width: 28px; height: 28px; font-size: 11px; margin-top: 2px; }
+  .avatar-xs { width: 22px; height: 22px; font-size: 10px; }
+  .avatar-deepseek { background: var(--avatar-deepseek); }
+  .avatar-openai   { background: var(--avatar-openai); }
+  .avatar-kimi     { background: var(--avatar-kimi); }
+  .avatar-gemini   { background: var(--avatar-gemini); }
+  .avatar-doubao   { background: var(--avatar-doubao); }
+  .avatar-leader   { background: var(--avatar-leader); }
+  .avatar-default  { background: var(--avatar-default); }
+
+  /* ── 左侧成员栏 ────────────────────────────────────────────────── */
+  #sidebar {
+    width: 96px; flex: 0 0 96px;
+    display: flex; flex-direction: column; align-items: stretch;
+    background: #121417; border-right: 1px solid #26292e;
+    padding: 10px 7px; gap: 6px; user-select: none;
+    /* 窗口很矮时整栏可纵向滚动（成员区仍有最小高度，不会被压没） */
+    overflow-x: hidden; overflow-y: auto;
+  }
+  .sidebar-modes {
+    display: flex; flex-direction: column; gap: 5px; flex: none;
+  }
+  .mode-btn {
+    width: 100%; height: 32px; padding: 0 6px;
+    border: 1px solid #2b2f36; border-radius: 8px;
+    background: #1b1e23; color: #b6bcc6;
+    font: inherit; font-size: 12px; font-weight: 500;
+    cursor: pointer; display: flex; align-items: center; justify-content: center;
+    transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+  }
+  .mode-btn:hover { background: #23272f; color: #e2e6ee; }
+  .mode-btn[aria-pressed="true"] {
+    border-color: #2f6feb; background: #1f3150; color: #e2eeff; font-weight: 600;
+  }
+  .mode-btn[aria-disabled="true"] {
+    color: #5d626b; background: #16181c; border-color: #23262c;
+  }
+  .sidebar-divider {
+    height: 1px; background: #24272c; margin: 2px 4px; flex: none;
+  }
+  #sidebar-members {
+    flex: 1 1 auto;
+    /* 至少容纳 3 个成员（头像 38 + 名称/额度约 68px 一行，间距 4px），
+       窗口变矮时成员区不再被下方固定块压成一条缝 */
+    min-height: 216px;
+    overflow-y: auto;
+    display: flex; flex-direction: column; gap: 4px; padding: 2px 0;
+  }
+  #sidebar-members::-webkit-scrollbar { width: 4px; }
+  #sidebar-members::-webkit-scrollbar-thumb { background: #2c3038; border-radius: 4px; }
+
+  /* 「复核 CLI → 备用写手」整段：可收缩、单独滚动，不再挤压成员区 */
+  .sidebar-more {
+    flex: 0 1 auto; min-height: 0; overflow-y: auto;
+    overscroll-behavior: contain;
+    display: flex; flex-direction: column; gap: 4px;
+  }
+  .sidebar-more::-webkit-scrollbar { width: 4px; }
+  .sidebar-more::-webkit-scrollbar-thumb { background: #2c3038; border-radius: 4px; }
+
+  .member-item {
+    position: relative; width: 100%; padding: 6px 4px;
+    border: 1px solid transparent; border-radius: 10px;
+    background: transparent; color: #d6dae2;
+    font: inherit; cursor: pointer;
+    display: flex; flex-direction: column; align-items: center; gap: 3px;
+    transition: background 0.15s ease, border-color 0.15s ease;
+  }
+  .member-item:hover { background: #1c1f25; }
+  .member-item[data-locked="true"] { cursor: default; }
+  .member-item.active {
+    background: #1c2638; border-color: #2f5aa8;
+  }
+  .member-item.active .avatar {
+    box-shadow: 0 0 0 2px #121417, 0 0 0 3.5px #3b82f6;
+  }
+  .member-item.group-selected {
+    background: rgba(47, 111, 235, 0.12); border-color: rgba(59, 130, 246, 0.45);
+  }
+  .member-item.group-selected .avatar {
+    box-shadow: 0 0 0 2px #121417, 0 0 0 3.5px #3b82f6;
+  }
+  .member-item.group-unselected .avatar {
+    opacity: 0.4; filter: saturate(0.45);
+  }
+  .member-item.group-unselected .member-name {
+    color: #7c828d;
+  }
+  .member-item.unavailable .avatar {
+    background: var(--avatar-unavailable); color: #6e7480;
+    filter: grayscale(1); opacity: 0.68; box-shadow: none;
+  }
+  .member-item.unavailable .member-name {
+    color: #6b707a;
+  }
+
+  .avatar-wrap {
+    position: relative; display: inline-flex; align-items: center; justify-content: center;
+  }
+  .member-status-badge {
+    position: absolute; right: -2px; bottom: -2px;
+    width: 13px; height: 13px; border-radius: 50%;
+    border: 2px solid #121417; background: #22c55e;
+    display: inline-flex; align-items: center; justify-content: center;
+    font-size: 8px; font-weight: 700; color: #fff; line-height: 1;
+  }
+  .member-status-badge.status-ready { background: #22c55e; }
+  .member-status-badge.status-unknown { background: #eab308; }
+  .member-status-badge.status-unavailable { background: #4b505a; }
+  .member-status-badge.status-group-on {
+    width: 15px; height: 15px; background: #2f6feb; color: #fff; font-size: 9px;
+  }
+  .member-status-badge.status-group-off {
+    width: 15px; height: 15px; background: #1c1f26; border: 2px solid #4c5360;
+  }
+
+  .member-name {
+    font-size: 11px; font-weight: 500; line-height: 1.2;
+    max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    color: #d6dae2;
+  }
+  .member-sub {
+    font-size: 10px; line-height: 1.2; color: #7c828d;
+    max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .member-sub:empty { display: none; }
+  .member-item.unavailable .member-sub { color: #8c7b6b; }
+  .member-quota {
+    font-size: 9.5px; line-height: 1.2; color: #8490a3;
+    max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .member-quota:empty { display: none; }
+  .member-quota.warn { color: #f0c674; }
+  .member-quota.exhausted { color: #f08a8a; font-weight: 600; }
+
+  /* 正在发言高亮标记 */
+  @keyframes speakingPulse {
+    0%, 100% {
+      box-shadow: 0 0 0 2px #121417, 0 0 0 4px var(--speaking-ring), 0 0 8px rgba(56, 189, 248, 0.45);
+    }
+    50% {
+      box-shadow: 0 0 0 2px #121417, 0 0 0 5px #7dd3fc, 0 0 16px rgba(56, 189, 248, 0.85);
+    }
+  }
+  .member-item.speaking {
+    background: rgba(56, 189, 248, 0.14); border-color: rgba(56, 189, 248, 0.65);
+  }
+  .member-item.speaking .avatar {
+    opacity: 1; filter: none;
+    animation: speakingPulse 1.3s ease-in-out infinite;
+  }
+  .member-item.speaking .member-name { color: #eef8ff; font-weight: 600; }
+  .member-item.speaking .member-sub {
+    display: inline-block; padding: 1px 6px; border-radius: 999px;
+    background: rgba(56, 189, 248, 0.22); color: #7dd3fc;
+    border: 1px solid rgba(56, 189, 248, 0.5); font-weight: 600;
+  }
+
+  .sidebar-footer {
+    display: flex; flex-direction: column; gap: 5px; flex: none;
+  }
+  .sidebar-reviewers {
+    display: flex; flex-direction: column; gap: 4px; flex: none;
+    padding: 2px 0;
+  }
+  .sidebar-reviewers-title {
+    font-size: 10px; font-weight: 600; color: #7e8592; text-align: center;
+    letter-spacing: 0.4px; margin-bottom: 1px;
+  }
+  .cli-rev-item {
+    display: flex; flex-direction: column; align-items: center; gap: 1px;
+    padding: 4px 3px; border-radius: 7px; border: 1px solid #242830;
+    background: #171a20; font-size: 10px; text-align: center;
+  }
+  .cli-rev-item[data-availability="ready"] { border-color: #264234; background: #16211c; }
+  .cli-rev-name { font-size: 10px; font-weight: 600; color: #cfd5df; line-height: 1.2; }
+  .cli-rev-status-row {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 3px;
+  }
+  .cli-rev-status { font-size: 9.5px; color: #8c94a3; line-height: 1.2; }
+  .cli-rev-item[data-availability="ready"] .cli-rev-status { color: #6ee7b7; }
+  .cli-rev-item[data-availability="unavailable"] .cli-rev-status { color: #a1887f; }
+  .cli-rev-item[data-dangling-symlink="true"] .cli-rev-status { color: #fbbf24; }
+  .cli-rev-refresh-hint {
+    padding: 0 3px; border: 1px solid #3a4252; border-radius: 4px;
+    background: #1f2430; color: #93c5fd; font: inherit; font-size: 9px;
+    line-height: 1.3; cursor: pointer;
+  }
+  .cli-rev-refresh-hint:hover { background: #273042; color: #bfdbfe; }
+  .cli-rev-quota {
+    font-size: 9.5px; color: #7f8794; line-height: 1.2;
+    font-variant-numeric: tabular-nums;
+  }
+  .cli-rev-quota.exhausted { color: #f87171; font-weight: 600; }
+  .cli-rev-model-wrap {
+    margin-top: 2px; display: flex; flex-direction: column; gap: 2px;
+  }
+  .cli-rev-model-label {
+    font-size: 9.5px; color: #7e8592; text-align: center;
+  }
+  #codebuddy-model-select {
+    width: 100%; font-size: 10px; padding: 3px 2px; border-radius: 6px;
+    border: 1px solid #2e3440; background: #14171c; color: #d7dce5;
+    outline: none; cursor: pointer;
+  }
+  #codebuddy-model-select:focus { border-color: #2f6feb; }
+  .sidebar-action-btn {
+    width: 100%; height: 32px; padding: 0 6px;
+    border: 1px solid #2b2f36; border-radius: 8px;
+    background: #1b1e23; color: #cfd5df;
+    font: inherit; font-size: 12px; font-weight: 500;
+    cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    white-space: nowrap;
+  }
+  .sidebar-action-btn:hover { background: #232832; }
+  .sidebar-action-btn.leader-entry {
+    border-color: #542d3e; background: #261921; color: #f4cad8;
+  }
+  .sidebar-action-btn.leader-entry:hover { background: #33202b; }
+  .sidebar-action-btn.recheck-btn {
+    height: 28px; background: transparent; border-color: #25282f; color: #8a8f98; font-size: 11px;
+  }
+  .sidebar-action-btn.recheck-btn:hover { background: #1b1e23; color: #cfd5df; }
+  .sidebar-action-btn:disabled {
+    opacity: 0.45; cursor: default;
+  }
+
+  /* ── 右侧主聊天区 ──────────────────────────────────────────────── */
+  #main-pane {
+    flex: 1; min-width: 0;
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  header {
+    padding: 10px 16px; border-bottom: 1px solid #2a2c30;
+    font-weight: 600; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    flex: none;
+  }
+  header .header-left {
+    display: flex; align-items: baseline; gap: 6px; min-width: 0; overflow: hidden;
+    white-space: nowrap; text-overflow: ellipsis;
+  }
+  #space-title-badge {
+    font-size: 11px; font-weight: 500; padding: 1px 7px; border-radius: 999px;
+    background: #1f2b3f; color: #a9c6ff; border: 1px solid #2f466e;
+  }
+  header .header-actions { display: flex; align-items: center; gap: 8px; flex: none; }
+  header span#mode-subtitle { color: #8a8f98; font-weight: 400; font-size: 12px; margin-left: 2px; }
+  .header-summary {
+    color: #8a8f98; font-size: 12px; font-weight: 400; margin-left: 0;
+    display: none; white-space: nowrap;
+  }
+  .header-ghost-btn {
+    height: 26px; padding: 0 9px; border: 1px solid #32363e; border-radius: 6px;
+    background: #1e2127; color: #c0c6d2; font: inherit; font-size: 11px; font-weight: 500;
+    cursor: pointer; white-space: nowrap;
+  }
+  .header-ghost-btn:hover { background: #262b33; color: #edf1f8; }
+  .header-ghost-btn:disabled { opacity: 0.45; cursor: default; }
+  .header-stop-btn {
+    height: 28px; padding: 0 11px; border: 0; border-radius: 7px;
+    background: #9e2f2f; color: #fff; font: inherit; font-size: 12px; font-weight: 600;
+    cursor: pointer; display: none;
+  }
+  .header-stop-btn:disabled { background: #4a2828; color: #b88a8a; cursor: default; }
+
+  #banner, #space-notice-banner {
+    display: none; padding: 8px 16px; font-size: 12px; flex: none;
+    background: #3a2f14; color: #f0c674; border-bottom: 1px solid #4a3c1c;
+  }
+  #banner code { background: #2a2410; padding: 1px 5px; border-radius: 4px; }
+
+  .chat-log {
+    flex: 1; min-height: 0; overflow-y: auto; padding: 16px 18px;
+    display: flex; flex-direction: column; gap: 14px;
+  }
+  .msg {
+    max-width: 78%; padding: 10px 14px; border-radius: 12px;
+    line-height: 1.65; white-space: pre-wrap; word-break: break-word;
+  }
+  .me  { align-self: flex-end; background: #2f6feb; color: #fff; border-bottom-right-radius: 4px; }
+  .ai  { align-self: flex-start; background: #23262b; border-bottom-left-radius: 4px; }
+  .err {
+    align-self: flex-start; background: #3a1e1e; color: #ffb4b4;
+    border: 1px solid #5c2b2b; font-size: 13px;
+  }
+  .ai.dim { color: #8a8f98; }
+  .ai.dim::after { content: '▌'; animation: blink 1s steps(1) infinite; }
+  @keyframes blink { 50% { opacity: 0; } }
+
+  .single-reply {
+    align-self: flex-start; max-width: 82%;
+    display: flex; align-items: flex-start; gap: 10px;
+  }
+  .single-reply-content {
+    display: flex; flex-direction: column; gap: 4px; min-width: 0;
+  }
+  .single-reply .msg { max-width: 100%; }
+  .reply-meta {
+    align-self: flex-start; max-width: 100%; padding-left: 2px;
+    color: #777e88; font-size: 11px; line-height: 1.4;
+  }
+
+  .step {
+    align-self: flex-start; font-size: 12px; color: #7d838c;
+    padding: 2px 4px 2px 0; font-family: ui-monospace, Menlo, monospace;
+  }
+  .step.bad { color: #d98b8b; }
+  .error-detail {
+    margin-top: 3px; font-size: 11px; line-height: 1.4; color: #8a8f98;
+    font-family: ui-monospace, Menlo, monospace; word-break: break-word;
+  }
+  .msg.err .error-detail { color: #a8adb7; }
+
+  .group-reply {
+    align-self: flex-start; max-width: 82%;
+    display: flex; align-items: flex-start; gap: 10px;
+  }
+  .group-reply-content {
+    display: flex; flex-direction: column; gap: 4px; min-width: 0;
+  }
+  .group-reply .msg { max-width: 100%; }
+  .group-author {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding-left: 2px;
+    color: #9ba3b0; font-size: 12px; font-weight: 600;
+  }
+  .group-badge {
+    font-size: 11px; font-weight: 400; padding: 1px 6px; border-radius: 999px;
+    background: #272b33; color: #8a8f98;
+  }
+  .group-badge.interrupted { background: #3a2323; color: #e2a2a2; }
+  .group-badge.task-tag { background: #21324c; color: #9ec0ff; }
+  .group-assignment .msg {
+    background: #1e2736; border: 1px solid #2f4363; color: #dbe8ff;
+  }
+  .group-summary { max-width: 92%; }
+  .group-summary .msg {
+    background: #1c2c24; border: 1px solid #2d5540; color: #dff5e8;
+  }
+  .group-sources {
+    margin-top: 2px; padding-left: 2px; font-size: 11px; color: #8a95a8;
+    display: flex; flex-direction: column; gap: 2px;
+  }
+
+  /* ── 底部输入区 ────────────────────────────────────────────────── */
+  footer {
+    border-top: 1px solid #2a2c30; padding: 10px 14px 12px; flex: none;
+  }
+  #provider-hint {
+    margin: 0 0 8px; color: #d8b86a; font-size: 12px; line-height: 1.5;
+  }
+  #provider-hint:empty { display: none; }
+  #composer {
+    display: flex; gap: 8px; align-items: flex-end; min-width: 0;
+  }
+  textarea {
+    flex: 1; min-width: 160px; height: 46px; resize: none; padding: 12px 14px;
+    background: #1f2226; color: #e8e8ea;
+    border: 1px solid #33373d; border-radius: 10px;
+    font: inherit; outline: none;
+  }
+  textarea:focus { border-color: #2f6feb; }
+  .composer-btn {
+    height: 46px; padding: 0 16px; border: 0; border-radius: 10px;
+    background: #2f6feb; color: #fff; font: inherit; font-weight: 600;
+    cursor: pointer; flex: none; white-space: nowrap;
+  }
+  .composer-btn:disabled { background: #33373d; color: #777; cursor: default; }
+  .secondary-btn {
+    background: #282c34; color: #d8dce4; border: 1px solid #3a3f4a;
+    padding: 0 11px; font-size: 12px; font-weight: 500;
+  }
+  .secondary-btn:disabled { background: #22252b; color: #666c75; border-color: #2e3239; }
+  .danger-btn {
+    background: #9e2f2f; color: #fff; padding: 0 14px;
+  }
+  .danger-btn:disabled { background: #4a2828; color: #b88a8a; }
+
+  /* ── 应用内重命名弹窗（替代 Electron 不支持的 window.prompt） ── */
+  .modal-backdrop {
+    position: fixed; inset: 0; z-index: 1000;
+    background: rgba(0, 0, 0, 0.58);
+    display: none; align-items: center; justify-content: center;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal-card {
+    width: 340px; max-width: calc(100vw - 32px);
+    background: #1c1f24; border: 1px solid #323741; border-radius: 12px;
+    padding: 16px; display: flex; flex-direction: column; gap: 10px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+  }
+  .modal-title { font-size: 14px; font-weight: 600; color: #eceff4; }
+  .modal-desc { font-size: 12px; color: #9097a3; line-height: 1.4; }
+  .modal-input {
+    width: 100%; padding: 8px 10px; border-radius: 8px;
+    border: 1px solid #383d47; background: #14171c; color: #eceff4;
+    font: inherit; font-size: 13px; outline: none;
+  }
+  .modal-input:focus { border-color: #2f6feb; }
+  .modal-error {
+    font-size: 12px; color: #f87171; min-height: 16px; display: none;
+  }
+  .modal-error.visible { display: block; }
+  .modal-actions {
+    display: flex; justify-content: flex-end; gap: 8px; margin-top: 2px;
+  }
+  .modal-btn {
+    height: 30px; padding: 0 12px; border-radius: 7px; border: 1px solid #383d47;
+    background: #262a32; color: #d8dce4; font: inherit; font-size: 12px; cursor: pointer;
+  }
+  .modal-btn:hover { background: #303540; }
+  .modal-btn.primary {
+    border-color: #2f6feb; background: #2f6feb; color: #fff; font-weight: 600;
+  }
+  .modal-btn.primary:hover { background: #3b7bf2; }
+  .modal-btn:disabled { opacity: 0.55; cursor: default; }
+
+  /* ── 身份卡弹窗（R9-UI3）：按群给每个成员设“说话口吻”，只影响聊天风格 ── */
+  .identity-card-modal { width: 460px; }
+  .identity-list {
+    max-height: 52vh; overflow-y: auto; display: flex; flex-direction: column; gap: 10px;
+    padding-right: 2px;
+  }
+  .identity-list::-webkit-scrollbar { width: 6px; }
+  .identity-list::-webkit-scrollbar-thumb { background: #3a3f4a; border-radius: 3px; }
+  .identity-row {
+    display: flex; flex-direction: column; gap: 6px;
+    padding: 8px 10px; border: 1px solid #2c313a; border-radius: 9px; background: #171a1f;
+  }
+  .identity-row-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  .identity-row-name { font-size: 12px; font-weight: 600; color: #d7dce6; }
+  .identity-row-count { font-size: 11px; color: #7d8492; }
+  .identity-row-count.over { color: #f87171; }
+  .identity-row input, .identity-row textarea {
+    width: 100%; padding: 6px 8px; border-radius: 7px; border: 1px solid #383d47;
+    background: #14171c; color: #eceff4; font: inherit; font-size: 12px; outline: none; resize: vertical;
+  }
+  .identity-row input:focus, .identity-row textarea:focus { border-color: #2f6feb; }
+  .identity-row textarea { min-height: 48px; }
+  .identity-hint { font-size: 11px; color: #8b93a1; line-height: 1.45; }
+
+  /* ── R9-L8 二期项目成员协作条、确认卡与投影气泡（严格纯文本渲染） ── */
+  #member-collab-bar {
+    display: none; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    padding: 7px 14px; background: #14171c; border-bottom: 1px solid #262a33; flex: none;
+    font-size: 12px;
+  }
+  .member-collab-left, .member-collab-right {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  }
+  .member-mode-select {
+    height: 26px; padding: 0 8px; border-radius: 6px; border: 1px solid #343a46;
+    background: #1c2028; color: #e2e8f0; font: inherit; font-size: 12px;
+  }
+  .member-pill {
+    padding: 2px 8px; border-radius: 999px; font-size: 11px;
+    background: #1d222c; border: 1px solid #303744; color: #aeb6c4;
+  }
+  #member-collab-panel {
+    display: none; flex-direction: column; gap: 8px;
+    padding: 10px 14px; background: #15181e; border-bottom: 1px solid #262a33;
+    max-height: 280px; overflow-y: auto; flex: none;
+  }
+  .member-confirm-card {
+    display: none; flex-direction: column; gap: 6px;
+    padding: 10px 12px; border-radius: 10px;
+    background: #1a202b; border: 1px solid #2e456e; font-size: 12px;
+  }
+  .member-confirm-title { font-weight: 600; color: #dce7fa; }
+  .member-confirm-meta { font-size: 11px; color: #9fb0c8; white-space: pre-wrap; word-break: break-word; }
+  .member-confirm-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 2px; }
+  #member-bubbles-list { display: flex; flex-direction: column; gap: 6px; }
+  .member-bubble {
+    padding: 7px 10px; border-radius: 8px; background: #1c2027; border: 1px solid #2b313c;
+    display: flex; flex-direction: column; gap: 4px; font-size: 12px;
+  }
+  .member-bubble.question { border-color: #9f7a2d; background: #231f16; }
+  .member-bubble-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11px; color: #9ca5b4; }
+  .member-untrusted-badge {
+    padding: 1px 6px; border-radius: 4px; background: #3b2d14; border: 1px solid #7d5d1f;
+    color: #f3c66b; font-size: 10.5px; font-weight: 600;
+  }
+  .member-bubble-body { white-space: pre-wrap; word-break: break-word; color: #e6e9ef; line-height: 1.45; }
+  .member-bubble-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+  .member-mini-btn {
+    height: 24px; padding: 0 9px; border-radius: 6px; border: 1px solid #353c49;
+    background: #222731; color: #d5dce6; font: inherit; font-size: 11px; cursor: pointer;
+  }
+  .member-mini-btn.primary { border-color: #2f6feb; background: #2f6feb; color: #fff; font-weight: 600; }
+  .member-mini-btn.danger { border-color: #9e2f2f; background: #6b2323; color: #fff; }
+  .member-mini-btn:disabled { opacity: 0.5; cursor: default; }
+  #member-evidence-box {
+    display: none; padding: 8px 10px; border-radius: 8px; background: #101318;
+    border: 1px solid #2b323f; color: #c7d0dd; font-size: 11.5px; white-space: pre-wrap; word-break: break-word;
+  }
+  #member-answer-box {
+    display: none; gap: 6px; align-items: center; padding: 6px 8px;
+    border-radius: 8px; background: #1b1f26; border: 1px solid #3a4250;
+  }
+  #member-collab-status { font-size: 11.5px; color: #e2b969; min-height: 14px; }
+  #member-collab-status:empty { display: none; }
+  .member-chat-row { display: flex; gap: 6px; align-items: center; }
+  .member-chat-input {
+    flex: 1; height: 28px; padding: 0 8px; border-radius: 6px; border: 1px solid #333a47;
+    background: #12151a; color: #e5e9f0; font: inherit; font-size: 12px;
+  }
+</style>
+</head>
+<body>
+  <aside id="spaces-panel" aria-label="项目与群列表">
+    <div class="spaces-header">
+      <span class="spaces-title">项目 / 群</span>
+      <button type="button" id="space-create-btn" title="选择文件夹新建项目群">+ 新建</button>
+    </div>
+    <div id="spaces-list" role="listbox" aria-label="活跃项目群"></div>
+    <div class="spaces-archived-wrap" id="spaces-archived-wrap" style="display:none">
+      <button type="button" id="spaces-archived-toggle">已归档 (0)</button>
+      <div id="spaces-archived-list"></div>
+    </div>
+  </aside>
+
+  <aside id="sidebar" aria-label="模式与 AI 成员栏">
+    <div class="sidebar-modes" role="group" aria-label="对话模式">
+      <button type="button" class="mode-btn provider-btn" data-provider="auto" aria-pressed="true" aria-disabled="true">自动</button>
+      <button type="button" class="mode-btn provider-btn" data-provider="group" aria-pressed="false" aria-disabled="true">群聊</button>
+    </div>
+
+    <div class="sidebar-divider" aria-hidden="true"></div>
+
+    <div id="sidebar-members" role="group" aria-label="AI 成员">
+      <button type="button" class="member-item provider-btn" data-provider="deepseek" data-member="deepseek" data-availability="unavailable" data-selected="false" data-speaking="false" aria-pressed="false" aria-disabled="true">
+        <span class="avatar-wrap">
+          <span class="avatar avatar-lg avatar-deepseek" data-avatar-provider="deepseek" aria-hidden="true">DS</span>
+          <span class="member-status-badge status-unavailable" aria-hidden="true"></span>
+        </span>
+        <span class="member-name">DeepSeek</span>
+        <span class="member-sub"></span>
+        <span class="member-quota" data-quota-for="deepseek"></span>
+      </button>
+
+      <button type="button" class="member-item provider-btn" data-provider="openai" data-member="openai" data-availability="unavailable" data-selected="false" data-speaking="false" aria-pressed="false" aria-disabled="true">
+        <span class="avatar-wrap">
+          <span class="avatar avatar-lg avatar-openai" data-avatar-provider="openai" aria-hidden="true">G</span>
+          <span class="member-status-badge status-unavailable" aria-hidden="true"></span>
+        </span>
+        <span class="member-name">GPT</span>
+        <span class="member-sub"></span>
+        <span class="member-quota" data-quota-for="openai"></span>
+      </button>
+
+      <button type="button" class="member-item provider-btn" data-provider="kimi" data-member="kimi" data-availability="unavailable" data-selected="false" data-speaking="false" aria-pressed="false" aria-disabled="true">
+        <span class="avatar-wrap">
+          <span class="avatar avatar-lg avatar-kimi" data-avatar-provider="kimi" aria-hidden="true">K</span>
+          <span class="member-status-badge status-unavailable" aria-hidden="true"></span>
+        </span>
+        <span class="member-name">Kimi</span>
+        <span class="member-sub"></span>
+        <span class="member-quota" data-quota-for="kimi"></span>
+      </button>
+
+      <button type="button" class="member-item provider-btn" data-provider="gemini" data-member="gemini" data-availability="unavailable" data-selected="false" data-speaking="false" aria-pressed="false" aria-disabled="true">
+        <span class="avatar-wrap">
+          <span class="avatar avatar-lg avatar-gemini" data-avatar-provider="gemini" aria-hidden="true">Ge</span>
+          <span class="member-status-badge status-unavailable" aria-hidden="true"></span>
+        </span>
+        <span class="member-name">Gemini</span>
+        <span class="member-sub"></span>
+        <span class="member-quota" data-quota-for="gemini"></span>
+      </button>
+
+      <button type="button" class="member-item provider-btn" data-provider="doubao" data-member="doubao" data-availability="unavailable" data-selected="false" data-speaking="false" aria-pressed="false" aria-disabled="true">
+        <span class="avatar-wrap">
+          <span class="avatar avatar-lg avatar-doubao" data-avatar-provider="doubao" aria-hidden="true">豆</span>
+          <span class="member-status-badge status-unavailable" aria-hidden="true"></span>
+        </span>
+        <span class="member-name">豆包</span>
+        <span class="member-sub"></span>
+        <span class="member-quota" data-quota-for="doubao"></span>
+      </button>
+    </div>
+
+    <div class="sidebar-divider" aria-hidden="true"></div>
+
+    <div id="sidebar-more" class="sidebar-more" role="group" aria-label="复核与备用写手状态">
+    <div id="sidebar-reviewers" class="sidebar-reviewers" aria-label="独立复核 CLI 状态与估算">
+      <div class="sidebar-reviewers-title">复核 CLI</div>
+      <div id="cli-reviewers-list"></div>
+      <div class="cli-rev-model-wrap">
+        <label class="cli-rev-model-label" for="codebuddy-model-select">CodeBuddy 模型</label>
+        <select id="codebuddy-model-select" aria-label="CodeBuddy 复核模型" title="选择 CodeBuddy 会话级复核模型（含积分倍率，不改全局配置）"></select>
+      </div>
+      <div class="cli-rev-model-wrap">
+        <label class="cli-rev-model-label" for="zhipu-model-select">智谱模型</label>
+        <select id="zhipu-model-select" aria-label="智谱复核模型" title="选择智谱 GLM 复核模型（标注免费/付费，仅写入 config.json）"></select>
+      </div>
+      <div class="sidebar-reviewers-title" style="margin-top: 4px;">备用写手</div>
+      <div id="backup-writers-list"></div>
+    </div>
+    </div>
+
+    <div class="sidebar-divider" aria-hidden="true"></div>
+
+    <div class="sidebar-footer">
+      <button type="button" id="open-leader" class="sidebar-action-btn leader-entry" title="打开负责人窗口分解并派发任务">
+        <span class="avatar avatar-xs avatar-leader" data-avatar-provider="leader" aria-hidden="true">负</span>
+        <span>负责人</span>
+      </button>
+      <button type="button" id="recheck" class="sidebar-action-btn recheck-btn" title="重新检查 AI 可用状态">重新检查</button>
+    </div>
+  </aside>
+
+  <div id="main-pane">
+    <header>
+      <div class="header-left">
+        我的 Agent
+        <span id="space-title-badge">闲聊</span>
+        <span id="mode-subtitle">五模型 · 自动分派</span>
+      </div>
+      <div class="header-actions">
+        <span id="group-member-summary" class="header-summary"></span>
+        <button type="button" id="identity-btn" class="header-ghost-btn" title="给当前群成员设置身份卡（只影响这群的聊天口吻，不影响派活与复核）">身份卡</button>
+        <button type="button" id="reset-session-btn" class="header-ghost-btn" title="清空当前入口短期上下文（不影响项目文件与 PROJECT.md）">清空上下文</button>
+        <button type="button" id="header-plan-stop" class="header-stop-btn">停止计划</button>
+      </div>
+    </header>
+
+    <div id="banner">还没有可用的 AI —— 在项目目录建 <code>.env</code>（复制 <code>.env.example</code> 改一下最快），填入下面任意一个：<code>DEEPSEEK_API_KEY</code> / <code>MOONSHOT_API_KEY</code> / <code>GEMINI_API_KEY</code> / <code>DOUBAO_API_KEY</code>；GPT 走 Codex CLI，在终端 <code>codex login</code> 登录即可。然后点左侧 <code>重新检查</code>。</div>
+    <div id="space-notice-banner"></div>
+
+    <div id="member-collab-bar">
+      <div class="member-collab-left">
+        <label for="member-mode-select" style="color:#9da5b4;">协作模式：</label>
+        <select id="member-mode-select" class="member-mode-select" aria-label="项目协作模式">
+          <option value="auto">自动</option>
+          <option value="group">群聊协作</option>
+          <option value="independent">各自独立</option>
+        </select>
+        <span id="member-dispatchable-pill" class="member-pill">可派写手：检测中</span>
+      </div>
+      <div class="member-collab-right">
+        <button type="button" id="member-expand-toggle" class="member-mini-btn" style="display:none">展开过程</button>
+        <button type="button" id="member-direct-open-btn" class="member-mini-btn primary">@成员派任务</button>
+      </div>
+    </div>
+
+    <div id="member-collab-panel">
+      <div id="member-confirm-card" class="member-confirm-card">
+        <div id="member-confirm-title" class="member-confirm-title"></div>
+        <div id="member-confirm-meta" class="member-confirm-meta"></div>
+        <div class="member-confirm-actions">
+          <button type="button" id="member-confirm-btn" class="member-mini-btn primary">确认并派发</button>
+          <button type="button" id="member-stop-btn" class="member-mini-btn danger" style="display:none">停止</button>
+          <button type="button" id="member-undo-btn" class="member-mini-btn" style="display:none">撤销上一轮</button>
+        </div>
+      </div>
+      <div id="member-bubbles-list"></div>
+      <div id="member-answer-box">
+        <input type="text" id="member-answer-input" class="member-chat-input" placeholder="输入给成员的答复…" />
+        <button type="button" id="member-answer-submit" class="member-mini-btn primary">提交答复</button>
+        <button type="button" id="member-answer-cancel" class="member-mini-btn">取消</button>
+      </div>
+      <div id="member-evidence-box"></div>
+      <div class="member-chat-row">
+        <select id="member-chat-member-select" class="member-mode-select" aria-label="项目群纯文本成员">
+          <option value="deepseek">DeepSeek</option>
+          <option value="openai">GPT</option>
+          <option value="kimi">Kimi</option>
+          <option value="gemini">Gemini</option>
+          <option value="doubao">豆包</option>
+        </select>
+        <input type="text" id="member-chat-input" class="member-chat-input" placeholder="向成员发纯文本消息（无工具、受每日上限）…" />
+        <button type="button" id="member-chat-send-btn" class="member-mini-btn">记录对话</button>
+      </div>
+      <div id="member-collab-status" role="status"></div>
+    </div>
+
+    <div id="log" class="chat-log">
+      <div class="msg ai" data-welcome="true">窗口通了，桥也通了。下面输入一句话，回车发我。</div>
+    </div>
+
+    <div id="group-log" class="chat-log" style="display:none">
+      <div class="msg ai" data-welcome="true">群聊模式：点左侧头像勾选/取消群成员。第一轮所有成员同时作答、彼此看不到；全部说完后可点「让大家互相回应」，进入下一轮互相补充。支持 @成员名 只让点名的人作答；本模式不开启本地文件工具。</div>
+    </div>
+
+    <footer>
+      <div id="provider-hint" role="status"></div>
+      <div id="composer">
+        <textarea id="box" placeholder="说点什么…（Shift + Enter 换行）"></textarea>
+        <button type="button" id="group-continue" class="composer-btn secondary-btn" style="display:none" disabled title="第一轮已结束；点一下让每位成员看到所有人的回答后再补充">让大家互相回应</button>
+        <button type="button" id="group-stop" class="composer-btn danger-btn" style="display:none">停止</button>
+        <button id="send" class="composer-btn" disabled>发送</button>
+      </div>
+    </footer>
+  </div>
+
+  <div id="identity-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="identity-modal-title" aria-hidden="true">
+    <div class="modal-card identity-card-modal">
+      <div id="identity-modal-title" class="modal-title">群成员身份卡</div>
+      <div class="modal-desc" id="identity-modal-scope">给当前群的成员设一个名字和说话口吻（各 ≤300 字）。只影响这群里的聊天语气，不进负责人计划、写手、复核、测试，也不写进 PROJECT.md 或日志。</div>
+      <div id="identity-list" class="identity-list"></div>
+      <div class="identity-hint">同一成员在不同群可以是不同身份；留空即清除该成员的身份卡。</div>
+      <div id="identity-modal-error" class="modal-error" role="alert"></div>
+      <div class="modal-actions">
+        <button type="button" id="identity-modal-cancel" class="modal-btn">取消</button>
+        <button type="button" id="identity-modal-confirm" class="modal-btn primary">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="member-direct-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="member-direct-title" aria-hidden="true">
+    <div class="modal-card identity-card-modal">
+      <div id="member-direct-title" class="modal-title">@成员派任务（生成统一确认卡）</div>
+      <div class="modal-desc">仅当前已授权项目群可用；提交后进入与负责人计划同一张确认卡，确认前零执行。</div>
+      <label for="member-direct-select" style="font-size:12px;color:#cfd4de;">选择成员：</label>
+      <select id="member-direct-select" class="member-mode-select">
+        <option value="qoder">@Qoder（沙盒写手）</option>
+        <option value="openai">@GPT / Codex（暂不支持直派）</option>
+      </select>
+      <label for="member-direct-goal" style="font-size:12px;color:#cfd4de;">任务目标：</label>
+      <input type="text" id="member-direct-goal" class="modal-input" placeholder="例如：修复 index.js 并保持测试通过" />
+      <label for="member-direct-acceptance" style="font-size:12px;color:#cfd4de;">验收标准（每行一条）：</label>
+      <textarea id="member-direct-acceptance" class="modal-input" style="min-height:68px;" placeholder="测试退出码为 0"></textarea>
+      <div id="member-direct-error" class="modal-error" role="alert"></div>
+      <div class="modal-actions">
+        <button type="button" id="member-direct-cancel" class="modal-btn">取消</button>
+        <button type="button" id="member-direct-submit" class="modal-btn primary">生成确认卡</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="rename-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="rename-modal-title" aria-hidden="true">
+    <div class="modal-card">
+      <div id="rename-modal-title" class="modal-title">重命名项目群</div>
+      <div class="modal-desc">只改显示名称，不改磁盘文件夹名（1–60 个字符）。</div>
+      <input type="text" id="rename-modal-input" class="modal-input" placeholder="输入新群名…" autocomplete="off" />
+      <div id="rename-modal-error" class="modal-error" role="alert"></div>
+      <div class="modal-actions">
+        <button type="button" id="rename-modal-cancel" class="modal-btn">取消</button>
+        <button type="button" id="rename-modal-confirm" class="modal-btn primary">确认</button>
+      </div>
+    </div>
+  </div>
+
+<script>
+  const spacesListEl = document.getElementById('spaces-list');
+  const spaceCreateBtn = document.getElementById('space-create-btn');
+  const spacesArchivedWrap = document.getElementById('spaces-archived-wrap');
+  const spacesArchivedToggle = document.getElementById('spaces-archived-toggle');
+  const spacesArchivedList = document.getElementById('spaces-archived-list');
+  const spaceTitleBadge = document.getElementById('space-title-badge');
+  const spaceNoticeBanner = document.getElementById('space-notice-banner');
+  const resetSessionBtn = document.getElementById('reset-session-btn');
+  const renameModal = document.getElementById('rename-modal');
+  const renameModalInput = document.getElementById('rename-modal-input');
+  const renameModalError = document.getElementById('rename-modal-error');
+  const renameModalCancel = document.getElementById('rename-modal-cancel');
+  const renameModalConfirm = document.getElementById('rename-modal-confirm');
+  const identityBtn = document.getElementById('identity-btn');
+  const identityModal = document.getElementById('identity-modal');
+  const identityListEl = document.getElementById('identity-list');
+  const identityModalError = document.getElementById('identity-modal-error');
+  const identityModalCancel = document.getElementById('identity-modal-cancel');
+  const identityModalConfirm = document.getElementById('identity-modal-confirm');
+
+  const log = document.getElementById('log');
+  const groupLog = document.getElementById('group-log');
+  const modeSubtitle = document.getElementById('mode-subtitle');
+  const groupMemberSummary = document.getElementById('group-member-summary');
+  const box = document.getElementById('box');
+  const send = document.getElementById('send');
+  const recheck = document.getElementById('recheck');
+  const providerHint = document.getElementById('provider-hint');
+  const modeButtons = [...document.querySelectorAll('.mode-btn')];
+  const memberButtons = [...document.querySelectorAll('.member-item')];
+  const groupContinueBtn = document.getElementById('group-continue');
+  const groupStopBtn = document.getElementById('group-stop');
+  const openLeaderBtn = document.getElementById('open-leader');
+  const memberCollabBar = document.getElementById('member-collab-bar');
+  const memberModeSelect = document.getElementById('member-mode-select');
+  const memberDispatchablePill = document.getElementById('member-dispatchable-pill');
+  const memberExpandToggle = document.getElementById('member-expand-toggle');
+  const memberDirectOpenBtn = document.getElementById('member-direct-open-btn');
+  const memberCollabPanel = document.getElementById('member-collab-panel');
+  const memberConfirmCard = document.getElementById('member-confirm-card');
+  const memberConfirmTitle = document.getElementById('member-confirm-title');
+  const memberConfirmMeta = document.getElementById('member-confirm-meta');
+  const memberConfirmBtn = document.getElementById('member-confirm-btn');
+  const memberStopBtn = document.getElementById('member-stop-btn');
+  const memberUndoBtn = document.getElementById('member-undo-btn');
+  const memberBubblesList = document.getElementById('member-bubbles-list');
+  const memberAnswerBox = document.getElementById('member-answer-box');
+  const memberAnswerInput = document.getElementById('member-answer-input');
+  const memberAnswerSubmit = document.getElementById('member-answer-submit');
+  const memberAnswerCancel = document.getElementById('member-answer-cancel');
+  const memberEvidenceBox = document.getElementById('member-evidence-box');
+  const memberChatMemberSelect = document.getElementById('member-chat-member-select');
+  const memberChatInput = document.getElementById('member-chat-input');
+  const memberChatSendBtn = document.getElementById('member-chat-send-btn');
+  const memberCollabStatus = document.getElementById('member-collab-status');
+  const memberDirectModal = document.getElementById('member-direct-modal');
+  const memberDirectSelect = document.getElementById('member-direct-select');
+  const memberDirectGoal = document.getElementById('member-direct-goal');
+  const memberDirectAcceptance = document.getElementById('member-direct-acceptance');
+  const memberDirectError = document.getElementById('member-direct-error');
+  const memberDirectCancel = document.getElementById('member-direct-cancel');
+  const memberDirectSubmit = document.getElementById('member-direct-submit');
+  const headerPlanStopBtn = document.getElementById('header-plan-stop');
+  const cliReviewersListEl = document.getElementById('cli-reviewers-list');
+  const backupWritersListEl = document.getElementById('backup-writers-list');
+  const codebuddyModelSelect = document.getElementById('codebuddy-model-select');
+  const zhipuModelSelect = document.getElementById('zhipu-model-select');
+
+  let cliReviewerStatus = [];
+  let backupWriterStatus = [];
+  let codebuddyModels = [];
+  let selectedCodeBuddyModel = 'hy4std';
+  let zhipuModels = [];
+  let selectedZhipuModel = 'glm-4.7-flash';
+
+  const FIXED_ORDER = ['deepseek', 'openai', 'kimi', 'gemini', 'doubao'];
+  const LABELS = {
+    deepseek: 'DeepSeek', openai: 'GPT', kimi: 'Kimi', gemini: 'Gemini', doubao: '豆包', leader: '负责人',
+  };
+  const AVATAR_TEXT = {
+    deepseek: 'DS', openai: 'G', kimi: 'K', gemini: 'Ge', doubao: '豆', leader: '负',
+  };
+  const ERROR_LABELS = {
+    NO_KEY: '未配置 key', AUTH: 'key 无效', QUOTA: '额度不足', RATE_LIMIT: '被限流',
+    OVERLOADED: '繁忙，稍后再试（可在 .env 换模型）',
+    TIMEOUT: '超时', NETWORK: '网络错误', HTTP: '接口错误', BAD_RESPONSE: '响应异常',
+    WEB_UNAVAILABLE: '搜索不可用', CANCELLED: '已取消',
+    CLI_NOT_FOUND: '找不到 Codex CLI', CLI_FAILED: 'Codex 执行失败', TOOLS_UNSUPPORTED: '无法调用文件工具',
+  };
+
+  // ── 多群聊与额度状态（R7-A）────────────────────────────────────
+  let currentSpaceId = 'casual';
+  let currentSelectionRevision = 1;
+  let spacesData = [];
+  let showArchived = false;
+  let quotaSnapshot = null;
+
+  // ── 单聊状态 ────────────────────────────────────────────────────
+  let currentSingleSessionId = null;
+  let selection = 'auto';
+  const modeBySpace = new Map();
+  let providerStatus = [];
+  let isSending = false;
+  let activeRequestId = null;
+  let activeRequestSpaceId = null;
+  let activeStreamId = null;
+
+  let pendingEl = null;
+  let pendingRowEl = null;
+  let pendingAvatarEl = null;
+  let pendingContentEl = null;
+  let routingEl = null;
+
+  // ── 群聊状态（阶段① / ② / R7-A）──────────────────────────────────
+  let currentGroupSessionId = null;
+  let groupInitialized = false;
+  let groupSelectedIds = new Set();
+  let groupStateLoaded = false;
+  let lastGroupEventSeq = 0;
+  const bufferedGroupEvents = [];
+  const groupMessagesById = new Map();
+  const groupNodeById = new Map();
+  let groupActiveRun = null;
+  let groupCanContinue = false;
+  let groupActionBusy = false;
+
+  // ── R9-L8 二期群聊投影与模式状态 ───────────────────────────────
+  let memberViewState = null;
+  let memberDispatchable = [];
+  let currentMemberBindingEpoch = null;
+  let memberCollabExpanded = false;
+  let memberThreadFilter = null;
+  let activeAnswerQuestion = null;
+  const memberChatThreadRevisions = new Map();
+
+  function filterMemberBubblesForMode(bubbles, mode, options = {}) {
+    const list = Array.isArray(bubbles) ? bubbles : [];
+    const expanded = Boolean(options.expanded);
+    const threadFilter = typeof options.threadFilter === 'string' && options.threadFilter ? options.threadFilter : null;
+    if (mode === 'group') return list.slice();
+    if (mode === 'independent') {
+      if (!threadFilter) return list.slice();
+      return list.filter((b) => b.threadId === threadFilter || b.threadId === 'chat-' + threadFilter);
+    }
+    // auto 模式默认仅展示需关注事件（提问、答复、最终结果、普通聊天、模式切换）；展开后显示全部过程。
+    if (expanded) return list.slice();
+    const visibleInAuto = new Set(['question', 'answer', 'finished', 'failure', 'undo', 'chat', 'mode']);
+    return list.filter((b) => visibleInAuto.has(b.style));
+  }
+
+  function buildMemberBubbleElement(bubble, options = {}) {
+    const wrap = document.createElement('div');
+    wrap.className = 'member-bubble' + (bubble.style === 'question' ? ' question' : '');
+    wrap.dataset.bubbleId = bubble.bubbleId || '';
+    wrap.dataset.style = bubble.style || '';
+
+    const head = document.createElement('div');
+    head.className = 'member-bubble-head';
+    const speaker = document.createElement('span');
+    speaker.textContent = (LABELS && LABELS[bubble.speakerId]) || bubble.speakerId || '成员';
+    head.appendChild(speaker);
+
+    if (bubble.threadId) {
+      const threadTag = document.createElement('span');
+      threadTag.textContent = `[${bubble.threadId}]`;
+      head.appendChild(threadTag);
+    }
+
+    if (bubble.style === 'question') {
+      const untrusted = document.createElement('span');
+      untrusted.className = 'member-untrusted-badge';
+      untrusted.dataset.role = 'untrusted-member-label';
+      untrusted.textContent = '来自成员，未经核实';
+      head.appendChild(untrusted);
+    }
+
+    const body = document.createElement('div');
+    body.className = 'member-bubble-body';
+    // 严格纯文本渲染：绝不用 innerHTML，不解析 Markdown 图片或链接。
+    body.textContent = typeof bubble.text === 'string' ? bubble.text : '';
+
+    wrap.appendChild(head);
+    wrap.appendChild(body);
+
+    const actions = document.createElement('div');
+    actions.className = 'member-bubble-actions';
+    const openQ = options.openQuestion || null;
+    const matchesOpenQuestion = Boolean(
+      openQ &&
+      bubble.style === 'question' &&
+      ((openQ.eventId && openQ.eventId === bubble.factEventId) ||
+        (openQ.questionId && bubble.threadId === 'q-' + openQ.questionId))
+    );
+    if (matchesOpenQuestion) {
+      const ansBtn = document.createElement('button');
+      ansBtn.type = 'button';
+      ansBtn.className = 'member-mini-btn primary';
+      ansBtn.setAttribute('data-action', 'answer-question');
+      ansBtn.textContent = '回答此问题';
+      if (typeof options.onAnswer === 'function') {
+        ansBtn.addEventListener('click', () => options.onAnswer(openQ));
+      }
+      actions.appendChild(ansBtn);
+    }
+    if (bubble.factEventId && options.canReadEvidence !== false) {
+      const evBtn = document.createElement('button');
+      evBtn.type = 'button';
+      evBtn.className = 'member-mini-btn';
+      evBtn.setAttribute('data-action', 'read-evidence');
+      evBtn.textContent = '查看依据';
+      if (typeof options.onReadEvidence === 'function') {
+        evBtn.addEventListener('click', () => options.onReadEvidence(bubble));
+      }
+      actions.appendChild(evBtn);
+    }
+    if (actions.children.length > 0) wrap.appendChild(actions);
+    return wrap;
+  }
+
+  function applyMemberEvent(ev) {
+    if (!ev || ev.spaceId !== currentSpaceId) return;
+    if (typeof ev.selectionRevision === 'number' && ev.selectionRevision !== currentSelectionRevision) return;
+    if (typeof ev.bindingEpoch === 'number' && currentMemberBindingEpoch !== null && ev.bindingEpoch !== currentMemberBindingEpoch) {
+      return;
+    }
+    if (typeof applyMemberViewState === 'function') applyMemberViewState(ev);
+    if (typeof loadMemberCollabView === 'function') loadMemberCollabView();
+  }
+
+  function currentScope(channel = 'single') {
+    return {
+      spaceId: currentSpaceId,
+      selectionRevision: currentSelectionRevision,
+      ...(channel === 'single' && currentSingleSessionId ? { sessionId: currentSingleSessionId } : {}),
+      ...(channel === 'group' && currentGroupSessionId ? { sessionId: currentGroupSessionId } : {}),
+    };
+  }
+
+  function currentSpaceMeta() {
+    return spacesData.find((s) => s.spaceId === currentSpaceId) || null;
+  }
+
+  function label(id) { return LABELS[id] || id; }
+  function avatarText(id) { return AVATAR_TEXT[id] || 'AI'; }
+  function avatarColorClass(id) { return AVATAR_TEXT[id] ? 'avatar-' + id : 'avatar-default'; }
+
+  function setAvatarProvider(el, id) {
+    if (!el) return;
+    const size = el.dataset.avatarSize || 'sm';
+    const key = AVATAR_TEXT[id] ? id : 'default';
+    el.className = 'avatar avatar-' + size + ' ' + avatarColorClass(id);
+    el.dataset.avatarProvider = key;
+    el.textContent = avatarText(id);
+  }
+
+  function createAvatarElement(id, size = 'sm') {
+    const el = document.createElement('div');
+    el.dataset.avatarSize = size;
+    el.setAttribute('aria-hidden', 'true');
+    setAvatarProvider(el, id);
+    return el;
+  }
+
+  function formatShortTime(ts, nowMs) {
+    if (!ts) return '';
+    const d = new Date(ts);
+    if (Number.isNaN(d.getTime())) return '';
+    const hhmm = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+    const now = new Date(nowMs === undefined ? Date.now() : nowMs);
+    const sameDay =
+      d.getFullYear() === now.getFullYear() &&
+      d.getMonth() === now.getMonth() &&
+      d.getDate() === now.getDate();
+    if (sameDay) return hhmm;
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    return `${mm}-${dd} ${hhmm}`;
+  }
+
+  function errorLabel(id, code) {
+    const p = provider(id);
+    if (code === 'AUTH' && p && p.authKind === 'cli') return '未登录 Codex';
+    return ERROR_LABELS[code] || code || '不可用';
+  }
+
+  function provider(id) {
+    return providerStatus.find((p) => p.id === id);
+  }
+
+  function unavailableReason(id) {
+    const p = provider(id);
+    if (!p) return '未检测';
+    if (p.availability === 'unknown') return '状态未知';
+    if (p.availability !== 'unavailable') return '';
+    if (p.authKind === 'cli') {
+      if (p.error === 'CLI_NOT_FOUND') return '无 Codex CLI';
+      return '未登录 Codex';
+    }
+    if (!p.error || p.error === 'NO_KEY') return '未配置 key';
+    return errorLabel(id, p.error);
+  }
+
+  function readyProviderIds() {
+    const readySet = new Set(
+      providerStatus.filter((p) => p.availability === 'ready').map((p) => p.id)
+    );
+    return FIXED_ORDER.filter((id) => readySet.has(id));
+  }
+
+  function providerAvailable(id) {
+    if (id === 'group') return readyProviderIds().length > 0;
+    const p = provider(id === 'auto' ? 'deepseek' : id);
+    return Boolean(p && (p.availability === 'ready' || p.availability === 'unknown'));
+  }
+
+  function anyProviderAvailable() {
+    return providerStatus.some((p) => p.availability === 'ready' || p.availability === 'unknown');
+  }
+
+  function getSelectedGroupMembers() {
+    const ready = readyProviderIds();
+    return ready.filter((id) => groupSelectedIds.has(id));
+  }
+
+  function getSpeakingProviderIds() {
+    const ids = new Set();
+    if (!groupActiveRun) return ids;
+    // 第一轮并行：同一时刻可能有多位成员在流式作答
+    for (const m of groupMessagesById.values()) {
+      if (m && m.kind === 'reply' && m.status === 'streaming' && m.authorId) {
+        ids.add(m.authorId);
+      }
+    }
+    if (ids.size === 0 && groupActiveRun.currentProviderId) ids.add(groupActiveRun.currentProviderId);
+    return ids;
+  }
+
+  function syncGroupMembersSelection() {
+    const ready = readyProviderIds();
+    const readySet = new Set(ready);
+    const meta = currentSpaceMeta();
+
+    if (!groupInitialized) {
+      if (meta && Array.isArray(meta.memberIds) && meta.memberIds.length > 0 && ready.length > 0) {
+        const inter = meta.memberIds.filter((id) => readySet.has(id));
+        groupSelectedIds = new Set(inter.length > 0 ? inter : ready);
+        groupInitialized = true;
+      } else if (selection === 'group' && ready.length > 0) {
+        groupSelectedIds = new Set(ready);
+        groupInitialized = true;
+      }
+    } else {
+      for (const id of [...groupSelectedIds]) {
+        if (!readySet.has(id)) groupSelectedIds.delete(id);
+      }
+    }
+  }
+
+  // ── 左侧额度显示格式化 ─────────────────────────────────────────
+  function formatMemberQuota(id) {
+    const q = quotaSnapshot && quotaSnapshot.providers ? quotaSnapshot.providers[id] : null;
+    if (!q) return { text: '', cls: '', tooltip: '' };
+
+    if (q.cooldown && q.cooldown.blocked) {
+      const rec = q.cooldown.recoveryText || '未知，30 分钟后再试';
+      return {
+        text: '耗尽',
+        cls: 'exhausted',
+        tooltip: `额度耗尽（${rec}）`,
+      };
+    }
+
+    if (id === 'deepseek' || id === 'kimi') {
+      if (q.status === 'unconfigured') return { text: '', cls: '', tooltip: '未配置 API key' };
+      if (q.status === 'ok' && typeof q.amount === 'number') {
+        if (q.currencyNote) {
+          const sym = q.currency === 'USD' ? '$' : '';
+          return {
+            text: `${sym}${q.amount.toFixed(2)} 币种未知`,
+            cls: '',
+            tooltip: `余额 ${sym}${q.amount.toFixed(2)}（${q.currencyNote}）`,
+          };
+        }
+        const sym = q.currency === 'USD' ? '$' : '¥';
+        const staleTag = q.stale ? ' (旧)' : '';
+        const warn = q.warning && q.warning.level === 'warn';
+        const tip = `余额 ${sym}${q.amount.toFixed(2)}${q.stale && q.fetchedAt ? ' · 上次更新于 ' + formatShortTime(q.fetchedAt) + '（已陈旧）' : ''}`;
+        return { text: `${sym}${q.amount.toFixed(2)}${staleTag}`, cls: warn ? 'warn' : '', tooltip: tip };
+      }
+      return { text: '余额未知', cls: '', tooltip: '余额暂未知' };
+    }
+
+    if (id === 'openai') {
+      if (q.status === 'unconfigured') return { text: '', cls: '', tooltip: '未检测到 Codex CLI' };
+      if (q.status === 'ok' && (q.fiveHour || q.weekly)) {
+        const p5 = q.fiveHour ? `${Math.round(q.fiveHour.usedPercent)}%` : '未知';
+        const p7 = q.weekly ? `${Math.round(q.weekly.usedPercent)}%` : '未知';
+        const warn = q.warning && q.warning.level === 'warn';
+        const r5 = q.fiveHour && q.fiveHour.resetsAtMs ? `（重置 ${formatShortTime(q.fiveHour.resetsAtMs)}）` : '';
+        const r7 = q.weekly && q.weekly.resetsAtMs ? `（周重置 ${formatShortTime(q.weekly.resetsAtMs)}）` : '';
+        return {
+          text: `5h:${p5} 周:${p7}`,
+          cls: warn ? 'warn' : '',
+          tooltip: `Codex 窗口：5h ${p5}${r5} · 周 ${p7}${r7}${q.stale ? '（陈旧）' : ''}`,
+        };
+      }
+      return { text: '额度未知', cls: '', tooltip: 'Codex 额度暂未知' };
+    }
+
+    // Gemini / 豆包：估算
+    const calls = typeof q.todayCalls === 'number' ? q.todayCalls : 0;
+    const last429 = q.last429At ? ` · 最近429 ${formatShortTime(q.last429At)}` : '';
+    return {
+      text: `估·今${calls}次`,
+      cls: '',
+      tooltip: `估算 · 今日调用 ${calls} 次${last429}`,
+    };
+  }
+
+  function refreshQuotaBadges() {
+    for (const button of memberButtons) {
+      const id = button.dataset.member;
+      const el = button.querySelector('.member-quota');
+      if (!el) continue;
+      const info = formatMemberQuota(id);
+      el.textContent = info.text;
+      el.className = 'member-quota' + (info.cls ? ' ' + info.cls : '');
+      if (info.tooltip) {
+        el.title = info.tooltip;
+      }
+    }
+    renderCliReviewers();
+  }
+
+  // 备用写手状态文案：悬空符号链接不代表 DeepSeek 失效（已回落到应用内路径），
+  // 状态仍显示「已就绪」，链接失效的细节只放悬停提示（老板 11-26 17:17 反馈）。
+  const BACKUP_WRITER_READY_TEXT = '已就绪（未启用写手）';
+  const BACKUP_WRITER_DANGLING_TEXT = '链接失效，已用应用内路径';
+
+  function backupWriterStatusLabel(dsh) {
+    const raw = dsh && dsh.statusText
+      ? dsh.statusText
+      : dsh && dsh.availability === 'ready'
+        ? BACKUP_WRITER_READY_TEXT
+        : dsh && dsh.error === 'CLI_NOT_FOUND' ? '未安装' : '状态未知';
+    return raw === BACKUP_WRITER_DANGLING_TEXT ? BACKUP_WRITER_READY_TEXT : raw;
+  }
+
+  function backupWriterTooltip(dsh, statusText) {
+    const parts = [`DSH 备用写手（DeepSeek，当前未启用写手资格）：${statusText}`];
+    if (dsh && dsh.version) parts.push(`v${dsh.version}`);
+    if (dsh && dsh.danglingSymlink) {
+      parts.push(`符号链接失效${dsh.danglingSymlinkPath ? `（${dsh.danglingSymlinkPath}）` : ''}，已改用应用内路径`);
+    }
+    return parts.join(' ｜ ');
+  }
+
+  function renderCliReviewers() {
+    if (!cliReviewersListEl) return;
+    cliReviewersListEl.textContent = '';
+    const order = ['qoder', 'codebuddy', 'zhipu', 'kiro', 'autoclaw', 'copilot'];
+    const byId = new Map((cliReviewerStatus || []).map((r) => [r.id, r]));
+    const fallbackNames = {
+      qoder: 'Qoder',
+      codebuddy: 'CodeBuddy',
+      zhipu: '智谱 GLM',
+      kiro: 'Kiro',
+      autoclaw: 'AutoClaw',
+      copilot: 'Copilot',
+    };
+
+    for (const id of order) {
+      const r = byId.get(id) || { id, label: fallbackNames[id], availability: 'unknown', statusText: '检测中' };
+      const item = document.createElement('div');
+      item.className = 'cli-rev-item';
+      item.dataset.cliReviewer = id;
+      item.dataset.availability = r.availability || 'unknown';
+
+      const nameEl = document.createElement('div');
+      nameEl.className = 'cli-rev-name';
+      nameEl.textContent = fallbackNames[id] || r.label || id;
+      item.appendChild(nameEl);
+
+      const statusRow = document.createElement('div');
+      statusRow.className = 'cli-rev-status-row';
+      const statusEl = document.createElement('span');
+      statusEl.className = 'cli-rev-status';
+      const statusText =
+        r.statusText ||
+        (r.availability === 'ready'
+          ? '已就绪'
+          : r.error === 'CLI_NOT_FOUND'
+            ? '未安装'
+            : r.error === 'DISABLED'
+              ? '未启用（网关无法关工具）'
+              : r.error === 'UNCONFIGURED'
+              ? '未配置'
+              : r.error === 'AUTH'
+                ? '未登录'
+                : r.error === 'GATEWAY_OFFLINE'
+                  ? '网关未启动'
+                  : r.error === 'ENDPOINT_DISABLED'
+                    ? '端点未启用'
+                    : '状态未知');
+      statusEl.textContent = statusText;
+      statusRow.appendChild(statusEl);
+
+      // R7C-C O-1：状态未知时旁边显示「点刷新重新检测」
+      if (r.availability === 'unknown' && statusText === '状态未知') {
+        const hintBtn = document.createElement('button');
+        hintBtn.type = 'button';
+        hintBtn.className = 'cli-rev-refresh-hint';
+        hintBtn.textContent = '点刷新重新检测';
+        hintBtn.title = '点击重新检测该复核者状态';
+        hintBtn.addEventListener('click', () => {
+          loadCliReviewers(true);
+        });
+        statusRow.appendChild(hintBtn);
+      }
+      item.appendChild(statusRow);
+
+      const qInfo = formatMemberQuota(id);
+      const qEl = document.createElement('div');
+      qEl.className = 'cli-rev-quota' + (qInfo.cls ? ' ' + qInfo.cls : '');
+      qEl.dataset.quotaFor = id;
+      qEl.textContent = qInfo.text || '估·今0次';
+      item.appendChild(qEl);
+
+      const extraTip = id === 'codebuddy'
+        ? `模型 ${r.model || selectedCodeBuddyModel}`
+        : id === 'zhipu'
+          ? `模型 ${r.model || selectedZhipuModel}（智谱开放平台标准 API）`
+          : id === 'copilot'
+            ? 'Auto（厂商不确定，仅非 OpenAI 采纳）'
+            : id === 'kiro'
+              ? `模型 ${r.model || 'claude-sonnet-4.5'}（Anthropic）`
+              : id === 'autoclaw'
+                ? '本机网关 127.0.0.1（智谱；暂不接入：网关无法关工具，token 等同管理员凭据）'
+                : `模型 ${r.model || 'Qwen4-Max'}`;
+      item.title = `${r.label || id}：${statusText} ｜ ${extraTip}${qInfo.tooltip ? ' ｜ ' + qInfo.tooltip : ''}`;
+      cliReviewersListEl.appendChild(item);
+    }
+
+    if (backupWritersListEl) {
+      backupWritersListEl.textContent = '';
+      const bwById = new Map((backupWriterStatus || []).map((w) => [w.id, w]));
+      const dsh = bwById.get('dsh') || { id: 'dsh', label: 'DSH', availability: 'unknown', statusText: '检测中', writerEnabled: false };
+      const bwItem = document.createElement('div');
+      bwItem.className = 'cli-rev-item';
+      bwItem.dataset.backupWriter = 'dsh';
+      bwItem.dataset.availability = dsh.availability || 'unknown';
+
+      const bwName = document.createElement('div');
+      bwName.className = 'cli-rev-name';
+      bwName.textContent = 'DSH (未启用)';
+      bwItem.appendChild(bwName);
+
+      const bwStatusRow = document.createElement('div');
+      bwStatusRow.className = 'cli-rev-status-row';
+      const bwStatus = document.createElement('span');
+      bwStatus.className = 'cli-rev-status';
+      const bwStatusText = backupWriterStatusLabel(dsh);
+      bwStatus.textContent = bwStatusText;
+      bwStatusRow.appendChild(bwStatus);
+
+      if (dsh.availability === 'unknown' && bwStatusText === '状态未知') {
+        const hintBtn = document.createElement('button');
+        hintBtn.type = 'button';
+        hintBtn.className = 'cli-rev-refresh-hint';
+        hintBtn.textContent = '点刷新重新检测';
+        hintBtn.addEventListener('click', () => {
+          loadCliReviewers(true);
+        });
+        bwStatusRow.appendChild(hintBtn);
+      }
+      bwItem.appendChild(bwStatusRow);
+      bwItem.title = backupWriterTooltip(dsh, bwStatusText);
+      backupWritersListEl.appendChild(bwItem);
+    }
+
+    if (codebuddyModelSelect && Array.isArray(codebuddyModels) && codebuddyModels.length > 0) {
+      const currentOptionsKey = codebuddyModels.map((m) => m.id).join(',');
+      if (codebuddyModelSelect.dataset.rendered !== currentOptionsKey) {
+        codebuddyModelSelect.textContent = '';
+        for (const m of codebuddyModels) {
+          const opt = document.createElement('option');
+          opt.value = m.id;
+          opt.textContent = `${m.id} (${m.multiplierText}·${m.vendorLabel})`;
+          codebuddyModelSelect.appendChild(opt);
+        }
+        codebuddyModelSelect.dataset.rendered = currentOptionsKey;
+      }
+      codebuddyModelSelect.value = selectedCodeBuddyModel;
+    }
+
+    if (zhipuModelSelect && Array.isArray(zhipuModels) && zhipuModels.length > 0) {
+      const currentOptionsKey = zhipuModels.map((m) => m.id).join(',');
+      if (zhipuModelSelect.dataset.rendered !== currentOptionsKey) {
+        zhipuModelSelect.textContent = '';
+        for (const m of zhipuModels) {
+          const opt = document.createElement('option');
+          opt.value = m.id;
+          opt.textContent = `${m.id} (${m.priceLabel}·${m.context})`;
+          zhipuModelSelect.appendChild(opt);
+        }
+        zhipuModelSelect.dataset.rendered = currentOptionsKey;
+      }
+      zhipuModelSelect.value = selectedZhipuModel;
+    }
+  }
+
+  async function loadCliReviewers(force = false) {
+    if (typeof window.api.reviewerGetStatus !== 'function') return;
+    try {
+      const dto = await window.api.reviewerGetStatus({ force });
+      if (dto && dto.ok) {
+        cliReviewerStatus = Array.isArray(dto.reviewers) ? dto.reviewers : [];
+        if (Array.isArray(dto.backupWriters)) backupWriterStatus = dto.backupWriters;
+        if (Array.isArray(dto.codebuddyModels)) codebuddyModels = dto.codebuddyModels;
+        if (typeof dto.codebuddyModel === 'string' && dto.codebuddyModel) {
+          selectedCodeBuddyModel = dto.codebuddyModel;
+        }
+        if (Array.isArray(dto.zhipuModels)) zhipuModels = dto.zhipuModels;
+        if (typeof dto.zhipuModel === 'string' && dto.zhipuModel) {
+          selectedZhipuModel = dto.zhipuModel;
+        }
+        renderCliReviewers();
+      }
+    } catch (_) {}
+  }
+
+  if (codebuddyModelSelect) {
+    codebuddyModelSelect.addEventListener('change', async () => {
+      const chosen = codebuddyModelSelect.value;
+      if (!chosen || typeof window.api.reviewerSetCodeBuddyModel !== 'function') return;
+      try {
+        const res = await window.api.reviewerSetCodeBuddyModel(chosen);
+        if (res && res.ok) {
+          selectedCodeBuddyModel = res.codebuddyModel || chosen;
+          if (Array.isArray(res.reviewers)) cliReviewerStatus = res.reviewers;
+          if (Array.isArray(res.backupWriters)) backupWriterStatus = res.backupWriters;
+          renderCliReviewers();
+        } else {
+          providerHint.textContent = (res && res.detail) || '切换 CodeBuddy 模型失败';
+          codebuddyModelSelect.value = selectedCodeBuddyModel;
+        }
+      } catch (e) {
+        providerHint.textContent = '切换 CodeBuddy 模型失败：' + String(e);
+        codebuddyModelSelect.value = selectedCodeBuddyModel;
+      }
+    });
+  }
+
+  if (zhipuModelSelect) {
+    zhipuModelSelect.addEventListener('change', async () => {
+      const chosen = zhipuModelSelect.value;
+      if (!chosen || typeof window.api.reviewerSetZhipuModel !== 'function') return;
+      try {
+        const res = await window.api.reviewerSetZhipuModel(chosen);
+        if (res && res.ok) {
+          selectedZhipuModel = res.zhipuModel || chosen;
+          if (Array.isArray(res.reviewers)) cliReviewerStatus = res.reviewers;
+          if (Array.isArray(res.backupWriters)) backupWriterStatus = res.backupWriters;
+          renderCliReviewers();
+        } else {
+          providerHint.textContent = (res && res.detail) || '切换智谱模型失败';
+          zhipuModelSelect.value = selectedZhipuModel;
+        }
+      } catch (e) {
+        providerHint.textContent = '切换智谱模型失败：' + String(e);
+        zhipuModelSelect.value = selectedZhipuModel;
+      }
+    });
+  }
+
+  function refreshProviders() {
+    const isGroup = selection === 'group';
+    const speakingIds = getSpeakingProviderIds();
+    const groupLocked = Boolean(isGroup && (groupActiveRun || groupActionBusy));
+
+    for (const button of modeButtons) {
+      const id = button.dataset.provider;
+      const available = providerAvailable(id);
+      button.setAttribute('aria-pressed', String(selection === id));
+      button.setAttribute('aria-disabled', String(!available));
+      if (id === 'auto') {
+        button.title = available ? '由 DeepSeek 总调度自动分派' : '自动分派需要 DEEPSEEK_API_KEY';
+      } else if (id === 'group') {
+        button.title = available ? '多 AI 群聊（第一轮同时作答，之后可让大家互相回应）' : '群聊需要至少一个已就绪（ready）的 AI';
+      }
+    }
+
+    for (const button of memberButtons) {
+      const id = button.dataset.member;
+      const p = provider(id);
+      const availability = p ? p.availability : 'unavailable';
+      const isReady = availability === 'ready';
+      const isUnknown = availability === 'unknown';
+      const isUnavailable = !isReady && !isUnknown;
+      const isSpeaking = speakingIds.has(id);
+      const isGroupSelected = isGroup && isReady && groupSelectedIds.has(id);
+      const isSingleActive = !isGroup && selection === id;
+      const clickable = isGroup ? isReady : (isReady || isUnknown);
+
+      button.dataset.availability = availability;
+      button.dataset.selected = String(isGroup ? isGroupSelected : isSingleActive);
+      button.dataset.speaking = String(isSpeaking);
+      button.dataset.locked = String(groupLocked);
+
+      button.classList.toggle('unavailable', isUnavailable || (isGroup && !isReady));
+      button.classList.toggle('active', isSingleActive);
+      button.classList.toggle('group-selected', isGroupSelected);
+      button.classList.toggle('group-unselected', isGroup && isReady && !isGroupSelected);
+      button.classList.toggle('speaking', isSpeaking);
+
+      button.setAttribute('aria-pressed', String(isGroup ? isGroupSelected : isSingleActive));
+      button.setAttribute('aria-disabled', String(!clickable || groupLocked));
+
+      const badge = button.querySelector('.member-status-badge');
+      const sub = button.querySelector('.member-sub');
+
+      if (badge) {
+        badge.className = 'member-status-badge';
+        badge.textContent = '';
+        if (isGroup && isReady) {
+          if (isGroupSelected) {
+            badge.classList.add('status-group-on');
+            badge.textContent = '✓';
+          } else {
+            badge.classList.add('status-group-off');
+          }
+        } else if (isReady) {
+          badge.classList.add('status-ready');
+        } else if (isUnknown) {
+          badge.classList.add('status-unknown');
+        } else {
+          badge.classList.add('status-unavailable');
+        }
+      }
+
+      if (sub) {
+        if (isSpeaking) {
+          sub.textContent = '正在说';
+        } else if (isUnavailable) {
+          sub.textContent = unavailableReason(id);
+        } else if (isGroup && isUnknown) {
+          sub.textContent = '状态未知';
+        } else {
+          sub.textContent = '';
+        }
+      }
+
+      const qInfo = formatMemberQuota(id);
+      const quotaSuffix = qInfo.tooltip ? ' ｜ ' + qInfo.tooltip : '';
+      if (isSpeaking) {
+        button.title = label(id) + ' 正在发言…' + quotaSuffix;
+      } else if (isGroup) {
+        if (isReady) {
+          button.title = label(id) + (isGroupSelected ? '（已加入群聊，点击取消）' : '（未加入群聊，点击勾选）') + quotaSuffix;
+        } else if (isUnknown) {
+          button.title = label(id) + ' 状态未知，群聊仅支持已就绪成员' + quotaSuffix;
+        } else {
+          button.title = label(id) + ' 不可用：' + unavailableReason(id) + quotaSuffix;
+        }
+      } else {
+        if (isUnknown) {
+          button.title = label(id) + ' 状态未知，可尝试使用' + quotaSuffix;
+        } else if (isReady) {
+          button.title = '切到 ' + label(id) + ' 单聊' + quotaSuffix;
+        } else if (p && p.authKind === 'cli') {
+          button.title = p.error === 'CLI_NOT_FOUND'
+            ? '找不到 Codex CLI，请先安装并运行 codex login'
+            : '未登录 Codex，请在终端运行 codex login';
+        } else {
+          button.title = '未配置 ' + ((p && p.keyEnv) || 'API key');
+        }
+      }
+    }
+    refreshQuotaBadges();
+  }
+
+  const MAX_SPACE_NAME_LEN = 60;
+  let renameTargetSpace = null;
+  let renameBusy = false;
+
+  function setRenameError(msg) {
+    renameModalError.textContent = msg || '';
+    renameModalError.classList.toggle('visible', Boolean(msg));
+  }
+
+  function openRenameModal(space) {
+    if (!space || space.isCasual) return;
+    renameTargetSpace = { spaceId: space.spaceId, name: space.name || '' };
+    renameBusy = false;
+    renameModalInput.value = space.name || '';
+    renameModalConfirm.disabled = false;
+    setRenameError('');
+    renameModal.classList.add('open');
+    renameModal.setAttribute('aria-hidden', 'false');
+    renameModalInput.focus();
+    renameModalInput.select();
+  }
+
+  function closeRenameModal() {
+    renameTargetSpace = null;
+    renameBusy = false;
+    setRenameError('');
+    renameModal.classList.remove('open');
+    renameModal.setAttribute('aria-hidden', 'true');
+  }
+
+  async function submitRenameModal() {
+    if (!renameTargetSpace || renameBusy) return;
+    const trimmed = renameModalInput.value.trim();
+    if (!trimmed) {
+      setRenameError('项目群名称不能为空。');
+      renameModalInput.focus();
+      return;
+    }
+    if (trimmed.length > MAX_SPACE_NAME_LEN) {
+      setRenameError(`项目群名称不能超过 ${MAX_SPACE_NAME_LEN} 个字符（当前 ${trimmed.length} 个）。`);
+      renameModalInput.focus();
+      return;
+    }
+    if (trimmed === renameTargetSpace.name) {
+      closeRenameModal();
+      return;
+    }
+    renameBusy = true;
+    renameModalConfirm.disabled = true;
+    setRenameError('');
+    try {
+      const r = await window.api.spaceRename({
+        spaceId: renameTargetSpace.spaceId,
+        name: trimmed,
+        selectionRevision: currentSelectionRevision,
+      });
+      if (!r || !r.ok) {
+        const msg = (r && r.detail) || '改名失败';
+        setRenameError(msg);
+        providerHint.textContent = msg;
+        return;
+      }
+      closeRenameModal();
+      await loadSpacesList();
+    } catch (err) {
+      const msg = (err && err.message) || '改名失败';
+      setRenameError(msg);
+      providerHint.textContent = msg;
+    } finally {
+      renameBusy = false;
+      renameModalConfirm.disabled = false;
+    }
+  }
+
+  renameModalCancel.onclick = () => closeRenameModal();
+  renameModalConfirm.onclick = () => submitRenameModal();
+
+  // ── 身份卡（R9-UI3）：按群给成员设“说话口吻”，只影响聊天回复的语气 ──
+  const IDENTITY_NAME_MAX = 20;
+  const IDENTITY_PERSONA_MAX = 300;
+  let identityProviders = [];
+  let identityOriginal = {};
+  let identitySpaceId = null;
+  let identityBusy = false;
+
+  function setIdentityError(msg) {
+    identityModalError.textContent = msg || '';
+    identityModalError.classList.toggle('visible', Boolean(msg));
+  }
+
+  function identityScope() {
+    return { spaceId: currentSpaceId, selectionRevision: currentSelectionRevision };
+  }
+
+  function identityRowCount(el, countEl) {
+    const n = el.value.length;
+    countEl.textContent = n + ' / ' + IDENTITY_PERSONA_MAX;
+    countEl.classList.toggle('over', n > IDENTITY_PERSONA_MAX);
+  }
+
+  function renderIdentityRows(cards) {
+    identityListEl.textContent = '';
+    const source = cards && typeof cards === 'object' ? cards : {};
+    for (const p of identityProviders) {
+      const card = source[p.id] || {};
+      const row = document.createElement('div');
+      row.className = 'identity-row';
+      row.dataset.providerId = p.id;
+
+      const head = document.createElement('div');
+      head.className = 'identity-row-head';
+      const nameLabel = document.createElement('span');
+      nameLabel.className = 'identity-row-name';
+      nameLabel.textContent = p.label || p.id;
+      const countEl = document.createElement('span');
+      countEl.className = 'identity-row-count';
+      head.appendChild(nameLabel);
+      head.appendChild(countEl);
+
+      const nameInput = document.createElement('input');
+      nameInput.type = 'text';
+      nameInput.maxLength = IDENTITY_NAME_MAX;
+      nameInput.placeholder = '称呼，例如「工程师」「调皮小妹妹」';
+      nameInput.value = card.name || '';
+      nameInput.dataset.field = 'name';
+
+      const personaInput = document.createElement('textarea');
+      personaInput.rows = 2;
+      personaInput.maxLength = IDENTITY_PERSONA_MAX;
+      personaInput.placeholder = '说话口吻，例如「说话简短，先给结论，偶尔开个玩笑」';
+      personaInput.value = card.persona || '';
+      personaInput.dataset.field = 'persona';
+      personaInput.addEventListener('input', () => identityRowCount(personaInput, countEl));
+      identityRowCount(personaInput, countEl);
+
+      row.appendChild(head);
+      row.appendChild(nameInput);
+      row.appendChild(personaInput);
+      identityListEl.appendChild(row);
+    }
+  }
+
+  function closeIdentityModal() {
+    identityBusy = false;
+    identitySpaceId = null;
+    identityProviders = [];
+    identityOriginal = {};
+    identityListEl.textContent = '';
+    setIdentityError('');
+    identityModalConfirm.disabled = false;
+    identityModal.classList.remove('open');
+    identityModal.setAttribute('aria-hidden', 'true');
+  }
+
+  async function openIdentityModal() {
+    if (identityBusy) return;
+    if (typeof window.api.identityGetCards !== 'function') {
+      providerHint.textContent = '当前版本不支持身份卡。';
+      return;
+    }
+    setIdentityError('');
+    identitySpaceId = currentSpaceId;
+    try {
+      const r = await window.api.identityGetCards({ scope: identityScope() });
+      if (!r || !r.ok) {
+        providerHint.textContent = (r && r.detail) || '读取身份卡失败，请重试。';
+        return;
+      }
+      identityProviders = Array.isArray(r.providers) ? r.providers : [];
+      identityOriginal = {};
+      for (const p of identityProviders) {
+        const c = (r.cards && r.cards[p.id]) || {};
+        identityOriginal[p.id] = { name: c.name || '', persona: c.persona || '' };
+      }
+      renderIdentityRows(r.cards || {});
+      identityModalConfirm.disabled = false;
+      identityModal.classList.add('open');
+      identityModal.setAttribute('aria-hidden', 'false');
+    } catch (err) {
+      providerHint.textContent = (err && err.message) || '读取身份卡失败，请重试。';
+    }
+  }
+
+  async function submitIdentityModal() {
+    if (identityBusy) return;
+    identityBusy = true;
+    identityModalConfirm.disabled = true;
+    setIdentityError('');
+    try {
+      const rows = [...identityListEl.querySelectorAll('.identity-row')];
+      for (const row of rows) {
+        const providerId = row.dataset.providerId;
+        const nameEl = row.querySelector('[data-field="name"]');
+        const personaEl = row.querySelector('[data-field="persona"]');
+        const name = (nameEl && nameEl.value ? nameEl.value : '').trim();
+        const persona = (personaEl && personaEl.value ? personaEl.value : '').trim();
+        const before = identityOriginal[providerId] || { name: '', persona: '' };
+        if (name === before.name && persona === before.persona) continue;
+        const r = await window.api.identitySetCard({ scope: identityScope(), providerId, name, persona });
+        if (!r || !r.ok) {
+          setIdentityError((r && r.detail) || '保存身份卡失败，请重试。');
+          return;
+        }
+        identityOriginal[providerId] = { name, persona };
+      }
+      closeIdentityModal();
+      providerHint.textContent = '身份卡已保存（只影响这群成员的聊天口吻）。';
+    } catch (err) {
+      setIdentityError((err && err.message) || '保存身份卡失败，请重试。');
+    } finally {
+      identityBusy = false;
+      identityModalConfirm.disabled = false;
+    }
+  }
+
+  identityBtn.onclick = () => openIdentityModal();
+  identityModalCancel.onclick = () => closeIdentityModal();
+  identityModalConfirm.onclick = () => submitIdentityModal();
+  renameModalInput.addEventListener('input', () => setRenameError(''));
+  renameModalInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      submitRenameModal();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      closeRenameModal();
+    }
+  });
+  renameModal.addEventListener('click', (e) => {
+    if (e.target === renameModal) closeRenameModal();
+  });
+
+  function renderSpacesList() {
+    spacesListEl.textContent = '';
+    const activeSpaces = spacesData.filter((s) => !s.archived);
+    const archivedSpaces = spacesData.filter((s) => s.archived);
+
+    for (const s of activeSpaces) {
+      const item = document.createElement('div');
+      item.className = 'space-item' + (s.spaceId === currentSpaceId ? ' active' : '');
+      item.dataset.spaceId = s.spaceId;
+      item.setAttribute('role', 'option');
+      item.setAttribute('aria-selected', String(s.spaceId === currentSpaceId));
+
+      const top = document.createElement('div');
+      top.className = 'space-item-top';
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'space-name';
+      nameEl.textContent = s.name;
+      top.appendChild(nameEl);
+
+      if (!s.isCasual) {
+        const ops = document.createElement('span');
+        ops.className = 'space-ops';
+
+        const renBtn = document.createElement('button');
+        renBtn.type = 'button';
+        renBtn.className = 'space-op-btn';
+        renBtn.dataset.action = 'rename';
+        renBtn.textContent = '改名';
+        renBtn.title = '重命名项目群（不改磁盘目录名）';
+        renBtn.onclick = (e) => {
+          e.stopPropagation();
+          openRenameModal(s);
+        };
+        ops.appendChild(renBtn);
+
+        const archBtn = document.createElement('button');
+        archBtn.type = 'button';
+        archBtn.className = 'space-op-btn';
+        archBtn.textContent = '归档';
+        archBtn.title = '归档隐藏该群（保留聊天记录、目录与 PROJECT.md）';
+        archBtn.onclick = async (e) => {
+          e.stopPropagation();
+          const r = await window.api.spaceArchive({
+            spaceId: s.spaceId,
+            selectionRevision: currentSelectionRevision,
+          });
+          if (!r || !r.ok) {
+            providerHint.textContent = (r && r.detail) || '归档失败';
+          } else {
+            await loadSpacesList();
+          }
+        };
+        ops.appendChild(archBtn);
+        top.appendChild(ops);
+      }
+
+      item.appendChild(top);
+
+      const sub = document.createElement('div');
+      sub.className = 'space-sub' + (s.bindingWarning || s.recoveryBlocked ? ' warn' : '');
+      if (s.isCasual) {
+        sub.textContent = '不绑目录';
+      } else if (s.bindingWarning) {
+        sub.textContent = '目录变更';
+      } else if (s.binding && s.binding.displayPath) {
+        const parts = s.binding.displayPath.split('/');
+        sub.textContent = parts[parts.length - 1] || s.binding.displayPath;
+        sub.title = s.binding.displayPath;
+      }
+      item.appendChild(sub);
+
+      item.onclick = async () => {
+        if (s.spaceId === currentSpaceId) return;
+        const r = await window.api.spaceSelect({ spaceId: s.spaceId });
+        if (!r || !r.ok) {
+          providerHint.textContent = (r && r.detail) || '切换项目群失败';
+        }
+      };
+
+      spacesListEl.appendChild(item);
+    }
+
+    if (archivedSpaces.length > 0) {
+      spacesArchivedWrap.style.display = 'block';
+      spacesArchivedToggle.textContent = `${showArchived ? '▾' : '▸'} 已归档 (${archivedSpaces.length})`;
+      spacesArchivedList.style.display = showArchived ? 'flex' : 'none';
+      spacesArchivedList.textContent = '';
+      for (const s of archivedSpaces) {
+        const row = document.createElement('div');
+        row.className = 'archived-item';
+        const sp = document.createElement('span');
+        sp.textContent = s.name;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'space-op-btn';
+        btn.textContent = '恢复';
+        btn.onclick = async () => {
+          await window.api.spaceUnarchive({ spaceId: s.spaceId });
+          await loadSpacesList();
+        };
+        row.appendChild(sp);
+        row.appendChild(btn);
+        spacesArchivedList.appendChild(row);
+      }
+    } else {
+      spacesArchivedWrap.style.display = 'none';
+    }
+
+    const cur = currentSpaceMeta();
+    spaceTitleBadge.textContent = cur ? cur.name : '闲聊';
+    const notices = [];
+    if (cur && cur.bindingWarning) notices.push(cur.bindingWarning);
+    if (cur && cur.recoveryNotice) notices.push(cur.recoveryNotice);
+    if (cur && cur.recoveryBlocked && cur.recoveryDetail) notices.push('恢复未结清：' + cur.recoveryDetail);
+    if (notices.length > 0) {
+      spaceNoticeBanner.style.display = 'block';
+      spaceNoticeBanner.textContent = notices.join(' ｜ ');
+    } else {
+      spaceNoticeBanner.style.display = 'none';
+      spaceNoticeBanner.textContent = '';
+    }
+
+    refreshLeaderEntry();
+    if (typeof refreshMemberCollabUi === 'function') refreshMemberCollabUi();
+  }
+
+  // 闲聊是主群聊、不绑目录，没有“负责人”这回事：入口只在项目群出现。
+  function refreshLeaderEntry() {
+    const meta = currentSpaceMeta();
+    const isCasual = Boolean(meta && meta.isCasual);
+    // [hidden] 会被 .sidebar-action-btn 的 display 覆盖，所以同时改 style。
+    openLeaderBtn.style.display = isCasual ? 'none' : '';
+    openLeaderBtn.hidden = isCasual;
+    openLeaderBtn.setAttribute('aria-hidden', isCasual ? 'true' : 'false');
+  }
+
+  function refreshViewMode() {
+    const isGroup = selection === 'group';
+    log.style.display = isGroup ? 'none' : 'flex';
+    groupLog.style.display = isGroup ? 'flex' : 'none';
+    if (isGroup) {
+      modeSubtitle.textContent = '五模型 · 群聊模式';
+      const ready = readyProviderIds();
+      const selected = getSelectedGroupMembers();
+      groupMemberSummary.style.display = 'inline';
+      groupMemberSummary.textContent = ready.length > 0
+        ? `已选 ${selected.length}/${ready.length} 位 · 点左侧头像增减`
+        : '暂无就绪成员';
+    } else {
+      modeSubtitle.textContent = selection === 'auto' ? '五模型 · 自动分派' : '单聊 · ' + label(selection);
+      groupMemberSummary.style.display = 'none';
+      groupMemberSummary.textContent = '';
+    }
+  }
+
+  function refreshComposer() {
+    const anyAvailable = anyProviderAvailable();
+    document.getElementById('banner').style.display = anyAvailable ? 'none' : 'block';
+    refreshViewMode();
+    refreshProviders();
+
+    const planRunning = Boolean(groupActiveRun && (groupActiveRun.kind === 'plan' || groupActiveRun.kind === 'project'));
+    const stopping = Boolean(groupActiveRun && groupActiveRun.status === 'stopping');
+    headerPlanStopBtn.style.display = planRunning ? 'inline-block' : 'none';
+    headerPlanStopBtn.disabled = stopping;
+    headerPlanStopBtn.textContent = stopping ? '正在停止…' : '停止计划';
+    resetSessionBtn.disabled = Boolean(isSending || groupActiveRun || groupActionBusy);
+
+    if (selection === 'group') {
+      const ready = readyProviderIds();
+      const selected = getSelectedGroupMembers();
+      const running = Boolean(groupActiveRun);
+      const hasSelected = selected.length > 0;
+
+      groupContinueBtn.style.display = running ? 'none' : 'inline-block';
+      groupContinueBtn.disabled = running || groupActionBusy || !groupCanContinue || !hasSelected;
+
+      groupStopBtn.style.display = running ? 'inline-block' : 'none';
+      groupStopBtn.disabled = stopping;
+      groupStopBtn.textContent = stopping ? '正在停止…' : '停止';
+
+      box.disabled = ready.length === 0;
+      send.disabled = running || groupActionBusy || !hasSelected;
+      recheck.disabled = isSending || running || groupActionBusy;
+
+      if (ready.length === 0) {
+        box.placeholder = '没有已就绪（ready）的群成员，请配置或重新检查';
+      } else if (planRunning) {
+        box.placeholder = '负责人计划正在执行中，可点右侧“停止”中止';
+      } else if (!hasSelected) {
+        box.placeholder = '请先点左侧头像勾选至少一位群成员';
+      } else if (running) {
+        box.placeholder = '群聊正在进行中，可点右侧“停止”中止本轮';
+      } else {
+        box.placeholder = '在群里说点什么… 支持 @成员名（Shift + Enter 换行）';
+      }
+      return;
+    }
+
+    // 单聊模式
+    groupContinueBtn.style.display = 'none';
+    groupStopBtn.style.display = 'none';
+    const available = providerAvailable(selection);
+    box.disabled = !anyAvailable || !available;
+    send.disabled = isSending || !anyAvailable || !available;
+    recheck.disabled = isSending || Boolean(groupActiveRun);
+    if (!anyAvailable) {
+      box.placeholder = '先配置一个 API key 或登录 Codex CLI';
+    } else if (!available) {
+      box.placeholder = '当前 AI 不可用，请换一个或重新检查';
+    } else {
+      box.placeholder = '说点什么…（Shift + Enter 换行）';
+    }
+  }
+
+  function showProviderHint(id) {
+    if (id === 'auto') {
+      providerHint.textContent = '自动分派需要 DeepSeek，请在项目目录的 .env 填写 DEEPSEEK_API_KEY，然后点“重新检查”。';
+      return;
+    }
+    if (id === 'group') {
+      providerHint.textContent = '群聊模式需要至少一个已就绪（ready）的 AI，请配置 .env 或登录 Codex CLI 后点“重新检查”。';
+      return;
+    }
+    const p = provider(id);
+    if (selection === 'group' && p && p.availability === 'unknown') {
+      providerHint.textContent = label(id) + ' 当前状态未知，群聊仅支持已就绪（ready）的成员，请点“重新检查”。';
+      return;
+    }
+    if (p && p.authKind === 'cli') {
+      providerHint.textContent = p.error === 'CLI_NOT_FOUND'
+        ? '找不到 Codex CLI，请先安装，再在终端运行 codex login，然后点“重新检查”。'
+        : 'GPT 不可用，请在终端运行 codex login（选 Sign in with ChatGPT），然后点“重新检查”。';
+      return;
+    }
+    providerHint.textContent = label(id) + ' 未配置，请在项目目录的 .env 填写 ' +
+      ((p && p.keyEnv) || '对应 API key') + '，然后点“重新检查”。';
+  }
+
+  for (const button of modeButtons) {
+    button.addEventListener('click', () => {
+      const id = button.dataset.provider;
+      if (!providerAvailable(id)) {
+        showProviderHint(id);
+        return;
+      }
+      selection = id;
+      modeBySpace.set(currentSpaceId, id);
+      providerHint.textContent = '';
+      if (id === 'group') {
+        syncGroupMembersSelection();
+        if (!groupStateLoaded) {
+          loadGroupStateSnapshot();
+        }
+      }
+      refreshComposer();
+      box.focus();
+    });
+  }
+
+  for (const button of memberButtons) {
+    button.addEventListener('click', () => {
+      const id = button.dataset.member;
+      if (selection === 'group') {
+        if (groupActiveRun || groupActionBusy) return;
+        const p = provider(id);
+        if (!p || p.availability !== 'ready') {
+          showProviderHint(id);
+          return;
+        }
+        if (groupSelectedIds.has(id)) groupSelectedIds.delete(id);
+        else groupSelectedIds.add(id);
+        if (groupSelectedIds.size > 0 && providerHint.textContent.includes('至少勾选')) {
+          providerHint.textContent = '';
+        }
+        if (typeof window.api.spaceSetMembers === 'function') {
+          window.api.spaceSetMembers({
+            spaceId: currentSpaceId,
+            memberIds: [...groupSelectedIds],
+            scope: currentScope('group'),
+          }).catch(() => {});
+        }
+        refreshComposer();
+        return;
+      }
+
+      if (!providerAvailable(id)) {
+        showProviderHint(id);
+        return;
+      }
+      selection = id;
+      modeBySpace.set(currentSpaceId, id);
+      providerHint.textContent = '';
+      refreshComposer();
+      box.focus();
+    });
+  }
+
+  // ── 单聊渲染与调用 ──────────────────────────────────────────────
+  function bubble(cls, text) {
+    const div = document.createElement('div');
+    div.className = 'msg ' + cls;
+    div.textContent = text;
+    log.appendChild(div);
+    log.scrollTop = log.scrollHeight;
+    return div;
+  }
+
+  function createSingleReplyRow(providerId, text, isPending = false) {
+    const row = document.createElement('div');
+    row.className = 'single-reply';
+    row.dataset.provider = providerId || 'default';
+
+    const avatar = createAvatarElement(providerId, 'sm');
+    const content = document.createElement('div');
+    content.className = 'single-reply-content';
+
+    const body = document.createElement('div');
+    body.className = 'msg ai' + (isPending ? ' dim' : '');
+    body.textContent = text;
+
+    content.appendChild(body);
+    row.appendChild(avatar);
+    row.appendChild(content);
+    log.appendChild(row);
+    log.scrollTop = log.scrollHeight;
+
+    return { row, avatar, content, body };
+  }
+
+  function addStep(text, bad = false) {
+    const div = document.createElement('div');
+    div.className = 'step' + (bad ? ' bad' : '');
+    div.textContent = text;
+    if (pendingRowEl && pendingRowEl.parentNode === log) log.insertBefore(div, pendingRowEl);
+    else log.appendChild(div);
+    log.scrollTop = log.scrollHeight;
+    return div;
+  }
+
+  function clearRoutingStep() {
+    if (!routingEl) return;
+    routingEl.remove();
+    routingEl = null;
+  }
+
+  function formatErrorDetailLine(status, detail) {
+    const hasStatus = typeof status === 'number' && status > 0;
+    const cleanDetail = typeof detail === 'string' ? detail.trim() : '';
+    if (hasStatus && cleanDetail) return 'HTTP ' + status + '：' + cleanDetail;
+    if (hasStatus) return 'HTTP ' + status;
+    if (cleanDetail) return cleanDetail;
+    return '';
+  }
+
+  function appendErrorDetailLine(parentEl, status, detail) {
+    const line = formatErrorDetailLine(status, detail);
+    if (!line || !parentEl) return null;
+    const sub = document.createElement('div');
+    sub.className = 'error-detail';
+    sub.textContent = line;
+    parentEl.appendChild(sub);
+    return sub;
+  }
+
+  function appendSourcesBox(parentEl, sources) {
+    if (!parentEl || !Array.isArray(sources) || sources.length === 0) return null;
+    const srcBox = document.createElement('div');
+    srcBox.className = 'group-sources';
+    for (const s of sources) {
+      if (!s || !s.url) continue;
+      const line = document.createElement('div');
+      line.textContent = `来源：${s.title || s.url} (${s.url})`;
+      srcBox.appendChild(line);
+    }
+    if (!srcBox.childNodes.length) return null;
+    parentEl.appendChild(srcBox);
+    return srcBox;
+  }
+
+  function addReplyMeta(res, requestSelection, container) {
+    const div = document.createElement('div');
+    div.className = 'reply-meta';
+    if (res.fallback) {
+      div.textContent = label(res.provider) + ' 回复 · ' + label(res.fallback.from) + ' ' +
+        errorLabel(res.fallback.from, res.fallback.error) + '，已回退';
+    } else if (requestSelection === 'auto') {
+      div.textContent = label(res.provider) + ' 回复 · 总调度分给 ' + label(res.provider);
+    } else {
+      div.textContent = label(res.provider) + ' 回复 · 手动选择';
+    }
+    (container || log).appendChild(div);
+    log.scrollTop = log.scrollHeight;
+  }
+
+  function renderFullSingleMessages(list, summary) {
+    log.textContent = '';
+    if (summary && summary.compressedCount > 0) {
+      addStep(`已压缩 ${summary.compressedCount} 条历史对话`);
+    }
+    if (!Array.isArray(list) || list.length === 0) {
+      const w = document.createElement('div');
+      w.className = 'msg ai';
+      w.dataset.welcome = 'true';
+      w.textContent = '窗口通了，桥也通了。下面输入一句话，回车发我。';
+      log.appendChild(w);
+      return;
+    }
+    for (const m of list) {
+      if (m.role === 'user') {
+        bubble('me', m.content || '');
+      } else if (m.role === 'assistant') {
+        const row = createSingleReplyRow(m.provider || 'default', m.content || '', false);
+        if (m.status === 'interrupted') {
+          const badge = document.createElement('div');
+          badge.className = 'reply-meta';
+          badge.textContent = '已中断';
+          row.content.appendChild(badge);
+        }
+        appendSourcesBox(row.content, m.sources);
+        if (m.provider) {
+          addReplyMeta({ provider: m.provider, fallback: m.fallback }, m.reason === '手动选择。' ? m.provider : 'auto', row.content);
+        }
+      } else if (m.role === 'notice') {
+        addStep(m.content || '');
+      }
+    }
+  }
+
+  async function loadSingleStateSnapshot() {
+    if (typeof window.api.singleGetState !== 'function') return;
+    const reqRev = currentSelectionRevision;
+    try {
+      const snap = await window.api.singleGetState(currentScope('single'));
+      if (!snap || !snap.ok) return;
+      if (snap.selectionRevision < currentSelectionRevision || reqRev !== currentSelectionRevision) return;
+      currentSingleSessionId = snap.sessionId || null;
+      renderFullSingleMessages(snap.messages || [], snap.summary || null);
+    } catch (_) {}
+  }
+
+  function newRequestId() {
+    return 'req-ui-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+  }
+
+  async function ask() {
+    const text = box.value.trim();
+    if (!text || isSending || !providerAvailable(selection)) return;
+
+    box.value = '';
+    const welcome = log.querySelector('[data-welcome="true"]');
+    if (welcome) welcome.remove();
+    bubble('me', text);
+
+    const requestId = newRequestId();
+    const requestSelection = selection;
+    const reqSpaceId = currentSpaceId;
+    const reqScope = currentScope('single');
+    activeRequestId = requestId;
+    activeRequestSpaceId = reqSpaceId;
+    activeStreamId = null;
+    isSending = true;
+    refreshComposer();
+
+    const initialProvider = requestSelection === 'auto' ? 'default' : requestSelection;
+    const pending = createSingleReplyRow(initialProvider, '思考中…', true);
+    pendingRowEl = pending.row;
+    pendingAvatarEl = pending.avatar;
+    pendingContentEl = pending.content;
+    pendingEl = pending.body;
+
+    try {
+      let res;
+      try {
+        res = await window.api.chat({
+          scope: reqScope,
+          text,
+          selection: requestSelection,
+          requestId,
+        });
+      } catch (e) {
+        res = { ok: false, error: 'IPC', detail: String(e) };
+      }
+
+      // 切换空间后晚到的回复不能写进新空间 UI
+      if (reqSpaceId !== currentSpaceId) return;
+
+      clearRoutingStep();
+      if (res.ok) {
+        if (res.provider) {
+          pendingRowEl.dataset.provider = res.provider;
+          setAvatarProvider(pendingAvatarEl, res.provider);
+        }
+        pendingEl.className = 'msg ai';
+        pendingEl.textContent = res.text;
+        appendSourcesBox(pendingContentEl, res.sources);
+        addReplyMeta(res, requestSelection, pendingContentEl);
+      } else {
+        pendingRowEl.remove();
+        showError(res);
+      }
+    } finally {
+      if (activeRequestId === requestId) {
+        clearRoutingStep();
+        activeRequestId = null;
+        activeRequestSpaceId = null;
+        activeStreamId = null;
+        pendingEl = null;
+        pendingRowEl = null;
+        pendingAvatarEl = null;
+        pendingContentEl = null;
+        isSending = false;
+        refreshComposer();
+        box.focus();
+      }
+    }
+  }
+
+  function showError(res) {
+    const detailText = typeof res.detail === 'string' ? res.detail.trim() : '';
+    const p = provider(res.provider);
+    const who = res.provider ? label(res.provider) : '当前 AI';
+    let mainText;
+    if (res.error === 'NO_KEY') {
+      const keyEnv = (p && p.keyEnv) || '对应 API key';
+      mainText =
+        '没找到 API key。请在项目目录的 .env 填写：\n' +
+        keyEnv + '=你的key\n\n' +
+        '存好后点“重新检查”，不用在界面里粘贴 key。';
+    } else if (res.error === 'AUTH') {
+      mainText = p && p.authKind === 'cli'
+        ? 'Codex 未登录或登录已失效。请在终端运行 codex login 后重试。'
+        : 'key 无效。请检查 .env 里的 key 是否完整、前后有没有多余空格。';
+    } else if (res.error === 'OVERLOADED') {
+      mainText = who + ' 繁忙，稍后再试（可在 .env 换模型）。';
+    } else if (res.error === 'QUOTA') {
+      mainText = who + ' 额度不足。请检查当前 AI 的账户额度。';
+    } else if (res.error === 'RATE_LIMIT') {
+      mainText = '请求太密被限流（429）。等十几秒再发。';
+    } else if (res.error === 'CLI_NOT_FOUND') {
+      mainText = '找不到 Codex CLI。请先安装，再在终端运行 codex login。';
+    } else if (res.error === 'CLI_FAILED') {
+      mainText = 'Codex 执行失败。请检查终端中的 Codex 是否可用，然后重试。';
+    } else if (res.error === 'TOOLS_UNSUPPORTED') {
+      mainText = 'GPT 的 Codex CLI 模式不支持文件工具，请改用 DeepSeek 处理本地文件。';
+    } else if (res.error === 'NETWORK') {
+      mainText = '连不上当前 AI 的接口。检查网络或代理设置。';
+    } else {
+      mainText = '出错了：' + (ERROR_LABELS[res.error] || res.error);
+    }
+    const el = bubble('err', mainText);
+    if (res.error !== 'NO_KEY') {
+      appendErrorDetailLine(el, res.status, detailText);
+    }
+  }
+
+  // ── 群聊渲染与事件同步 ──────────────────────────────────────────
+  function removeGroupWelcome() {
+    const welcome = groupLog.querySelector('[data-welcome="true"]');
+    if (welcome) welcome.remove();
+  }
+
+  function buildGroupMessageElement(msg) {
+    if (msg.kind === 'user') {
+      const div = document.createElement('div');
+      div.className = 'msg me';
+      div.dataset.msgId = msg.id;
+      div.dataset.kind = 'user';
+      div.textContent = msg.text;
+      return div;
+    }
+
+    if (msg.kind === 'notice') {
+      const div = document.createElement('div');
+      div.className = 'step' + (msg.errorCode ? ' bad' : '');
+      div.dataset.msgId = msg.id;
+      div.dataset.kind = 'notice';
+      div.dataset.author = msg.authorId || 'system';
+      if (msg.errorCode) div.dataset.errorCode = msg.errorCode;
+      div.textContent = msg.text;
+      appendErrorDetailLine(div, msg.errorStatus, msg.errorDetail);
+      return div;
+    }
+
+    if (msg.kind === 'assignment' || msg.kind === 'summary') {
+      const authorId = msg.authorId || 'leader';
+      const wrap = document.createElement('div');
+      wrap.className = 'group-reply ' + (msg.kind === 'assignment' ? 'group-assignment' : 'group-summary');
+      wrap.dataset.msgId = msg.id;
+      wrap.dataset.kind = msg.kind;
+      wrap.dataset.author = authorId;
+      wrap.dataset.status = msg.status || 'complete';
+      if (msg.planId) wrap.dataset.planId = msg.planId;
+      if (msg.taskId) wrap.dataset.taskId = msg.taskId;
+      if (msg.attempt !== undefined) wrap.dataset.attempt = String(msg.attempt);
+      if (msg.runId) wrap.dataset.runId = msg.runId;
+
+      const avatar = createAvatarElement(authorId, 'sm');
+      const content = document.createElement('div');
+      content.className = 'group-reply-content';
+
+      const head = document.createElement('div');
+      head.className = 'group-author';
+      const nameSpan = document.createElement('span');
+      nameSpan.textContent = msg.kind === 'summary' ? '负责人 · 汇总' : label(authorId);
+      head.appendChild(nameSpan);
+
+      if (msg.taskId) {
+        const tag = document.createElement('span');
+        tag.className = 'group-badge task-tag';
+        tag.textContent = msg.attempt ? `${msg.taskId} · 第 ${msg.attempt} 次` : msg.taskId;
+        head.appendChild(tag);
+      }
+
+      const body = document.createElement('div');
+      body.className = 'msg ai';
+      body.textContent = msg.text;
+
+      content.appendChild(head);
+      content.appendChild(body);
+      wrap.appendChild(avatar);
+      wrap.appendChild(content);
+      return wrap;
+    }
+
+    if ((msg.status === 'failed' || msg.status === 'cancelled') && !msg.text) {
+      return null;
+    }
+
+    const wrap = document.createElement('div');
+    wrap.className = 'group-reply';
+    wrap.dataset.msgId = msg.id;
+    wrap.dataset.kind = 'reply';
+    wrap.dataset.author = msg.authorId;
+    wrap.dataset.status = msg.status;
+    if (msg.planId) wrap.dataset.planId = msg.planId;
+    if (msg.taskId) wrap.dataset.taskId = msg.taskId;
+    if (msg.attempt !== undefined) wrap.dataset.attempt = String(msg.attempt);
+
+    const avatar = createAvatarElement(msg.authorId, 'sm');
+    const content = document.createElement('div');
+    content.className = 'group-reply-content';
+
+    const head = document.createElement('div');
+    head.className = 'group-author';
+    const nameSpan = document.createElement('span');
+    nameSpan.textContent = label(msg.authorId);
+    head.appendChild(nameSpan);
+
+    if (msg.taskId) {
+      const taskTag = document.createElement('span');
+      taskTag.className = 'group-badge task-tag';
+      taskTag.textContent = msg.attempt ? `${msg.taskId} · 第 ${msg.attempt} 次` : msg.taskId;
+      head.appendChild(taskTag);
+    }
+
+    if (msg.status === 'streaming') {
+      const badge = document.createElement('span');
+      badge.className = 'group-badge';
+      badge.textContent = '发言中…';
+      head.appendChild(badge);
+    } else if (msg.status === 'failed' || msg.status === 'cancelled' || msg.status === 'interrupted') {
+      const badge = document.createElement('span');
+      badge.className = 'group-badge interrupted';
+      badge.textContent = msg.status === 'interrupted' ? '已中断' : '中断';
+      head.appendChild(badge);
+    }
+
+    const body = document.createElement('div');
+    const isThinking = msg.status === 'streaming' && !msg.text;
+    body.className = 'msg ai' + (isThinking ? ' dim' : '');
+    body.textContent = isThinking ? '思考中…' : msg.text;
+
+    content.appendChild(head);
+    content.appendChild(body);
+
+    if (Array.isArray(msg.sources) && msg.sources.length > 0) {
+      const srcBox = document.createElement('div');
+      srcBox.className = 'group-sources';
+      for (const s of msg.sources) {
+        const line = document.createElement('div');
+        line.textContent = `来源：${s.title || s.url} (${s.url})`;
+        srcBox.appendChild(line);
+      }
+      content.appendChild(srcBox);
+    }
+
+    wrap.appendChild(avatar);
+    wrap.appendChild(content);
+    return wrap;
+  }
+
+  function syncActiveSpeakerFromMessage(msg) {
+    if (!groupActiveRun || !msg || msg.kind !== 'reply') return;
+    if (msg.status === 'streaming') {
+      groupActiveRun.currentProviderId = msg.authorId || null;
+      groupActiveRun.currentMessageId = msg.id;
+    } else if (
+      groupActiveRun.currentMessageId === msg.id ||
+      groupActiveRun.currentProviderId === msg.authorId
+    ) {
+      groupActiveRun.currentProviderId = null;
+      groupActiveRun.currentMessageId = null;
+    }
+  }
+
+  function upsertGroupMessage(msg) {
+    groupMessagesById.set(msg.id, { ...msg });
+    syncActiveSpeakerFromMessage(msg);
+    const existing = groupNodeById.get(msg.id);
+    const nextEl = buildGroupMessageElement(msg);
+
+    if (!nextEl) {
+      if (existing) {
+        existing.remove();
+        groupNodeById.delete(msg.id);
+      }
+      refreshProviders();
+      return;
+    }
+
+    removeGroupWelcome();
+    if (existing && existing.parentNode === groupLog) {
+      groupLog.replaceChild(nextEl, existing);
+    } else {
+      groupLog.appendChild(nextEl);
+    }
+    groupNodeById.set(msg.id, nextEl);
+    groupLog.scrollTop = groupLog.scrollHeight;
+    refreshProviders();
+  }
+
+  function appendGroupChunk(messageId, deltaText) {
+    const msg = groupMessagesById.get(messageId);
+    if (!msg) return;
+    msg.text = (msg.text || '') + deltaText;
+    const node = groupNodeById.get(messageId);
+    if (node) {
+      const body = node.querySelector('.msg.ai');
+      if (body) {
+        if (body.classList.contains('dim')) {
+          body.classList.remove('dim');
+          body.textContent = '';
+        }
+        body.textContent = msg.text;
+        groupLog.scrollTop = groupLog.scrollHeight;
+        return;
+      }
+    }
+    upsertGroupMessage(msg);
+  }
+
+  function renderFullGroupMessages(list, summary) {
+    groupMessagesById.clear();
+    groupNodeById.clear();
+    groupLog.textContent = '';
+
+    if (summary && summary.compressedCount > 0) {
+      const sDiv = document.createElement('div');
+      sDiv.className = 'step';
+      sDiv.textContent = `已压缩 ${summary.compressedCount} 条群聊历史`;
+      groupLog.appendChild(sDiv);
+    }
+
+    if (!Array.isArray(list) || list.length === 0) {
+      const w = document.createElement('div');
+      w.className = 'msg ai';
+      w.dataset.welcome = 'true';
+      w.textContent = '群聊模式：点左侧头像勾选/取消群成员，已选 AI 按固定顺序依次发言，后说的能看到前面所有人的回复。支持 @成员名 指定发言；本模式不开启本地文件工具。';
+      groupLog.appendChild(w);
+      refreshProviders();
+      return;
+    }
+
+    for (const m of list) {
+      upsertGroupMessage(m);
+    }
+  }
+
+  function applyGroupEvent(ev) {
+    if (!ev || typeof ev.eventSeq !== 'number') return;
+    if (ev.spaceId && ev.spaceId !== currentSpaceId) return;
+    if (ev.type === 'session-reset') {
+      currentGroupSessionId = ev.sessionId || null;
+      lastGroupEventSeq = ev.eventSeq;
+      groupActiveRun = null;
+      groupCanContinue = false;
+      renderFullGroupMessages([], null);
+      refreshComposer();
+      return;
+    }
+    if (ev.eventSeq <= lastGroupEventSeq) return;
+    lastGroupEventSeq = ev.eventSeq;
+
+    if (ev.type === 'run-start') {
+      if (ev.kind !== 'single') {
+        groupActiveRun = {
+          runId: ev.runId,
+          kind: ev.kind,
+          status: 'running',
+          currentProviderId: null,
+          currentMessageId: null,
+          ...(ev.planId ? { planId: ev.planId } : {}),
+        };
+      }
+      refreshComposer();
+    } else if (ev.type === 'run-stopping') {
+      if (groupActiveRun && groupActiveRun.runId === ev.runId) {
+        groupActiveRun.status = 'stopping';
+      }
+      refreshComposer();
+    } else if (ev.type === 'run-end') {
+      if (!groupActiveRun || groupActiveRun.runId === ev.runId) {
+        groupActiveRun = null;
+      }
+      if (typeof ev.canContinue === 'boolean') {
+        groupCanContinue = ev.canContinue;
+      }
+      refreshComposer();
+    } else if (ev.type === 'message-add' && ev.message) {
+      upsertGroupMessage(ev.message);
+    } else if (ev.type === 'message-update' && ev.message) {
+      upsertGroupMessage(ev.message);
+    } else if (ev.type === 'chunk') {
+      appendGroupChunk(ev.messageId, ev.text || '');
+    }
+  }
+
+  async function loadGroupStateSnapshot() {
+    if (typeof window.api.groupGetState !== 'function') return;
+    const reqRev = currentSelectionRevision;
+    groupStateLoaded = false;
+    try {
+      const snap = await window.api.groupGetState(currentScope('group'));
+      if (!snap || snap.ok === false || typeof snap !== 'object') return;
+      if (snap.selectionRevision && snap.selectionRevision < currentSelectionRevision) return;
+      if (reqRev !== currentSelectionRevision) return;
+      const snapSeq = typeof snap.eventSeq === 'number' ? snap.eventSeq : 0;
+      currentGroupSessionId = snap.sessionId || null;
+      lastGroupEventSeq = snapSeq;
+      groupActiveRun = snap.activeRun && snap.activeRun.kind !== 'single' ? { ...snap.activeRun } : null;
+      groupCanContinue = Boolean(snap.canContinue);
+      renderFullGroupMessages(snap.messages || [], snap.summary || null);
+    } catch (e) {
+      providerHint.textContent = '读取群聊状态失败：' + String(e);
+    } finally {
+      if (reqRev !== currentSelectionRevision) return;
+      groupStateLoaded = true;
+      while (bufferedGroupEvents.length > 0) {
+        const ev = bufferedGroupEvents.shift();
+        applyGroupEvent(ev);
+      }
+      refreshComposer();
+    }
+  }
+
+  async function askGroup() {
+    const text = box.value.trim();
+    const memberIds = getSelectedGroupMembers();
+    if (!text) return;
+    if (groupActiveRun || groupActionBusy) return;
+    if (memberIds.length === 0) {
+      providerHint.textContent = '请至少勾选一位群成员。';
+      return;
+    }
+
+    providerHint.textContent = '';
+    groupActionBusy = true;
+    refreshComposer();
+
+    try {
+      let res;
+      try {
+        res = await window.api.groupSend({ text, memberIds, scope: currentScope('group') });
+      } catch (e) {
+        res = { ok: false, error: 'IPC', detail: String(e) };
+      }
+
+      if (res && res.ok) {
+        box.value = '';
+        if (res.warnings && res.warnings.length > 0) {
+          providerHint.textContent = res.warnings.join(' ');
+        }
+      } else if (res && res.error !== 'CANCELLED') {
+        providerHint.textContent = (res && res.detail) || '发送失败，请重试。';
+      }
+    } finally {
+      groupActionBusy = false;
+      refreshComposer();
+      box.focus();
+    }
+  }
+
+  async function continueGroup() {
+    const memberIds = getSelectedGroupMembers();
+    if (groupActiveRun || groupActionBusy || !groupCanContinue) return;
+    if (memberIds.length === 0) {
+      providerHint.textContent = '请至少勾选一位群成员。';
+      return;
+    }
+
+    providerHint.textContent = '';
+    groupActionBusy = true;
+    refreshComposer();
+
+    try {
+      let res;
+      try {
+        res = await window.api.groupContinue({ memberIds, scope: currentScope('group') });
+      } catch (e) {
+        res = { ok: false, error: 'IPC', detail: String(e) };
+      }
+
+      if (!res || (!res.ok && res.error !== 'CANCELLED')) {
+        providerHint.textContent = (res && res.detail) || '无法继续讨论。';
+      }
+    } finally {
+      groupActionBusy = false;
+      refreshComposer();
+    }
+  }
+
+  async function stopGroup() {
+    if (!groupActiveRun) return;
+    const run = groupActiveRun;
+    const runId = run.runId;
+    const scope = currentScope('group');
+    const member = memberViewState?.activeRun;
+    const previousStatus = run.status;
+    run.status = 'stopping';
+    refreshComposer();
+    try {
+      const result = await window.api.groupStop({ runId, scope,
+        ...(member?.runId === runId ? { attempt: member.attempt, requestId: newMemberRequestId('stop') } : {}),
+      });
+      if (result?.ok !== false) return;
+      if (groupActiveRun === run && currentSpaceId === scope.spaceId) {
+        run.status = previousStatus;
+        providerHint.textContent = result.detail || result.error;
+        refreshComposer();
+      }
+    } catch (_) {
+      if (groupActiveRun === run && currentSpaceId === scope.spaceId) {
+        run.status = previousStatus;
+        refreshComposer();
+      }
+    }
+  }
+
+  async function loadSpacesList() {
+    if (typeof window.api.spaceList !== 'function') return;
+    try {
+      const res = await window.api.spaceList();
+      if (res && Array.isArray(res.spaces)) {
+        spacesData = res.spaces;
+        currentSpaceId = res.selectedSpaceId || 'casual';
+        currentSelectionRevision = res.selectionRevision || 1;
+        renderSpacesList();
+      }
+    } catch (_) {}
+  }
+
+  async function onSwitchSpace({ spaceId, selectionRevision }) {
+    if (typeof selectionRevision === 'number' && selectionRevision < currentSelectionRevision) return;
+    selection = modeBySpace.get(spaceId) || (spaceId === 'casual' ? 'auto' : 'group');
+    currentSpaceId = spaceId;
+    if (typeof selectionRevision === 'number') currentSelectionRevision = selectionRevision;
+
+    // 切换视图：隐藏旧群在途流展示，重置本地增量游标，拉取新群快照
+    clearRoutingStep();
+    activeRequestId = null;
+    activeRequestSpaceId = null;
+    activeStreamId = null;
+    pendingEl = null;
+    pendingRowEl = null;
+    pendingAvatarEl = null;
+    pendingContentEl = null;
+    isSending = false;
+    lastGroupEventSeq = 0;
+    bufferedGroupEvents.length = 0;
+    groupInitialized = false;
+
+    await loadSpacesList();
+    syncGroupMembersSelection();
+    if (typeof resetMemberCollabOnSwitch === 'function') resetMemberCollabOnSwitch();
+    await Promise.all([
+      loadSingleStateSnapshot(),
+      loadGroupStateSnapshot(),
+      ...(typeof loadMemberCollabView === 'function' ? [loadMemberCollabView()] : []),
+    ]);
+    refreshComposer();
+  }
+
+  async function loadQuota() {
+    if (typeof window.api.quotaGet !== 'function') return;
+    try {
+      quotaSnapshot = await window.api.quotaGet();
+      refreshQuotaBadges();
+    } catch (_) {}
+  }
+
+  // ── Provider 状态检查 ───────────────────────────────────────────
+  async function checkProviders() {
+    try {
+      providerStatus = await window.api.getProviderStatus();
+    } catch (e) {
+      providerHint.textContent = '读取 AI 配置失败：' + String(e);
+      return;
+    }
+    syncGroupMembersSelection();
+    refreshComposer();
+    const anyAvailable = anyProviderAvailable();
+    if (anyAvailable && !providerAvailable(selection)) showProviderHint(selection);
+    else if (selection !== 'group') providerHint.textContent = '';
+    if (anyAvailable && providerAvailable(selection)) box.focus();
+  }
+  recheck.onclick = async () => {
+    await checkProviders();
+    await loadCliReviewers(true);
+    if (typeof window.api.quotaRecheck === 'function') {
+      try {
+        const dto = await window.api.quotaRecheck();
+        if (dto && typeof dto === 'object' && dto.providers) {
+          quotaSnapshot = dto;
+          refreshQuotaBadges();
+        }
+      } catch (_) {}
+    }
+  };
+
+  spaceCreateBtn.onclick = async () => {
+    providerHint.textContent = '';
+    const res = await window.api.spaceCreate({ selectionRevision: currentSelectionRevision });
+    if (res && !res.ok && !res.cancelled) {
+      providerHint.textContent = res.detail || '新建项目群失败。';
+    } else if (res && res.ok) {
+      await loadSpacesList();
+    }
+  };
+
+  spacesArchivedToggle.onclick = () => {
+    showArchived = !showArchived;
+    renderSpacesList();
+  };
+
+  resetSessionBtn.onclick = async () => {
+    const channel = selection === 'group' ? 'group' : 'single';
+    providerHint.textContent = '';
+    const res = await window.api.sessionReset({
+      scope: currentScope(channel),
+      channel,
+    });
+    if (res && res.ok) {
+      if (channel === 'single') {
+        currentSingleSessionId = res.sessionId;
+        renderFullSingleMessages([], null);
+      } else {
+        currentGroupSessionId = res.sessionId;
+        groupCanContinue = false;
+        renderFullGroupMessages([], null);
+      }
+      refreshComposer();
+    } else if (res && !res.cancelled) {
+      providerHint.textContent = res.detail || '清空上下文失败。';
+    }
+  };
+
+  if (typeof window.api.onSpaceSelected === 'function') {
+    window.api.onSpaceSelected((ev) => {
+      if (ev && ev.spaceId) onSwitchSpace(ev);
+    });
+  }
+  if (typeof window.api.onQuotaUpdate === 'function') {
+    window.api.onQuotaUpdate((dto) => {
+      quotaSnapshot = dto;
+      refreshQuotaBadges();
+    });
+  }
+  if (typeof window.api.onReviewerUpdate === 'function') {
+    window.api.onReviewerUpdate((dto) => {
+      if (dto && dto.ok) {
+        cliReviewerStatus = Array.isArray(dto.reviewers) ? dto.reviewers : [];
+        if (Array.isArray(dto.backupWriters)) backupWriterStatus = dto.backupWriters;
+        if (Array.isArray(dto.codebuddyModels)) codebuddyModels = dto.codebuddyModels;
+        if (typeof dto.codebuddyModel === 'string' && dto.codebuddyModel) {
+          selectedCodeBuddyModel = dto.codebuddyModel;
+        }
+        if (Array.isArray(dto.zhipuModels)) zhipuModels = dto.zhipuModels;
+        if (typeof dto.zhipuModel === 'string' && dto.zhipuModel) {
+          selectedZhipuModel = dto.zhipuModel;
+        }
+        renderCliReviewers();
+      }
+    });
+  }
+  if (typeof window.api.onGroupEvent === 'function') {
+    window.api.onGroupEvent((ev) => {
+      if (ev && ev.spaceId && ev.spaceId !== currentSpaceId) return;
+      if (!groupStateLoaded) {
+        bufferedGroupEvents.push(ev);
+        return;
+      }
+      applyGroupEvent(ev);
+    });
+  }
+  if (typeof window.api.onProjectMemberEvent === 'function') {
+    window.api.onProjectMemberEvent((ev) => {
+      applyMemberEvent(ev);
+    });
+  }
+
+  function resetMemberCollabOnSwitch() {
+    memberViewState = null;
+    memberDispatchable = [];
+    currentMemberBindingEpoch = null;
+    activeAnswerQuestion = null;
+    if (memberCollabStatus) memberCollabStatus.textContent = '';
+    if (memberEvidenceBox) {
+      memberEvidenceBox.style.display = 'none';
+      memberEvidenceBox.textContent = '';
+    }
+  }
+
+  function newMemberRequestId(prefix = 'mreq') {
+    return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  }
+
+  function applyMemberViewState(partial) {
+    if (!partial || typeof partial !== 'object') return;
+    if (!memberViewState) memberViewState = {};
+    if (typeof partial.bindingEpoch === 'number') currentMemberBindingEpoch = partial.bindingEpoch;
+    if (typeof partial.mode === 'string') memberViewState.mode = partial.mode;
+    if (typeof partial.modeRevision === 'number') memberViewState.modeRevision = partial.modeRevision;
+    if (partial.pendingCard !== undefined) memberViewState.pendingCard = partial.pendingCard;
+    if (partial.activeRun !== undefined) memberViewState.activeRun = partial.activeRun;
+    if (partial.task) memberViewState.task = partial.task;
+    if (partial.chat) memberViewState.chat = partial.chat;
+    if (Array.isArray(partial.openQuestions)) memberViewState.openQuestions = partial.openQuestions;
+    refreshMemberCollabUi();
+  }
+
+  function refreshMemberCollabUi() {
+    if (!memberCollabBar || !memberCollabPanel) return;
+    const isProjectGroup = currentSpaceId !== 'casual' && selection === 'group';
+    memberCollabBar.style.display = isProjectGroup ? 'flex' : 'none';
+    memberCollabPanel.style.display = isProjectGroup ? 'flex' : 'none';
+    if (!isProjectGroup) return;
+
+    const mode = (memberViewState && memberViewState.mode) || 'auto';
+    memberModeSelect.value = mode;
+    memberExpandToggle.style.display = mode === 'auto' ? 'inline-block' : 'none';
+    memberExpandToggle.textContent = memberCollabExpanded ? '收起过程' : '展开过程';
+    memberDispatchablePill.textContent = memberDispatchable.length > 0
+      ? `可派写手：${memberDispatchable.map((id) => label(id)).join('、')}`
+      : '可派写手：未开启/未就绪';
+
+    const card = memberViewState && memberViewState.pendingCard;
+    if (card) {
+      memberConfirmCard.style.display = 'flex';
+      memberConfirmTitle.textContent = `二期统一确认卡 · ${card.source === 'owner' ? '老板直派' : '负责人计划'}（${card.planId} · rev ${card.revision}）`;
+      const revFamilies = card.reviewerFamilies ? Object.entries(card.reviewerFamilies).map(([k, v]) => `${k}(${v})`).join(' / ') : (card.reviewerPool || []).join(', ');
+      memberConfirmMeta.textContent = [
+        `项目：${card.projectName || card.spaceId} · 绑定代次：${card.bindingEpoch} · 模式：${card.mode}（rev ${card.modeRevision}）`,
+        `目标：${card.goal}`,
+        `验收项：${(card.acceptance || []).map((a) => `${a.id}:${a.text}`).join('；')}`,
+        `写手：${card.memberId}（家族 ${card.writerFamily || 'alibaba'}）｜复核池：${revFamilies}`,
+        `测试命令：${card.testCommand}（指纹 ${(card.testFingerprint || '').slice(0, 12)}）`,
+        `反问能力：${(card.capability && card.capability.notice) || '不支持反问'}`,
+        `上限：最多 ${card.limits?.maxRounds ?? 1} 轮 / ${card.limits?.maxCalls ?? '-'} 次调用 ｜ ${card.limits?.feeLimit?.display || ''}`,
+        card.risk ? `残余风险：${card.risk}` : '',
+      ].filter(Boolean).join('\n');
+    } else {
+      memberConfirmCard.style.display = 'none';
+    }
+
+    const tasks = Object.values((memberViewState && memberViewState.task && memberViewState.task.tasks) || {});
+    const latestTask = tasks.at(-1) || null;
+    memberStopBtn.style.display = memberViewState?.activeRun ? 'inline-block' : 'none';
+    memberUndoBtn.style.display = latestTask && ['published', 'finished'].includes(latestTask.status) ? 'inline-block' : 'none';
+
+    const openQuestions = (memberViewState && memberViewState.openQuestions) || [];
+    const bubbles = (memberViewState && memberViewState.chat && memberViewState.chat.bubbles) || [];
+    const filtered = filterMemberBubblesForMode(bubbles, mode, {
+      expanded: memberCollabExpanded,
+      threadFilter: memberThreadFilter,
+    });
+    memberBubblesList.textContent = '';
+    for (const b of filtered) {
+      const matchedOpen = openQuestions.find((q) => (q.eventId && q.eventId === b.factEventId) || b.threadId === 'q-' + q.questionId) || null;
+      const el = buildMemberBubbleElement(b, {
+        openQuestion: matchedOpen,
+        canReadEvidence: true,
+        onAnswer: (q) => {
+          activeAnswerQuestion = q;
+          memberAnswerBox.style.display = 'flex';
+          memberAnswerInput.value = '';
+          memberAnswerInput.focus();
+        },
+        onReadEvidence: async (bubble) => {
+          if (typeof window.api.projectMemberReadEvidence !== 'function') return;
+          const kind = bubble.style === 'review' ? 'findings' : bubble.style === 'delivery' ? 'diff' : 'log';
+          const res = await window.api.projectMemberReadEvidence({
+            scope: currentScope('group'),
+            eventId: bubble.factEventId,
+            kind,
+          });
+          memberEvidenceBox.style.display = 'block';
+          memberEvidenceBox.textContent = res && res.ok
+            ? JSON.stringify(res.fields || res, null, 2)
+            : `依据不可用（${(res && res.reason) || 'unavailable'}）`;
+        },
+      });
+      memberBubblesList.appendChild(el);
+    }
+  }
+
+  async function loadMemberCollabView() {
+    if (currentSpaceId === 'casual') {
+      refreshMemberCollabUi();
+      return;
+    }
+    if (typeof window.api.projectMemberReadView !== 'function') return;
+    const scope = { ...currentScope('group'), ...(currentMemberBindingEpoch !== null ? { bindingEpoch: currentMemberBindingEpoch } : {}) };
+    try {
+      const [viewRes, dispRes] = await Promise.all([
+        window.api.projectMemberReadView({ scope, view: 'both' }),
+        typeof window.api.projectMemberListDispatchable === 'function'
+          ? window.api.projectMemberListDispatchable(scope)
+          : Promise.resolve(null),
+      ]);
+      if (dispRes && dispRes.ok) {
+        memberDispatchable = Array.isArray(dispRes.members) ? dispRes.members : [];
+      }
+      if (viewRes && viewRes.ok) {
+        applyMemberViewState(viewRes);
+      } else {
+        refreshMemberCollabUi();
+      }
+    } catch (_) {
+      refreshMemberCollabUi();
+    }
+  }
+
+  memberModeSelect.addEventListener('change', async () => {
+    if (typeof window.api.projectMemberSetMode !== 'function') return;
+    const nextMode = memberModeSelect.value;
+    const modeRevision = (memberViewState && typeof memberViewState.modeRevision === 'number') ? memberViewState.modeRevision : 0;
+    memberCollabStatus.textContent = '';
+    const res = await window.api.projectMemberSetMode({
+      scope: { ...currentScope('group'), ...(currentMemberBindingEpoch !== null ? { bindingEpoch: currentMemberBindingEpoch } : {}) },
+      mode: nextMode,
+      modeRevision,
+      requestId: newMemberRequestId('mode'),
+    });
+    if (res && res.ok) {
+      await loadMemberCollabView();
+    } else {
+      memberCollabStatus.textContent = (res && res.detail) || '切换协作模式失败。';
+      refreshMemberCollabUi();
+    }
+  });
+
+  memberExpandToggle.addEventListener('click', () => {
+    memberCollabExpanded = !memberCollabExpanded;
+    refreshMemberCollabUi();
+  });
+
+  memberDirectOpenBtn.addEventListener('click', () => {
+    memberDirectError.textContent = '';
+    memberDirectError.classList.remove('visible');
+    memberDirectModal.classList.add('open');
+    memberDirectModal.setAttribute('aria-hidden', 'false');
+    memberDirectGoal.focus();
+  });
+
+  memberDirectCancel.addEventListener('click', () => {
+    memberDirectModal.classList.remove('open');
+    memberDirectModal.setAttribute('aria-hidden', 'true');
+  });
+
+  memberDirectSubmit.addEventListener('click', async () => {
+    if (typeof window.api.projectMemberPropose !== 'function') return;
+    const memberId = memberDirectSelect.value;
+    const goal = memberDirectGoal.value.trim();
+    const lines = memberDirectAcceptance.value.split('\n').map((s) => s.trim()).filter(Boolean);
+    const acceptance = (lines.length ? lines : ['验收通过']).map((text, idx) => ({ id: 'A' + (idx + 1), text }));
+    const modeRevision = (memberViewState && typeof memberViewState.modeRevision === 'number') ? memberViewState.modeRevision : 0;
+    const res = await window.api.projectMemberPropose({
+      scope: { ...currentScope('group'), ...(currentMemberBindingEpoch !== null ? { bindingEpoch: currentMemberBindingEpoch } : {}) },
+      memberId,
+      goal,
+      acceptance,
+      modeRevision,
+      requestId: newMemberRequestId('propose'),
+    });
+    if (res && res.ok) {
+      memberDirectModal.classList.remove('open');
+      memberDirectModal.setAttribute('aria-hidden', 'true');
+      memberDirectGoal.value = '';
+      memberDirectAcceptance.value = '';
+      await loadMemberCollabView();
+    } else {
+      memberDirectError.textContent = (res && res.detail) || (res && res.error) || '生成确认卡失败。';
+      memberDirectError.classList.add('visible');
+    }
+  });
+
+  memberConfirmBtn.addEventListener('click', async () => {
+    const card = memberViewState && memberViewState.pendingCard;
+    if (!card || typeof window.api.projectMemberConfirm !== 'function') return;
+    memberCollabStatus.textContent = '';
+    const res = await window.api.projectMemberConfirm({
+      scope: { ...currentScope('group'), ...(currentMemberBindingEpoch !== null ? { bindingEpoch: currentMemberBindingEpoch } : {}) },
+      planId: card.planId,
+      revision: card.revision,
+      expectedModeRevision: card.modeRevision,
+      requestId: newMemberRequestId('confirm'),
+    });
+    if (!res || !res.ok) {
+      memberCollabStatus.textContent = (res && res.detail) || (res && res.error) || '确认派发失败。';
+    } else {
+      await loadMemberCollabView();
+    }
+  });
+
+  memberStopBtn.addEventListener('click', async () => {
+    const active = memberViewState?.activeRun;
+    if (!active || typeof window.api.projectMemberStop !== 'function') return;
+    const res = await window.api.projectMemberStop({
+      scope: currentScope('group'),
+      runId: active.runId,
+      attempt: active.attempt,
+      requestId: newMemberRequestId('stop'),
+    });
+    if (res && !res.ok) memberCollabStatus.textContent = res.detail || res.error;
+  });
+
+  memberUndoBtn.addEventListener('click', async () => {
+    const tasks = Object.values((memberViewState && memberViewState.task && memberViewState.task.tasks) || {});
+    const latest = tasks.at(-1);
+    if (!latest || typeof window.api.projectMemberUndo !== 'function') return;
+    const res = await window.api.projectMemberUndo({
+      scope: currentScope('group'),
+      runId: latest.runId,
+      requestId: newMemberRequestId('undo'),
+    });
+    if (res && res.ok) await loadMemberCollabView();
+    else if (res && !res.cancelled) memberCollabStatus.textContent = res.detail || res.error;
+  });
+
+  memberAnswerCancel.addEventListener('click', () => {
+    activeAnswerQuestion = null;
+    memberAnswerBox.style.display = 'none';
+  });
+
+  memberAnswerSubmit.addEventListener('click', async () => {
+    if (!activeAnswerQuestion || typeof window.api.projectMemberAnswer !== 'function') return;
+    const answer = memberAnswerInput.value.trim();
+    if (!answer) return;
+    const res = await window.api.projectMemberAnswer({
+      scope: currentScope('group'),
+      questionId: activeAnswerQuestion.questionId,
+      eventId: activeAnswerQuestion.eventId || 'none',
+      questionRevision: activeAnswerQuestion.questionRevision || 1,
+      answer,
+      requestId: newMemberRequestId('answer'),
+    });
+    if (res && res.ok) {
+      activeAnswerQuestion = null;
+      memberAnswerBox.style.display = 'none';
+      await loadMemberCollabView();
+    } else {
+      memberCollabStatus.textContent = (res && res.detail) || (res && res.error) || '当前无法回答该问题。';
+    }
+  });
+
+  memberChatSendBtn.addEventListener('click', async () => {
+    if (typeof window.api.projectMemberPostChat !== 'function') return;
+    const memberId = memberChatMemberSelect.value;
+    const text = memberChatInput.value.trim();
+    if (!text) return;
+    const rev = memberChatThreadRevisions.get(memberId) || 0;
+    const res = await window.api.projectMemberPostChat({
+      scope: currentScope('group'),
+      threadId: memberId,
+      threadRevision: rev,
+      memberId,
+      text,
+      requestId: newMemberRequestId('mchat'),
+    });
+    if (res && res.ok) {
+      memberChatThreadRevisions.set(memberId, res.threadRevision);
+      memberChatInput.value = '';
+      memberCollabStatus.textContent = '';
+      await loadMemberCollabView();
+    } else {
+      memberCollabStatus.textContent = (res && res.detail) || (res && res.error) || '发送失败。';
+    }
+  });
+
+  window.api.onChunk((chunk) => {
+    if (chunk.spaceId && chunk.spaceId !== currentSpaceId) return;
+    if (!pendingEl || chunk.requestId !== activeRequestId || chunk.streamId !== activeStreamId) return;
+    if (pendingEl.classList.contains('dim')) {
+      pendingEl.classList.remove('dim');
+      pendingEl.textContent = '';
+    }
+    pendingEl.textContent += chunk.text;
+    log.scrollTop = log.scrollHeight;
+  });
+
+  window.api.onStatus((status) => {
+    if (status.spaceId && status.spaceId !== currentSpaceId) return;
+    if (!pendingEl || status.requestId !== activeRequestId) return;
+    if (status.type === 'routing') {
+      clearRoutingStep();
+      if (status.provider) {
+        routingEl = addStep('正在分给 ' + label(status.provider) + '…');
+        if (pendingRowEl) pendingRowEl.dataset.provider = status.provider;
+        setAvatarProvider(pendingAvatarEl, status.provider);
+      }
+    } else if (status.type === 'selected') {
+      if (status.provider) {
+        if (pendingRowEl) pendingRowEl.dataset.provider = status.provider;
+        setAvatarProvider(pendingAvatarEl, status.provider);
+      }
+    } else if (status.type === 'notice') {
+      addStep(status.reason || '提示');
+    } else if (status.type === 'fallback') {
+      clearRoutingStep();
+      activeStreamId = null;
+      if (status.to) {
+        if (pendingRowEl) pendingRowEl.dataset.provider = status.to;
+        setAvatarProvider(pendingAvatarEl, status.to);
+      }
+      pendingEl.className = 'msg ai dim';
+      pendingEl.textContent = '思考中…';
+      const webNote = status.ungrounded ? '（本次未联网）' : '';
+      const stepEl = addStep(
+        label(status.from) + ' ' + errorLabel(status.from, status.error) + webNote +
+        '，已回退 ' + label(status.to)
+      );
+      appendErrorDetailLine(stepEl, status.status, status.detail);
+    } else if (status.type === 'stream-start') {
+      activeStreamId = status.streamId;
+      if (status.provider) {
+        if (pendingRowEl) pendingRowEl.dataset.provider = status.provider;
+        setAvatarProvider(pendingAvatarEl, status.provider);
+      }
+      pendingEl.className = 'msg ai dim';
+      pendingEl.textContent = '思考中…';
+    }
+  });
+
+  window.api.onStep((step) => {
+    if (step.spaceId && step.spaceId !== currentSpaceId) return;
+    if (step.requestId !== activeRequestId) return;
+    addStep('工具 ' + step.name + ' · ' + step.summary, !step.ok);
+  });
+
+  function submitActive() {
+    if (selection === 'group') askGroup();
+    else ask();
+  }
+
+  send.onclick = submitActive;
+  groupContinueBtn.onclick = continueGroup;
+  groupStopBtn.onclick = stopGroup;
+  headerPlanStopBtn.onclick = stopGroup;
+  openLeaderBtn.onclick = () => {
+    if (typeof window.api.openLeaderWindow === 'function') {
+      window.api.openLeaderWindow();
+    }
+  };
+
+
+  box.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      submitActive();
+    }
+  });
+
+  // 初始化顺序：拉取空间列表 → 单聊与群聊快照 → 成员可用性 → 额度缓存与 CLI 复核状态
+  (async () => {
+    await loadSpacesList();
+    if (currentSpaceId !== 'casual') selection = 'group';
+    await Promise.all([loadSingleStateSnapshot(), loadGroupStateSnapshot(), loadMemberCollabView(), checkProviders(), loadQuota(), loadCliReviewers(false)]);
+    refreshComposer();
+    box.focus();
+  })();
+</script>
+</body>
+</html>

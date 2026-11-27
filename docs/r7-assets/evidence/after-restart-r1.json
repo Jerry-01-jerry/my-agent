@@ -1,0 +1,209 @@
+{
+  "list": {
+    "selectedSpaceId": "spc-mwu8dj00-f3f5b463",
+    "selectionRevision": 8,
+    "indexRecoveryNotice": null,
+    "spaces": [
+      {
+        "spaceId": "casual",
+        "name": "闲聊",
+        "isCasual": true,
+        "memberIds": [
+          "deepseek",
+          "openai",
+          "kimi",
+          "gemini",
+          "doubao"
+        ],
+        "archived": false,
+        "busy": false,
+        "binding": null,
+        "bindingStatus": "casual",
+        "bindingWarning": null,
+        "recoveryNotice": null,
+        "recoveryBlocked": false,
+        "recoveryDetail": null,
+        "createdAt": 1795496581778,
+        "updatedAt": 1795496581778
+      },
+      {
+        "spaceId": "spc-mwu8didt-e9286467",
+        "name": "r7-proj-a",
+        "isCasual": false,
+        "memberIds": [
+          "deepseek"
+        ],
+        "archived": false,
+        "busy": false,
+        "binding": {
+          "projectId": "44c5a19992a44910",
+          "displayPath": "~/Desktop/r7-proj-a",
+          "isGitRepo": false
+        },
+        "bindingStatus": "ok",
+        "bindingWarning": null,
+        "recoveryNotice": null,
+        "recoveryBlocked": false,
+        "recoveryDetail": null,
+        "createdAt": 1795496697426,
+        "updatedAt": 1795496828265
+      },
+      {
+        "spaceId": "spc-mwu8dj00-f3f5b463",
+        "name": "r7-proj-b",
+        "isCasual": false,
+        "memberIds": [
+          "deepseek"
+        ],
+        "archived": false,
+        "busy": false,
+        "binding": {
+          "projectId": "46ad0e1ac896a434",
+          "displayPath": "~/Desktop/r7-proj-b",
+          "isGitRepo": false
+        },
+        "bindingStatus": "ok",
+        "bindingWarning": null,
+        "recoveryNotice": null,
+        "recoveryBlocked": false,
+        "recoveryDetail": null,
+        "createdAt": 1795496698224,
+        "updatedAt": 1795496840349
+      }
+    ]
+  },
+  "ui": {
+    "title": "r7-proj-b",
+    "modeSubtitle": "五模型 · 自动分派",
+    "hint": "",
+    "resetDisabled": false,
+    "sendDisabled": false,
+    "boxPlaceholder": "说点什么…（Shift + Enter 换行）",
+    "spaces": [
+      {
+        "id": "casual",
+        "name": "闲聊",
+        "sub": "不绑目录",
+        "active": false,
+        "ops": []
+      },
+      {
+        "id": "spc-mwu8didt-e9286467",
+        "name": "r7-proj-a",
+        "sub": "r7-proj-a",
+        "active": false,
+        "ops": [
+          "改名",
+          "归档"
+        ]
+      },
+      {
+        "id": "spc-mwu8dj00-f3f5b463",
+        "name": "r7-proj-b",
+        "sub": "r7-proj-b",
+        "active": true,
+        "ops": [
+          "改名",
+          "归档"
+        ]
+      }
+    ],
+    "archived": [],
+    "archivedWrapDisplay": "none",
+    "noticeBanner": "none|",
+    "members": [
+      {
+        "id": "deepseek",
+        "availability": "ready",
+        "selected": "false"
+      },
+      {
+        "id": "openai",
+        "availability": "ready",
+        "selected": "false"
+      },
+      {
+        "id": "kimi",
+        "availability": "ready",
+        "selected": "false"
+      },
+      {
+        "id": "gemini",
+        "availability": "ready",
+        "selected": "false"
+      },
+      {
+        "id": "doubao",
+        "availability": "ready",
+        "selected": "false"
+      }
+    ]
+  },
+  "spacesMatch": true,
+  "single_r7-proj-a": [
+    {
+      "role": "user",
+      "provider": null,
+      "text": "再记一遍：暗号是红色鹅卵石-7731。只回复「好的」。"
+    },
+    {
+      "role": "assistant",
+      "provider": "deepseek",
+      "text": "好的"
+    }
+  ],
+  "group_r7-proj-a": [
+    {
+      "kind": "user",
+      "author": "user",
+      "text": "暗号：红色鹅卵石-7731。请只回复「收到」两个字。"
+    },
+    {
+      "kind": "reply",
+      "author": "deepseek",
+      "text": "收到"
+    }
+  ],
+  "singleSame_r7-proj-a": true,
+  "groupSame_r7-proj-a": true,
+  "dom_r7-proj-a": {
+    "singleBubbles": [
+      "再记一遍：暗号是红色鹅卵石-7731。只回复「好的」。",
+      "好的"
+    ],
+    "welcome": false
+  },
+  "single_r7-proj-b": [
+    {
+      "role": "user",
+      "provider": null,
+      "text": "刚才的暗号是什么？只回答暗号本身；如果你不知道，就只回答「不知道」。"
+    },
+    {
+      "role": "assistant",
+      "provider": "deepseek",
+      "text": "不知道"
+    }
+  ],
+  "group_r7-proj-b": [
+    {
+      "kind": "user",
+      "author": "user",
+      "text": "刚才的暗号是什么？只回答暗号本身；不知道就只回复「不知道」。"
+    },
+    {
+      "kind": "reply",
+      "author": "deepseek",
+      "text": "不知道"
+    }
+  ],
+  "singleSame_r7-proj-b": true,
+  "groupSame_r7-proj-b": true,
+  "dom_r7-proj-b": {
+    "singleBubbles": [
+      "刚才的暗号是什么？只回答暗号本身；如果你不知道，就只回答「不知道」。",
+      "不知道"
+    ],
+    "welcome": false
+  }
+}

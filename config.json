@@ -1,0 +1,52 @@
+{
+  "allowedDirs": [
+    "~/Desktop",
+    "~/Documents",
+    "~/Downloads"
+  ],
+  "maxFileKB": 200,
+  "leader": {
+    "deepseekModel": "deepseek-v4-pro",
+    "preferences": {
+      "code": [
+        "deepseek",
+        "openai",
+        "kimi",
+        "gemini",
+        "doubao"
+      ],
+      "review": [
+        "openai",
+        "deepseek",
+        "kimi",
+        "gemini",
+        "doubao"
+      ],
+      "longDocument": [
+        "kimi",
+        "deepseek",
+        "openai",
+        "gemini",
+        "doubao"
+      ],
+      "research": [
+        "openai",
+        "gemini",
+        "deepseek",
+        "kimi",
+        "doubao"
+      ],
+      "chineseChat": [
+        "doubao",
+        "deepseek",
+        "kimi",
+        "openai",
+        "gemini"
+      ]
+    }
+  },
+  "reviewers": {
+    "codebuddyModel": "hy4std",
+    "zhipuModel": "glm-4.7-flash"
+  }
+}

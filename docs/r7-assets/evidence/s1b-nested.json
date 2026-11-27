@@ -1,0 +1,98 @@
+{
+  "start": {
+    "selected": "casual",
+    "rev": 4,
+    "spaces": [
+      {
+        "id": "casual",
+        "name": "闲聊",
+        "binding": null
+      },
+      {
+        "id": "spc-mwu8didt-e9286467",
+        "name": "r7-proj-a",
+        "binding": {
+          "projectId": "44c5a19992a44910",
+          "displayPath": "~/Desktop/r7-proj-a",
+          "isGitRepo": false
+        }
+      },
+      {
+        "id": "spc-mwu8dj00-f3f5b463",
+        "name": "r7-proj-b",
+        "binding": {
+          "projectId": "46ad0e1ac896a434",
+          "displayPath": "~/Desktop/r7-proj-b",
+          "isGitRepo": false
+        }
+      }
+    ]
+  },
+  "p32Pass": true,
+  "nestedChild": {
+    "label": "嵌套：A 的子目录",
+    "folder": "/Users/a1/Desktop/r7-proj-a/nested-sub",
+    "click": "CLICKED",
+    "hint": "所选目录与项目群「r7-proj-a」的目录互为祖先或后代，禁止嵌套绑定。",
+    "selectedSpaceId": "casual",
+    "selectionRevision": 4,
+    "spacesBefore": 3,
+    "spacesAfter": 3,
+    "newSpaceIds": [],
+    "spaceNames": [
+      "闲聊",
+      "r7-proj-a",
+      "r7-proj-b"
+    ]
+  },
+  "nestedAncestor": {
+    "label": "嵌套：祖先目录 ~/Desktop",
+    "folder": "/Users/a1/Desktop",
+    "click": "CLICKED",
+    "hint": "禁止选择包含 my-agent 应用的上级目录。",
+    "selectedSpaceId": "casual",
+    "selectionRevision": 4,
+    "spacesBefore": 3,
+    "spacesAfter": 3,
+    "newSpaceIds": [],
+    "spaceNames": [
+      "闲聊",
+      "r7-proj-a",
+      "r7-proj-b"
+    ]
+  },
+  "reselectA": {
+    "label": "重选 A（已存在未归档）",
+    "folder": "/Users/a1/Desktop/r7-proj-a",
+    "click": "CLICKED",
+    "hint": "",
+    "selectedSpaceId": "spc-mwu8didt-e9286467",
+    "selectionRevision": 5,
+    "spacesBefore": 3,
+    "spacesAfter": 3,
+    "newSpaceIds": [],
+    "spaceNames": [
+      "闲聊",
+      "r7-proj-a",
+      "r7-proj-b"
+    ]
+  },
+  "A": {
+    "id": "spc-mwu8didt-e9286467",
+    "name": "r7-proj-a",
+    "binding": {
+      "projectId": "44c5a19992a44910",
+      "displayPath": "~/Desktop/r7-proj-a",
+      "isGitRepo": false
+    }
+  },
+  "B": {
+    "id": "spc-mwu8dj00-f3f5b463",
+    "name": "r7-proj-b",
+    "binding": {
+      "projectId": "46ad0e1ac896a434",
+      "displayPath": "~/Desktop/r7-proj-b",
+      "isGitRepo": false
+    }
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "ok": true,
+  "result": {
+    "total": 15,
+    "completedRounds": 1,
+    "tail": [
+      {
+        "kind": "assignment",
+        "author": "leader",
+        "len": 82,
+        "text": "负责人 · T1 · 第 1 次 · @DeepSeek 用一句话介绍自己：请以第一人称用中文介绍自己。交付格式为一句完整的纯文本句子，无标题或附加说明。不要联网。"
+      },
+      {
+        "kind": "reply",
+        "author": "deepseek",
+        "len": 50,
+        "text": "我是 DeepSeek，一个由深度求索公司研发、能通过纯文本对话为你答疑和协作的中文大语言模型助手。"
+      },
+      {
+        "kind": "summary",
+        "author": "leader",
+        "len": 294,
+        "text": "【执行事实清单】DeepSeek 自我介绍\n计划：plan-1 (rev 1) · 运行：prun-3 · 状态：已完成\n负责人模型：GPT（codex-cli）\n- T1 用一句话介绍自己｜指派：DeepSeek｜状态：成功｜尝试：1/2"
+      }
+    ]
+  }
+}

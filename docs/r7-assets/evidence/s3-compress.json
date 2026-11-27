@@ -1,0 +1,269 @@
+{
+  "budgetLow": {
+    "before": {
+      "deepseek": 64000,
+      "doubao": 48000,
+      "kimi": 96000
+    },
+    "after": {
+      "deepseek": 9000,
+      "doubao": 48000,
+      "kimi": 96000
+    }
+  },
+  "selectCasual": "SELECTED",
+  "casual": {
+    "sessionIdBefore": "ssess-mwu8qkzq-f3e080e7",
+    "nBefore": 2
+  },
+  "positive": {
+    "m1": {
+      "failed": false,
+      "replies": [
+        "第一条收到"
+      ],
+      "steps": []
+    },
+    "m2": {
+      "failed": false,
+      "replies": [
+        "第二条收到。"
+      ],
+      "steps": [
+        "摘要不可用，本次已截断 2 条"
+      ]
+    },
+    "m3": {
+      "failed": false,
+      "replies": [
+        "第三条收到。"
+      ],
+      "steps": [
+        "摘要不可用，本次已截断 2 条",
+        "已压缩 4 条"
+      ]
+    },
+    "summary": {
+      "compressedCount": 4,
+      "throughSeq": 4
+    },
+    "stepsAfter": [
+      "摘要不可用，本次已截断 2 条",
+      "已压缩 4 条"
+    ],
+    "deepseekFlashReqs": [
+      {
+        "t": 1795497446522,
+        "iso": "2026-11-24T05:17:26.522Z",
+        "host": "api.deepseek.com",
+        "path": "/chat/completions",
+        "method": "POST",
+        "model": "deepseek-flash",
+        "bodyBytes": 3089
+      },
+      {
+        "t": 1795497447254,
+        "iso": "2026-11-24T05:17:27.254Z",
+        "host": "api.deepseek.com",
+        "path": "/chat/completions",
+        "method": "POST",
+        "model": "deepseek-flash",
+        "bodyBytes": 3676
+      },
+      {
+        "t": 1795497448672,
+        "iso": "2026-11-24T05:17:28.672Z",
+        "host": "api.deepseek.com",
+        "path": "/chat/completions",
+        "method": "POST",
+        "model": "deepseek-flash",
+        "bodyBytes": 2549
+      },
+      {
+        "t": 1795497449324,
+        "iso": "2026-11-24T05:17:29.324Z",
+        "host": "api.deepseek.com",
+        "path": "/chat/completions",
+        "method": "POST",
+        "model": "deepseek-flash",
+        "bodyBytes": 685
+      },
+      {
+        "t": 1795497450121,
+        "iso": "2026-11-24T05:17:30.121Z",
+        "host": "api.deepseek.com",
+        "path": "/chat/completions",
+        "method": "POST",
+        "model": "deepseek-flash",
+        "bodyBytes": 3373
+      },
+      {
+        "t": 1795497450805,
+        "iso": "2026-11-24T05:17:30.805Z",
+        "host": "api.deepseek.com",
+        "path": "/chat/completions",
+        "method": "POST",
+        "model": "deepseek-flash",
+        "bodyBytes": 990
+      },
+      {
+        "t": 1795497451375,
+        "iso": "2026-11-24T05:17:31.375Z",
+        "host": "api.deepseek.com",
+        "path": "/chat/completions",
+        "method": "POST",
+        "model": "deepseek-flash",
+        "bodyBytes": 3072
+      },
+      {
+        "t": 1795497452278,
+        "iso": "2026-11-24T05:17:32.278Z",
+        "host": "api.deepseek.com",
+        "path": "/chat/completions",
+        "method": "POST",
+        "model": "deepseek-flash",
+        "bodyBytes": 3656
+      }
+    ],
+    "tapAll": [
+      {
+        "host": "api.deepseek.com",
+        "model": "deepseek-flash",
+        "bytes": 3089,
+        "at": "2026-11-24T05:17:26.522Z"
+      },
+      {
+        "host": "api.deepseek.com",
+        "model": "deepseek-flash",
+        "bytes": 3676,
+        "at": "2026-11-24T05:17:27.254Z"
+      },
+      {
+        "host": "api.deepseek.com",
+        "model": "deepseek-flash",
+        "bytes": 2549,
+        "at": "2026-11-24T05:17:28.672Z"
+      },
+      {
+        "host": "api.deepseek.com",
+        "model": "deepseek-flash",
+        "bytes": 685,
+        "at": "2026-11-24T05:17:29.324Z"
+      },
+      {
+        "host": "api.deepseek.com",
+        "model": "deepseek-flash",
+        "bytes": 3373,
+        "at": "2026-11-24T05:17:30.121Z"
+      },
+      {
+        "host": "api.deepseek.com",
+        "model": "deepseek-flash",
+        "bytes": 990,
+        "at": "2026-11-24T05:17:30.805Z"
+      },
+      {
+        "host": "api.deepseek.com",
+        "model": "deepseek-flash",
+        "bytes": 3072,
+        "at": "2026-11-24T05:17:31.375Z"
+      },
+      {
+        "host": "api.deepseek.com",
+        "model": "deepseek-flash",
+        "bytes": 3656,
+        "at": "2026-11-24T05:17:32.278Z"
+      }
+    ]
+  },
+  "budgetSwap": {
+    "before": {
+      "deepseek": 9000,
+      "doubao": 48000,
+      "kimi": 96000
+    },
+    "after": {
+      "deepseek": 64000,
+      "doubao": 9000,
+      "kimi": 96000
+    }
+  },
+  "selectB": "SELECTED",
+  "bMembers": [
+    "doubao"
+  ],
+  "bMode": true,
+  "negativeBase": {
+    "sessionId": "ssess-mwu8dj00-b4e0e3f3",
+    "nBefore": 2,
+    "members": [
+      "doubao"
+    ]
+  },
+  "negative": {
+    "b1": {
+      "failed": false,
+      "replies": [
+        "B第一条收到"
+      ],
+      "steps": []
+    },
+    "b2": {
+      "failed": false,
+      "replies": [
+        "B第二条收到"
+      ],
+      "steps": [
+        "摘要不可用，本次已截断 4 条"
+      ]
+    },
+    "b3": {
+      "failed": false,
+      "replies": [
+        "B第三条收到"
+      ],
+      "steps": [
+        "摘要不可用，本次已截断 4 条",
+        "摘要不可用，本次已截断 4 条"
+      ]
+    },
+    "summary": null,
+    "stepsAfter": [
+      "摘要不可用，本次已截断 4 条",
+      "摘要不可用，本次已截断 4 条"
+    ],
+    "tapAll": [
+      {
+        "host": "ark.cn-beijing.volces.com",
+        "model": "doubao-seed-2-1-pro-260915",
+        "bytes": 3698,
+        "at": "2026-11-24T05:17:36.961Z"
+      },
+      {
+        "host": "ark.cn-beijing.volces.com",
+        "model": "doubao-seed-2-1-pro-260915",
+        "bytes": 2924,
+        "at": "2026-11-24T05:17:39.545Z"
+      },
+      {
+        "host": "ark.cn-beijing.volces.com",
+        "model": "doubao-seed-2-1-pro-260915",
+        "bytes": 3109,
+        "at": "2026-11-24T05:17:40.986Z"
+      }
+    ],
+    "deepseekReqs": []
+  },
+  "budgetRestore": {
+    "before": {
+      "deepseek": 64000,
+      "doubao": 9000,
+      "kimi": 96000
+    },
+    "after": {
+      "deepseek": 64000,
+      "doubao": 48000,
+      "kimi": 96000
+    }
+  }
+}

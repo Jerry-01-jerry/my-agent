@@ -1,0 +1,17 @@
+91893     1 Mon Nov 23 21:09:59 2026     /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/158.0.8127.37/Helpers/browse
+91895     1 Mon Nov 23 21:09:59 2026     /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/158.0.8127.37/Helpers/browse
+91908 91889 Mon Nov 23 21:10:00 2026     /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/158.0.8127.37/Helpers/Codex 
+91909 91889 Mon Nov 23 21:10:00 2026     /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/158.0.8127.37/Helpers/Codex 
+91911 91889 Mon Nov 23 21:10:00 2026     /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/158.0.8127.37/Helpers/Codex 
+91931 91889 Mon Nov 23 21:10:03 2026     /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/158.0.8127.37/Helpers/Codex 
+91932 91889 Mon Nov 23 21:10:03 2026     /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/158.0.8127.37/Helpers/Codex 
+91933 91889 Mon Nov 23 21:10:03 2026     /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/158.0.8127.37/Helpers/Codex 
+91939 91931 Mon Nov 23 21:10:04 2026     /Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex -c features.code_mod
+91947 91889 Mon Nov 23 21:10:08 2026     /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/158.0.8127.37/Helpers/Codex 
+91958 91889 Mon Nov 23 21:10:09 2026     /Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex -c forced_login_meth
+91960 91889 Mon Nov 23 21:10:09 2026     /Users/a1/.codex/computer-use/Codex Computer Use.app/Contents/MacOS/SkyComputerUseService
+91983 91889 Mon Nov 23 21:10:15 2026     /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/158.0.8127.37/Helpers/Codex 
+91985 91889 Mon Nov 23 21:10:16 2026     /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/158.0.8127.37/Helpers/Codex 
+91992 91889 Mon Nov 23 21:10:17 2026     /Users/a1/Library/Application Support/Codex/artifact-sessions/runtime-generations/generation-Txonoj/runtime/b
+92006 91889 Mon Nov 23 21:10:19 2026     /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/158.0.8127.37/Helpers/Codex 
+92175 91939 Mon Nov 23 21:12:35 2026     /Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex-code-mode-host --listen grpc+stdio://

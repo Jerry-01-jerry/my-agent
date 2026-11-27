@@ -1,0 +1,2408 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>负责人窗口 · 我的 Agent</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; height: 100vh; display: flex; flex-direction: column;
+    background: #17181a; color: #e8e8ea;
+    font-family: -apple-system, "PingFang SC", sans-serif; font-size: 14px;
+  }
+  header {
+    padding: 12px 18px; border-bottom: 1px solid #2a2c30;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    flex-wrap: wrap;
+  }
+  .title-wrap { display: flex; align-items: center; gap: 10px; }
+  .title-wrap h1 { margin: 0; font-size: 15px; font-weight: 600; }
+  #leader-model-badge {
+    font-size: 12px; color: #9ec0ff; background: #1f2b3f;
+    border: 1px solid #2e4466; border-radius: 999px; padding: 2px 10px;
+  }
+  #leader-model-badge.fallback {
+    color: #f0c674; background: #362c16; border-color: #5a4923;
+  }
+  .header-controls { display: flex; align-items: center; gap: 8px; }
+  select {
+    height: 30px; padding: 0 8px; border-radius: 7px;
+    background: #1f2226; color: #e8e8ea; border: 1px solid #33373d;
+    font: inherit; font-size: 12px; outline: none;
+  }
+  select:focus { border-color: #2f6feb; }
+  .small-btn {
+    height: 30px; padding: 0 10px; border-radius: 7px;
+    border: 1px solid #33373d; background: #23262b; color: #cfd3da;
+    font: inherit; font-size: 12px; cursor: pointer;
+  }
+  .small-btn:disabled { opacity: 0.5; cursor: default; }
+
+  main {
+    flex: 1; min-height: 0; display: flex; gap: 0;
+  }
+  #log-pane {
+    flex: 1; min-width: 260px; display: flex; flex-direction: column;
+    border-right: 1px solid #2a2c30;
+  }
+  #plan-pane {
+    flex: 1.25; min-width: 340px; display: flex; flex-direction: column;
+    overflow-y: auto; padding: 16px 18px; gap: 12px; background: #1a1c1f;
+  }
+  .pane-title {
+    padding: 9px 16px; font-size: 12px; color: #8a8f98;
+    border-bottom: 1px solid #24262b; background: #191b1e;
+  }
+  #leader-log {
+    flex: 1; overflow-y: auto; padding: 16px;
+    display: flex; flex-direction: column; gap: 12px;
+  }
+  .lmsg {
+    max-width: 92%; padding: 9px 13px; border-radius: 10px;
+    line-height: 1.6; white-space: pre-wrap; word-break: break-word; font-size: 13px;
+  }
+  .lmsg.user { align-self: flex-end; background: #2f6feb; color: #fff; border-bottom-right-radius: 4px; }
+  .lmsg.leader { align-self: flex-start; background: #23262b; border-bottom-left-radius: 4px; }
+  .lmsg.review { align-self: flex-start; background: #202833; border: 1px solid #2f4259; }
+  .lmsg.summary { align-self: flex-start; background: #1c2c24; border: 1px solid #2d5540; width: 100%; max-width: 100%; }
+  .lmsg.notice { align-self: flex-start; background: transparent; color: #9aa0aa; font-size: 12px; padding: 2px 4px; }
+  .lmsg.error { align-self: flex-start; background: #3a1e1e; color: #ffb4b4; border: 1px solid #5c2b2b; }
+
+  .plan-header {
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
+  }
+  .plan-title { font-size: 15px; font-weight: 600; color: #f0f2f5; }
+  .plan-meta { font-size: 12px; color: #8a8f98; margin-top: 3px; }
+  .plan-status-pill {
+    font-size: 12px; padding: 3px 10px; border-radius: 999px;
+    background: #272b33; color: #cfd3da; white-space: nowrap;
+  }
+  .plan-status-pill.running { background: #1f3354; color: #9ec0ff; }
+  .plan-status-pill.complete { background: #1c3a2a; color: #8be0ad; }
+  .plan-status-pill.cancelled { background: #3a2323; color: #f0a4a4; }
+
+  .notice-box {
+    padding: 10px 12px; border-radius: 8px; font-size: 12px; line-height: 1.55;
+    background: #252932; border: 1px solid #353b48; color: #c5cbd6;
+  }
+  .issues-box {
+    padding: 10px 12px; border-radius: 8px; font-size: 12px; line-height: 1.55;
+    background: #3a1f1f; border: 1px solid #6b2e2e; color: #ffb8b8;
+    display: flex; flex-direction: column; gap: 4px;
+  }
+  .quota-warn-box {
+    padding: 9px 12px; border-radius: 8px; font-size: 12px; line-height: 1.5;
+    background: #3b2d14; border: 1px solid #7c5c22; color: #f6d080;
+    display: flex; flex-direction: column; gap: 3px;
+  }
+  .quota-warn-box.exhausted {
+    background: #3d1f1f; border-color: #7c3030; color: #ffb8b8;
+  }
+  .revision-project-hint {
+    background: #1b283b; border: 1px solid #35588a; color: #d6e6ff;
+    border-radius: 9px; padding: 9px 11px; font-size: 12px; line-height: 1.5;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  }
+  .revision-project-hint button { flex: none; }
+  #plan-tasks { display: flex; flex-direction: column; gap: 10px; }
+  .task-card {
+    padding: 11px 13px; border-radius: 9px; background: #22252a;
+    border: 1px solid #30343c; display: flex; flex-direction: column; gap: 6px;
+  }
+  .task-card[data-status="running"] { border-color: #2f6feb; }
+  .task-card[data-status="succeeded"] { border-color: #2d6b47; }
+  .task-card[data-status="failed"] { border-color: #8a3535; }
+  .task-card[data-status="skipped"], .task-card[data-status="cancelled"] { opacity: 0.78; }
+  .task-top {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  }
+  .task-name { font-weight: 600; font-size: 13px; color: #eff1f5; }
+  .task-badges { display: flex; flex-wrap: wrap; gap: 6px; }
+  .badge {
+    font-size: 11px; padding: 2px 7px; border-radius: 999px;
+    background: #2c3038; color: #c6cbd4;
+  }
+  .badge.provider { background: #21324c; color: #9ec0ff; }
+  .badge.cap-localFiles { background: #3b2d17; color: #f0c674; }
+  .badge.cap-publicWeb { background: #1d3538; color: #8ae0e8; }
+  .badge.warn { background: #4a2a18; color: #ffb87a; }
+  .badge.bad { background: #442121; color: #ffb4b4; }
+  .badge.ok { background: #1f3b2c; color: #8de0b0; }
+  .task-instruction {
+    font-size: 12px; color: #d0d4dc; line-height: 1.55;
+    white-space: pre-wrap; word-break: break-word;
+    background: #1b1d21; padding: 8px 10px; border-radius: 6px;
+  }
+  .task-sub { font-size: 12px; color: #9097a3; line-height: 1.5; }
+  .task-sub.warn { color: #f0c674; }
+  .task-sub.bad { color: #f2a2a2; }
+
+  .plan-actions {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding-top: 4px;
+  }
+  button.primary-btn {
+    height: 38px; padding: 0 18px; border: 0; border-radius: 9px;
+    background: #2f6feb; color: #fff; font: inherit; font-weight: 600; cursor: pointer;
+  }
+  button.primary-btn:disabled { background: #33373d; color: #777; cursor: default; }
+  button.danger-btn {
+    height: 38px; padding: 0 16px; border: 0; border-radius: 9px;
+    background: #9e2f2f; color: #fff; font: inherit; font-weight: 600; cursor: pointer;
+  }
+  button.danger-btn:disabled { background: #4a2828; color: #b88a8a; cursor: default; }
+
+  #project-bar {
+    padding: 8px 18px; border-bottom: 1px solid #26282e; background: #1a1c20;
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12px;
+  }
+  #project-folder-badge {
+    padding: 3px 10px; border-radius: 6px; background: #22262e; border: 1px solid #323845;
+    color: #c7d1e0; max-width: 520px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  #project-folder-badge.bound { background: #1b2c25; border-color: #2f5b47; color: #9be6bc; }
+  #project-folder-badge.bound.warn { background: #3b2a17; border-color: #7c4f22; color: #f6c477; }
+  .proj-section {
+    padding: 12px 14px; border-radius: 9px; background: #202329; border: 1px solid #303540;
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .proj-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #b7bec9; }
+  .proj-field input[type="text"], .proj-field input[type="number"] {
+    height: 32px; padding: 0 10px; border-radius: 7px; background: #181a1e;
+    color: #e8e8ea; border: 1px solid #343942; font: inherit; font-size: 12px;
+  }
+  .proj-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .proj-pill {
+    font-size: 11px; padding: 2px 8px; border-radius: 999px;
+    background: #272d38; color: #c4ccda; border: 1px solid #384152;
+  }
+  .proj-pill.warn { background: #422c16; color: #f6c477; border-color: #6b4720; }
+  .proj-pill.bad { background: #442121; color: #ffb4b4; border-color: #7a3131; }
+  .proj-pill.ok { background: #1c392a; color: #8be0ad; border-color: #2f664a; }
+  .action-banner {
+    padding: 12px 14px; border-radius: 9px; background: #3b2817; border: 1px solid #7c4f22;
+    color: #ffe2b8; display: flex; flex-direction: column; gap: 8px; font-size: 12px; line-height: 1.55;
+  }
+  .folder-suggest-card {
+    padding: 13px 15px; border-radius: 10px; background: #1e2736; border: 1px solid #35517a;
+    color: #e4ecfa; display: flex; flex-direction: column; gap: 10px; font-size: 13px; line-height: 1.55;
+  }
+  .folder-suggest-title { font-weight: 600; color: #f2f6ff; }
+  .folder-suggest-meta { font-size: 12px; color: #9fb2cc; }
+  .folder-suggest-alts {
+    display: flex; flex-direction: column; gap: 8px; padding-top: 6px; border-top: 1px solid #2d405e;
+  }
+  .folder-alt-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 8px 10px; border-radius: 7px; background: #18202c; border: 1px solid #2b3c57; font-size: 12px;
+  }
+  .folder-alt-text { flex: 1; color: #d7e2f2; word-break: break-word; }
+  .round-card {
+    padding: 10px 12px; border-radius: 8px; background: #22252b; border: 1px solid #313640;
+    display: flex; flex-direction: column; gap: 6px; font-size: 12px;
+  }
+  .round-card.undone { opacity: 0.65; border-style: dashed; }
+  .diff-pre {
+    margin: 0; padding: 8px 10px; border-radius: 6px; background: #17191d;
+    color: #c8cfd9; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px;
+    white-space: pre-wrap; word-break: break-word; max-height: 180px; overflow-y: auto;
+  }
+
+  footer {
+    border-top: 1px solid #2a2c30; padding: 10px 16px 12px;
+    display: flex; flex-direction: column; gap: 6px;
+  }
+  #status-hint { font-size: 12px; color: #d8b86a; min-height: 16px; }
+  #status-hint:empty { display: none; }
+  #composer { display: flex; gap: 10px; align-items: flex-end; }
+  textarea {
+    flex: 1; height: 48px; resize: none; padding: 11px 13px;
+    background: #1f2226; color: #e8e8ea; border: 1px solid #33373d; border-radius: 10px;
+    font: inherit; outline: none;
+  }
+  textarea:focus { border-color: #2f6feb; }
+  #propose-btn { height: 48px; }
+  .empty-state { color: #808691; font-size: 13px; line-height: 1.7; padding: 12px 4px; }
+</style>
+</head>
+<body>
+  <header>
+    <div class="title-wrap">
+      <h1>负责人窗口</h1>
+      <span id="leader-space-badge" class="proj-pill">闲聊（不绑目录）</span>
+      <span id="leader-model-badge">正在检测负责人模型…</span>
+    </div>
+    <div class="header-controls">
+      <label for="leader-model-select" style="font-size:12px;color:#8a8f98;">负责人模型：</label>
+      <select id="leader-model-select" aria-label="选择负责人模型">
+        <option value="auto">默认（GPT Codex CLI → DeepSeek Pro）</option>
+      </select>
+      <button type="button" id="leader-reset-btn" class="small-btn" title="清空负责人短期对话与未派发草案（保留项目进度与 PROJECT.md）">清空上下文</button>
+      <button type="button" id="recheck-btn" class="small-btn">重新检查</button>
+    </div>
+  </header>
+
+  <div id="project-bar">
+    <button type="button" id="choose-folder-btn" class="small-btn">选择项目文件夹</button>
+    <span id="project-folder-badge">未绑定项目（普通派工模式）</span>
+    <label for="leader-collab-mode-select" style="font-size:12px;color:#8a8f98;margin-left:auto;">协作模式：</label>
+    <select id="leader-collab-mode-select" aria-label="项目协作模式" style="display:none">
+      <option value="auto">自动</option>
+      <option value="group">群聊协作</option>
+      <option value="independent">各自独立</option>
+    </select>
+    <button type="button" id="clear-folder-btn" class="small-btn" style="display:none">退出项目模式</button>
+  </div>
+
+  <main>
+    <section id="log-pane">
+      <div class="pane-title">负责人沟通与审查记录（仅本窗可见；派发后执行过程同步至主窗群聊）</div>
+      <div id="leader-log">
+        <div class="lmsg leader" data-welcome="true">请告诉我你的目标。我会先拆出结构化任务计划，经你确认并点击“确认派发”后，才会在群里派发给团队成员执行。</div>
+      </div>
+    </section>
+
+    <section id="plan-pane">
+      <div id="folder-suggestion-card" class="folder-suggest-card" style="display:none">
+        <div id="folder-suggest-main" class="folder-suggest-title"></div>
+        <div id="folder-suggest-meta" class="folder-suggest-meta"></div>
+        <div class="proj-row">
+          <button type="button" id="folder-suggest-use-btn" class="primary-btn" style="height:32px;padding:0 14px;font-size:12px;">用这个</button>
+          <button type="button" id="folder-suggest-alt-btn" class="small-btn" style="height:32px;">换一个</button>
+          <button type="button" id="folder-suggest-manual-btn" class="small-btn" style="height:32px;">手动选择</button>
+          <button type="button" id="folder-suggest-casual-btn" class="small-btn" style="height:32px;">按普通闲聊规划</button>
+        </div>
+        <div id="folder-suggest-alts" class="folder-suggest-alts" style="display:none"></div>
+      </div>
+      <div id="plan-empty" class="empty-state">尚未生成计划草案。在下方输入需求后，这里会展示完整子任务清单（指派、能力、依赖与完整指令），确认无误后再派发。</div>
+      <div id="plan-content" style="display:none">
+        <div class="plan-header">
+          <div>
+            <div id="plan-title" class="plan-title"></div>
+            <div id="plan-meta" class="plan-meta"></div>
+          </div>
+          <span id="plan-status-pill" class="plan-status-pill"></span>
+        </div>
+
+        <div id="plan-notice" class="notice-box">
+          派发说明：确认派发后，各子任务数据将由对应的所选模型服务处理；首轮全部结束后负责人会审核结果，不合格的子任务最多返工 1 次（可能产生额外模型调用）。
+        </div>
+
+        <div id="revision-project-hint" class="revision-project-hint" style="display:none">
+          <span id="revision-project-hint-text"></span>
+          <button type="button" id="revision-find-folder-btn" class="small-btn">找文件夹</button>
+        </div>
+
+        <div id="plan-issues" class="issues-box" style="display:none"></div>
+        <div id="quota-warnings-box" class="quota-warn-box" style="display:none"></div>
+
+        <div id="project-confirm-card" class="proj-section" style="display:none">
+          <div class="proj-row">
+            <span id="proj-write-mode-pill" class="proj-pill warn">写入为事后拦截</span>
+            <span id="proj-writer-scope-pill" class="proj-pill">写手读取范围：检测中…</span>
+            <span id="proj-writer-web-pill" class="proj-pill">写手联网：检测中…</span>
+            <span id="proj-writer-selftest-pill" class="proj-pill">写手自查：检测中…</span>
+            <span id="proj-isolation-pill" class="proj-pill">检测测试隔离中…</span>
+            <span id="proj-reviewer-pill" class="proj-pill">独立复核：Kimi → Qoder → 豆包 → DeepSeek Pro → CodeBuddy → 智谱 → Kiro → Copilot</span>
+          </div>
+          <div class="proj-field">
+            <label for="proj-goal-input">项目目标（修改后 revision 递增）：</label>
+            <input type="text" id="proj-goal-input" />
+          </div>
+          <div class="proj-field">
+            <label>验收标准：</label>
+            <div id="proj-acceptance-list"></div>
+          </div>
+          <div class="proj-field">
+            <label for="proj-test-cmd">测试命令（必填，不经 shell，只认真实退出码）：</label>
+            <input type="text" id="proj-test-cmd" placeholder="例如：npm test 或 node test/app.js" />
+            <div id="proj-test-candidates" class="proj-row"></div>
+          </div>
+          <div class="proj-row">
+            <div class="proj-field" style="width:140px;">
+              <label for="proj-max-rounds">最大轮数（1–8）：</label>
+              <input type="number" id="proj-max-rounds" min="1" max="8" value="8" />
+            </div>
+            <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:#cfd4de;margin-top:16px;">
+              <input type="checkbox" id="proj-kimi-summary" />
+              启用可选 Kimi 全库摘要（按量 API，首次确认派发后才调用，失败跳过）
+            </label>
+          </div>
+          <div class="proj-row" style="border-top:1px solid #2d323c;padding-top:8px;">
+            <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:#cfd4de;">
+              <input type="checkbox" id="proj-qoder-sandbox-toggle" />
+              启用 Qoder 沙盒写手（实验，默认关；关闭时不影响现有 Codex 写手路径）
+            </label>
+          </div>
+          <div class="proj-row">
+            <button type="button" id="proj-save-btn" class="small-btn">保存修改（更新版本）</button>
+          </div>
+        </div>
+
+        <!-- R9-W6F O-2：Qoder 沙盒 / TUN 面板移出确认卡，草稿态与运行态共用同一块 DOM -->
+        <div id="proj-qoder-sandbox-panel" class="notice-box" style="display:none;flex-direction:column;gap:6px;background:#1c2430;border-color:#344a68;">
+          <div class="proj-row">
+            <span id="proj-qoder-sandbox-status-pill" class="proj-pill">沙盒：检测中…</span>
+            <span id="proj-qoder-network-pill" class="proj-pill">网络/代理：检测中…</span>
+            <span id="proj-qoder-tun-pill" class="proj-pill">TUN：未检测</span>
+          </div>
+          <div id="proj-qoder-baseline-cmd" class="task-sub"></div>
+          <div id="proj-qoder-exec-config-note" class="task-sub">需老板审批的可执行配置文件清单：若候选改动 package.json / lockfile / *.config.* / .npmrc / Makefile 等，将在发布闸门暂停并逐项列出供审批。</div>
+          <div id="proj-qoder-tun-notice" class="task-sub"></div>
+          <div class="proj-row">
+            <button type="button" id="proj-tun-grant-btn" class="small-btn" disabled>信任本机此刻 Fake-IP 环境</button>
+            <button type="button" id="proj-tun-revoke-btn" class="small-btn" style="display:none">撤销 Fake-IP 信任</button>
+            <button type="button" id="proj-tun-refresh-btn" class="small-btn">重检 TUN/网络</button>
+          </div>
+          <div id="proj-qoder-proxy-constraint" class="task-sub warn"></div>
+          <div id="proj-qoder-residual-risk" class="task-sub warn"></div>
+        </div>
+
+        <div id="project-action-banner" class="action-banner" style="display:none">
+          <div id="project-action-title" style="font-weight:600;"></div>
+          <div id="project-action-detail" style="white-space:pre-wrap;"></div>
+          <div class="proj-row">
+            <button type="button" id="action-approve-btn" class="primary-btn" style="height:32px;font-size:12px;">批准并继续</button>
+            <button type="button" id="action-reject-btn" class="small-btn" style="height:32px;">拒绝</button>
+            <button type="button" id="action-stop-btn" class="danger-btn" style="height:32px;font-size:12px;">停止计划</button>
+          </div>
+        </div>
+
+        <div id="project-rounds" style="display:none;flex-direction:column;gap:10px;"></div>
+
+        <div id="leader-member-card" class="notice-box" style="display:none;flex-direction:column;gap:6px;background:#1a202b;border-color:#2e456e;">
+          <div id="leader-member-card-title" style="font-weight:600;color:#dce7fa;"></div>
+          <div id="leader-member-card-meta" style="white-space:pre-wrap;font-size:12px;color:#c3cee0;"></div>
+          <div class="proj-row">
+            <button type="button" id="leader-member-confirm-btn" class="primary-btn" style="height:30px;font-size:12px;">确认二期派发</button>
+          </div>
+        </div>
+
+        <div id="leader-member-tasks-panel" class="notice-box" style="display:none;flex-direction:column;gap:6px;">
+          <div style="font-weight:600;color:#dce7fa;">二期成员任务视图</div>
+          <div id="leader-member-tasks-list" style="display:flex;flex-direction:column;gap:6px;"></div>
+          <div id="leader-member-evidence-box" class="diff-pre" style="display:none;"></div>
+        </div>
+
+        <div id="plan-tasks"></div>
+
+        <div class="plan-actions">
+          <button type="button" id="dispatch-btn" class="primary-btn" disabled>确认派发</button>
+          <button type="button" id="undo-round-btn" class="small-btn" style="display:none;height:38px;">一键撤销上一轮</button>
+          <button type="button" id="stop-btn" class="danger-btn" style="display:none">停止</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div id="status-hint" role="status"></div>
+    <div id="composer">
+      <textarea id="box" placeholder="输入任务目标，或针对当前草案提出修改意见…（Shift + Enter 换行）"></textarea>
+      <button type="button" id="propose-btn" class="primary-btn">生成计划</button>
+    </div>
+  </footer>
+
+<script>
+  const LABELS = {
+    deepseek: 'DeepSeek',
+    openai: 'GPT',
+    kimi: 'Kimi',
+    gemini: 'Gemini',
+    doubao: '豆包',
+    qoder: 'Qoder CLI',
+    codebuddy: 'CodeBuddy CLI',
+    zhipu: '智谱 GLM',
+    kiro: 'Kiro CLI',
+    autoclaw: 'AutoClaw 网关',
+    copilot: 'Copilot CLI',
+    leader: '负责人',
+  };
+  const CAP_LABELS = {
+    text: '纯文本（无工具）',
+    localFiles: '本地只读文件',
+    publicWeb: '公开联网检索',
+    projectWrite: '项目本地写代码',
+    projectRead: '项目只读理解',
+    review: '独立复核',
+    longDocument: '长文档摘要',
+  };
+  const KIND_LABELS = {
+    code: '写代码',
+    review: '难题/审查',
+    longDocument: '长文档',
+    research: '联网查资料',
+    chineseChat: '中文闲聊/备用',
+  };
+  const TASK_STATUS_LABELS = {
+    pending: '待执行',
+    running: '执行中…',
+    succeeded: '已完成',
+    failed: '失败',
+    skipped: '已跳过',
+    cancelled: '已取消',
+  };
+  const PHASE_LABELS = {
+    precheck: '预检中…',
+    planning: '规划本轮…',
+    snapshotting: '创建快照…',
+    launching: '启动沙盒写手…',
+    executing: '执行中…',
+    freezing: '冻结候选只读暂存…',
+    testing: '运行测试中…',
+    reviewing: '独立复核中…',
+    publishing: '发布候选到项目…',
+    reworking: '返工执行中…',
+    summarizing: '生成汇总中…',
+    paused_action: '暂停待确认',
+    paused_stuck: '暂停（连续2轮未解决）',
+    paused_quota: '暂停（额度耗尽）',
+    quiescing: '正在收尾写手…',
+    rolling_back: '正在还原轮首快照…',
+    rolled_back: '已还原至轮首快照',
+    rollback_conflict: '回滚冲突（需人工核查）',
+    completed: '已完成',
+    round_limit: '已达轮数上限',
+    complete: '已完成',
+    cancelled: '已停止',
+    failed: '已结束',
+  };
+
+  const chooseFolderBtn = document.getElementById('choose-folder-btn');
+  const projectFolderBadge = document.getElementById('project-folder-badge');
+  const clearFolderBtn = document.getElementById('clear-folder-btn');
+  const leaderCollabModeSelect = document.getElementById('leader-collab-mode-select');
+  const leaderMemberCard = document.getElementById('leader-member-card');
+  const leaderMemberCardTitle = document.getElementById('leader-member-card-title');
+  const leaderMemberCardMeta = document.getElementById('leader-member-card-meta');
+  const leaderMemberConfirmBtn = document.getElementById('leader-member-confirm-btn');
+  const leaderMemberTasksPanel = document.getElementById('leader-member-tasks-panel');
+  const leaderMemberTasksList = document.getElementById('leader-member-tasks-list');
+  const leaderMemberEvidenceBox = document.getElementById('leader-member-evidence-box');
+  const projectConfirmCard = document.getElementById('project-confirm-card');
+  const projWriteModePill = document.getElementById('proj-write-mode-pill');
+  const projWriterScopePill = document.getElementById('proj-writer-scope-pill');
+  const projWriterWebPill = document.getElementById('proj-writer-web-pill');
+  const projWriterSelfTestPill = document.getElementById('proj-writer-selftest-pill');
+  const projIsolationPill = document.getElementById('proj-isolation-pill');
+  const projReviewerPill = document.getElementById('proj-reviewer-pill');
+  const projGoalInput = document.getElementById('proj-goal-input');
+  const projAcceptanceList = document.getElementById('proj-acceptance-list');
+  const projTestCmd = document.getElementById('proj-test-cmd');
+  const projTestCandidates = document.getElementById('proj-test-candidates');
+  const projMaxRounds = document.getElementById('proj-max-rounds');
+  const projKimiSummary = document.getElementById('proj-kimi-summary');
+  const projQoderSandboxToggle = document.getElementById('proj-qoder-sandbox-toggle');
+  const projQoderSandboxPanel = document.getElementById('proj-qoder-sandbox-panel');
+  const projQoderSandboxStatusPill = document.getElementById('proj-qoder-sandbox-status-pill');
+  const projQoderNetworkPill = document.getElementById('proj-qoder-network-pill');
+  const projQoderTunPill = document.getElementById('proj-qoder-tun-pill');
+  const projQoderBaselineCmd = document.getElementById('proj-qoder-baseline-cmd');
+  const projQoderExecConfigNote = document.getElementById('proj-qoder-exec-config-note');
+  const projQoderTunNotice = document.getElementById('proj-qoder-tun-notice');
+  const projTunGrantBtn = document.getElementById('proj-tun-grant-btn');
+  const projTunRevokeBtn = document.getElementById('proj-tun-revoke-btn');
+  const projTunRefreshBtn = document.getElementById('proj-tun-refresh-btn');
+  const projQoderProxyConstraint = document.getElementById('proj-qoder-proxy-constraint');
+  const projQoderResidualRisk = document.getElementById('proj-qoder-residual-risk');
+  const projSaveBtn = document.getElementById('proj-save-btn');
+  const projectActionBanner = document.getElementById('project-action-banner');
+  const projectActionTitle = document.getElementById('project-action-title');
+  const projectActionDetail = document.getElementById('project-action-detail');
+  const actionApproveBtn = document.getElementById('action-approve-btn');
+  const actionRejectBtn = document.getElementById('action-reject-btn');
+  const actionStopBtn = document.getElementById('action-stop-btn');
+  const projectRoundsEl = document.getElementById('project-rounds');
+  const undoRoundBtn = document.getElementById('undo-round-btn');
+
+  const leaderSpaceBadge = document.getElementById('leader-space-badge');
+  const leaderResetBtn = document.getElementById('leader-reset-btn');
+  const quotaWarningsBox = document.getElementById('quota-warnings-box');
+  const leaderModelBadge = document.getElementById('leader-model-badge');
+  const leaderModelSelect = document.getElementById('leader-model-select');
+  const recheckBtn = document.getElementById('recheck-btn');
+  const leaderLogEl = document.getElementById('leader-log');
+  const planEmptyEl = document.getElementById('plan-empty');
+  const folderSuggestionCard = document.getElementById('folder-suggestion-card');
+  const folderSuggestMain = document.getElementById('folder-suggest-main');
+  const folderSuggestMeta = document.getElementById('folder-suggest-meta');
+  const folderSuggestUseBtn = document.getElementById('folder-suggest-use-btn');
+  const folderSuggestAltBtn = document.getElementById('folder-suggest-alt-btn');
+  const folderSuggestManualBtn = document.getElementById('folder-suggest-manual-btn');
+  const folderSuggestCasualBtn = document.getElementById('folder-suggest-casual-btn');
+  const folderSuggestAltsEl = document.getElementById('folder-suggest-alts');
+  const planContentEl = document.getElementById('plan-content');
+  const planTitleEl = document.getElementById('plan-title');
+  const planMetaEl = document.getElementById('plan-meta');
+  const planStatusPill = document.getElementById('plan-status-pill');
+  const planNoticeEl = document.getElementById('plan-notice');
+  const revisionProjectHintEl = document.getElementById('revision-project-hint');
+  const revisionProjectHintTextEl = document.getElementById('revision-project-hint-text');
+  const revisionFindFolderBtn = document.getElementById('revision-find-folder-btn');
+  const planIssuesEl = document.getElementById('plan-issues');
+  const planTasksEl = document.getElementById('plan-tasks');
+  const dispatchBtn = document.getElementById('dispatch-btn');
+  const stopBtn = document.getElementById('stop-btn');
+  const statusHint = document.getElementById('status-hint');
+  const box = document.getElementById('box');
+  const proposeBtn = document.getElementById('propose-btn');
+
+  let currentSpaceId = 'casual';
+  let currentSpaceName = '闲聊';
+  let currentSelectionRevision = 1;
+  let currentLeaderSessionId = null;
+  let currentBindingWarning = null;
+  let quotaSnapshot = null;
+  let leaderMemberView = null;
+  let leaderMemberBindingEpoch = null;
+
+  let stateLoaded = false;
+  let lastEventSeq = 0;
+  const bufferedEvents = [];
+
+  function currentScope() {
+    return {
+      spaceId: currentSpaceId,
+      selectionRevision: currentSelectionRevision,
+      ...(currentLeaderSessionId ? { sessionId: currentLeaderSessionId } : {}),
+    };
+  }
+
+  function renderQuotaWarnings(providerIds, draftWarnings) {
+    const list = [];
+    if (Array.isArray(draftWarnings) && draftWarnings.length > 0) {
+      for (const w of draftWarnings) list.push(w);
+    } else if (quotaSnapshot && quotaSnapshot.providers && Array.isArray(providerIds)) {
+      const seen = new Set();
+      for (const id of providerIds) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const p = quotaSnapshot.providers[id];
+        if (p && p.warning) list.push({ providerId: id, ...p.warning });
+      }
+    }
+    if (list.length === 0) {
+      quotaWarningsBox.style.display = 'none';
+      quotaWarningsBox.textContent = '';
+      return;
+    }
+    const hasExhausted = list.some((w) => w.level === 'exhausted');
+    quotaWarningsBox.className = 'quota-warn-box' + (hasExhausted ? ' exhausted' : '');
+    quotaWarningsBox.style.display = 'flex';
+    quotaWarningsBox.textContent = '';
+    for (const w of list) {
+      const div = document.createElement('div');
+      div.textContent = `${w.level === 'exhausted' ? '不可用' : '额度提醒'} · ${label(w.providerId)}：${w.text}`;
+      quotaWarningsBox.appendChild(div);
+    }
+  }
+
+  let providerInfo = null;
+  let selectedLeaderProvider = 'auto';
+  let leaderRuntime = null;
+  let currentDraft = null;
+  let activeDraft = null;
+  let activePlanRun = null;
+  let lastPlanRun = null;
+  let folderSuggestion = null;
+  let showFolderAlternatives = false;
+  let projectState = { selectedFolder: null, draft: null, activeDraft: null, activeRun: null, lastRun: null };
+  let lastHydratedProjectDraftKey = '';
+  let actionBusy = false;
+  const renderedLogIds = new Set();
+
+  function label(id) {
+    return LABELS[id] || id || '未知';
+  }
+
+  function renderLeaderBadge() {
+    const rt = (activePlanRun && activePlanRun.leaderRuntime) || leaderRuntime || (providerInfo && providerInfo.defaultPreview);
+    leaderModelBadge.className = '';
+    if (!rt || !rt.providerId) {
+      leaderModelBadge.textContent = '无可用负责人模型（请检查 Codex CLI 或 DEEPSEEK_API_KEY）';
+      leaderModelBadge.classList.add('fallback');
+      return;
+    }
+    const modelSuffix = rt.model ? ` (${rt.model})` : '';
+    if (rt.fallback) {
+      leaderModelBadge.textContent = `当前负责人：${label(rt.providerId)}${modelSuffix} · 已从 ${label(rt.fallback.from)} 回退`;
+      leaderModelBadge.classList.add('fallback');
+    } else if (rt.mode === 'manual') {
+      leaderModelBadge.textContent = `当前负责人（手动）：${label(rt.providerId)}${modelSuffix}`;
+    } else {
+      leaderModelBadge.textContent = `当前负责人：${label(rt.providerId)}${modelSuffix}`;
+    }
+  }
+
+  function renderLeaderModelSelect() {
+    const prev = selectedLeaderProvider || 'auto';
+    leaderModelSelect.textContent = '';
+
+    const autoOpt = document.createElement('option');
+    autoOpt.value = 'auto';
+    const dsModel = (providerInfo && providerInfo.deepseekModel) || 'deepseek-v4-pro';
+    autoOpt.textContent = `默认（GPT Codex CLI → DeepSeek ${dsModel}）`;
+    leaderModelSelect.appendChild(autoOpt);
+
+    const list = (providerInfo && providerInfo.leaderProviders) || [];
+    for (const p of list) {
+      const opt = document.createElement('option');
+      opt.value = p.id;
+      const ready = p.availability === 'ready';
+      opt.textContent = `${p.label}${ready ? '' : ' [不可用]'}`;
+      opt.disabled = !ready;
+      leaderModelSelect.appendChild(opt);
+    }
+
+    leaderModelSelect.value = prev;
+    if (leaderModelSelect.value !== prev) {
+      leaderModelSelect.value = 'auto';
+      selectedLeaderProvider = 'auto';
+    }
+    leaderModelSelect.disabled = Boolean(activePlanRun || activeDraft);
+  }
+
+  function appendLogEntry(entry) {
+    if (!entry || !entry.id || renderedLogIds.has(entry.id)) return;
+    renderedLogIds.add(entry.id);
+    const welcome = leaderLogEl.querySelector('[data-welcome="true"]');
+    if (welcome) welcome.remove();
+
+    const div = document.createElement('div');
+    div.className = 'lmsg ' + (entry.kind || 'notice');
+    div.dataset.logId = entry.id;
+    div.dataset.kind = entry.kind || 'notice';
+    div.textContent = entry.text || '';
+    if (entry.technicalDetail) {
+      const details = document.createElement('details');
+      const summary = document.createElement('summary');
+      summary.textContent = '查看错误详情';
+      details.append(summary, document.createTextNode(entry.technicalDetail));
+      div.appendChild(details);
+    }
+    leaderLogEl.appendChild(div);
+    leaderLogEl.scrollTop = leaderLogEl.scrollHeight;
+  }
+
+  function renderFullLog(entries) {
+    renderedLogIds.clear();
+    leaderLogEl.textContent = '';
+    if (!Array.isArray(entries) || entries.length === 0) {
+      const w = document.createElement('div');
+      w.className = 'lmsg leader';
+      w.dataset.welcome = 'true';
+      w.textContent = '请告诉我你的目标。我会先拆出结构化任务计划，经你确认并点击“确认派发”后，才会在群里派发给团队成员执行。';
+      leaderLogEl.appendChild(w);
+      return;
+    }
+    for (const e of entries) appendLogEntry(e);
+  }
+
+  function isProjectMode() {
+    return Boolean(
+      projectState &&
+      (projectState.selectedFolder || projectState.draft || projectState.activeRun || projectState.lastRun)
+    );
+  }
+
+  function renderProjectBar() {
+    const isCasual = !currentSpaceId || currentSpaceId === 'casual';
+    leaderSpaceBadge.textContent = isCasual ? '闲聊（不绑目录）' : `项目群：${currentSpaceName}`;
+    leaderSpaceBadge.title =
+      currentBindingWarning || (isCasual ? '当前为闲聊空间（不绑定项目目录）' : `当前所属项目群：${currentSpaceName}`);
+    const f = projectState && projectState.selectedFolder;
+    const running = Boolean(projectState && (projectState.activeRun || projectState.activeDraft));
+    if (f) {
+      const hasSens = Boolean(f.sensitiveWarning || currentBindingWarning);
+      projectFolderBadge.textContent = `项目目录：${f.displayPath}${f.isGitRepo ? ' [Git]' : ' [非 Git]'}${currentBindingWarning ? ' [目录异常]' : f.sensitiveWarning ? ' [含敏感文件]' : ''}`;
+      projectFolderBadge.className = hasSens ? 'bound warn' : 'bound';
+      clearFolderBtn.style.display = 'inline-block';
+      clearFolderBtn.disabled = running || actionBusy;
+    } else {
+      projectFolderBadge.textContent = '未绑定项目（普通派工模式）';
+      projectFolderBadge.className = '';
+      clearFolderBtn.style.display = 'none';
+    }
+    chooseFolderBtn.disabled = running || Boolean(activePlanRun || activeDraft) || actionBusy;
+  }
+
+  function renderProjectRounds(projRun) {
+    projectRoundsEl.textContent = '';
+    const rounds = (projRun && projRun.rounds) || [];
+    if (rounds.length === 0) {
+      projectRoundsEl.style.display = 'none';
+      return;
+    }
+    projectRoundsEl.style.display = 'flex';
+    for (const rd of rounds) {
+      const card = document.createElement('div');
+      card.className = 'round-card' + (rd.undone ? ' undone' : '');
+      card.dataset.round = String(rd.round);
+
+      const header = document.createElement('div');
+      header.className = 'task-top';
+      const title = document.createElement('div');
+      title.className = 'task-name';
+      title.textContent = `第 ${rd.round} 轮${rd.undone ? '（已撤销）' : ''}`;
+      header.appendChild(title);
+
+      const badges = document.createElement('div');
+      badges.className = 'task-badges';
+      if (rd.testResult) {
+        const tb = document.createElement('span');
+        tb.className = 'badge ' + (rd.testResult.invalidated ? 'warn' : rd.testResult.passed ? 'ok' : 'bad');
+        tb.textContent = rd.testResult.invalidated
+          ? '测试已失效'
+          : `测试${rd.testResult.passed ? '通过' : '失败'} (exit=${rd.testResult.exitCode ?? 'N/A'})`;
+        badges.appendChild(tb);
+      }
+      if (rd.reviewResult) {
+        const rb = document.createElement('span');
+        rb.className = 'badge ' + (rd.reviewResult.invalidated ? 'warn' : rd.reviewResult.verdict === 'pass' ? 'ok' : 'bad');
+        rb.textContent = rd.reviewResult.invalidated
+          ? '复核已失效'
+          : rd.reviewResult.ok
+            ? `独立复核(${rd.reviewResult.reviewerProviderId})：${rd.reviewResult.verdict === 'pass' ? '通过' : '未通过'}`
+            : '复核未完成';
+        badges.appendChild(rb);
+      }
+      if (rd.gateResult) {
+        const gb = document.createElement('span');
+        gb.className =
+          'badge ' +
+          (rd.gateResult.status === 'pass'
+            ? 'ok'
+            : rd.gateResult.status === 'needs-owner'
+              ? 'warn'
+              : 'bad');
+        const gLabel =
+          rd.gateResult.status === 'pass'
+            ? '闸门通过'
+            : rd.gateResult.status === 'needs-owner'
+              ? (rd.gateResult.ownerApproved ? '闸门已批' : '待老板审批')
+              : rd.gateResult.status === 'blocked'
+                ? '闸门硬拦截'
+                : '闸门测试失败';
+        gb.textContent = `${gLabel}${rd.gateResult.published ? ' · 已发布' : ''}`;
+        badges.appendChild(gb);
+      }
+      header.appendChild(badges);
+      card.appendChild(header);
+
+      if (rd.gateResult && Array.isArray(rd.gateResult.executableConfigFiles) && rd.gateResult.executableConfigFiles.length > 0) {
+        const cfgLine = document.createElement('div');
+        cfgLine.className = 'task-sub warn';
+        cfgLine.textContent =
+          '可执行配置改动：' +
+          rd.gateResult.executableConfigFiles.map((f) => `${f.path}(${f.status})`).join('、');
+        card.appendChild(cfgLine);
+      }
+
+      if (rd.usage) {
+        const uLine = document.createElement('div');
+        uLine.className = 'task-sub';
+        const inT = typeof rd.usage.inputTokens === 'number' ? rd.usage.inputTokens : '未提供';
+        const outT = typeof rd.usage.outputTokens === 'number' ? rd.usage.outputTokens : '未提供';
+        uLine.textContent = `用量：输入=${inT} / 输出=${outT} / 调用=${rd.usage.calls || 0} / 耗时=${rd.usage.durationMs || 0}ms / 提供商=${(rd.usage.providers || []).join('、') || '未提供'} / 费用=${rd.usage.cost || '未提供'}`;
+        card.appendChild(uLine);
+      }
+
+      if (Array.isArray(rd.changedFiles) && rd.changedFiles.length > 0) {
+        // R9-W6F O-3：轮次记录直接列出真实改动文件（与确认卡、PROJECT.md 同一投影）
+        const filesLine = document.createElement('div');
+        filesLine.className = 'task-sub';
+        filesLine.textContent =
+          `改动文件（${rd.changedFiles.length}）：` +
+          rd.changedFiles.map((f) => `${f.path}（${f.status}，+${f.addedLines || 0}/-${f.removedLines || 0}）`).join('、') +
+          (rd.diffAnomaly ? `｜diff 来源：${rd.diffSource || 'frozen_authoritative'}（${rd.diffAnomaly}）` : '');
+        card.appendChild(filesLine);
+      }
+
+      if (rd.diffSummary) {
+        const pre = document.createElement('pre');
+        pre.className = 'diff-pre';
+        pre.textContent = rd.diffSummary;
+        card.appendChild(pre);
+      }
+
+      if (rd.conclusion) {
+        const cLine = document.createElement('div');
+        cLine.className = 'task-sub';
+        cLine.textContent = '本轮结论：' + rd.conclusion;
+        card.appendChild(cLine);
+      }
+      projectRoundsEl.appendChild(card);
+    }
+  }
+
+  function renderFolderSuggestionCard() {
+    if (isProjectMode() || !folderSuggestion) {
+      folderSuggestionCard.style.display = 'none';
+      folderSuggestAltsEl.style.display = 'none';
+      folderSuggestAltsEl.textContent = '';
+      return;
+    }
+    const busy = Boolean(activeDraft || activePlanRun || actionBusy);
+    folderSuggestionCard.style.display = 'flex';
+    const hasPrimary = Boolean(folderSuggestion.found && folderSuggestion.primary);
+    const alts = Array.isArray(folderSuggestion.alternatives) ? folderSuggestion.alternatives : [];
+
+    if (hasPrimary) {
+      const p = folderSuggestion.primary;
+      const markerHint = p.markers && p.markers.length ? `［${p.markers.join(' / ')}］` : '';
+      folderSuggestMain.textContent = `建议在：${p.displayPath}（${p.reason}）${markerHint}`;
+      folderSuggestMeta.textContent = `原目标：${folderSuggestion.goal}｜已只读扫描 ${folderSuggestion.totalCount || 0} 个候选目录（未读文件内容；确认前零写入、零工人调用）。`;
+      folderSuggestUseBtn.style.display = 'inline-block';
+      folderSuggestUseBtn.disabled = busy;
+      folderSuggestAltBtn.style.display = 'inline-block';
+      folderSuggestAltBtn.disabled = busy;
+      folderSuggestAltBtn.textContent = showFolderAlternatives ? '收起备选' : `换一个${alts.length ? `（${alts.length}）` : ''}`;
+    } else {
+      folderSuggestMain.textContent = '没找到匹配的项目文件夹';
+      folderSuggestMeta.textContent = `${folderSuggestion.message || '未在允许目录中找到对应项目，请手动选择。'}（原目标：${folderSuggestion.goal}）`;
+      folderSuggestUseBtn.style.display = 'none';
+      folderSuggestAltBtn.style.display = 'none';
+      showFolderAlternatives = false;
+    }
+
+    folderSuggestManualBtn.disabled = busy;
+    folderSuggestCasualBtn.disabled = busy;
+
+    if (hasPrimary && showFolderAlternatives) {
+      folderSuggestAltsEl.style.display = 'flex';
+      folderSuggestAltsEl.textContent = '';
+      if (alts.length === 0) {
+        const emptyAlt = document.createElement('div');
+        emptyAlt.className = 'folder-suggest-meta';
+        emptyAlt.textContent = '暂无其他备选文件夹，可点击「手动选择」指定目录。';
+        folderSuggestAltsEl.appendChild(emptyAlt);
+      } else {
+        for (const alt of alts) {
+          const row = document.createElement('div');
+          row.className = 'folder-alt-item';
+          row.dataset.candidateId = alt.candidateId;
+
+          const txt = document.createElement('div');
+          txt.className = 'folder-alt-text';
+          const mHint = alt.markers && alt.markers.length ? `［${alt.markers.join(' / ')}］` : '';
+          txt.textContent = `${alt.displayPath}（${alt.reason}）${mHint}`;
+          row.appendChild(txt);
+
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'small-btn';
+          btn.textContent = '用这个';
+          btn.disabled = busy;
+          btn.onclick = () => submitConfirmSuggestedFolder(alt.candidateId);
+          row.appendChild(btn);
+
+          folderSuggestAltsEl.appendChild(row);
+        }
+      }
+    } else {
+      folderSuggestAltsEl.style.display = 'none';
+      folderSuggestAltsEl.textContent = '';
+    }
+  }
+
+  // R9-W6F O-2：Qoder 沙盒 / TUN 面板渲染抽成独立函数，草稿态与运行态共用；
+  // 状态源始终是 getState().qoderSandbox / revoke 回执里的 qoderSandbox，不再依赖草稿是否还在。
+  function renderQoderSandboxPanel(qoderSandbox, options = {}) {
+    if (!projQoderSandboxPanel) return;
+    const experimental = Boolean(options.experimental);
+    if (!experimental) {
+      projQoderSandboxPanel.style.display = 'none';
+      return;
+    }
+    const qs = qoderSandbox || {};
+    const tun = qs.tun || null;
+    const busy = Boolean(options.busy || actionBusy);
+    projQoderSandboxPanel.style.display = 'flex';
+    projQoderSandboxStatusPill.textContent =
+      qs.cliAvailable === false
+        ? '沙盒：Qoder CLI 未安装（不可启动）'
+        : qs.sandboxSummary || '沙盒：macOS sandbox-exec + 隔离副本 + 只读冻结暂存';
+    projQoderSandboxStatusPill.className = qs.cliAvailable === false ? 'proj-pill bad' : 'proj-pill ok';
+    projQoderNetworkPill.textContent =
+      qs.networkSummary || '网络/代理：经宿主本地白名单代理（仅放行模型域，禁直连）';
+    projQoderNetworkPill.className = 'proj-pill ok';
+
+    const tunVerdict = tun && tun.verdict ? tun.verdict : 'unknown';
+    const tunAllowed = Boolean(tun && tun.allowed);
+    const tunTrusted = Boolean(tun && tun.trustFakeIp);
+    projQoderTunPill.textContent = `TUN 信任状态：${(tun && tun.statusText) || '待检测'}`;
+    projQoderTunPill.className =
+      tunVerdict === 'clean' || tunTrusted
+        ? 'proj-pill ok'
+        : tunVerdict === 'fake_ip'
+          ? 'proj-pill warn'
+          : 'proj-pill bad';
+
+    if (qs.baselineTestPlan) {
+      if (qs.baselineTestPlan.ok) {
+        projQoderBaselineCmd.textContent = qs.baselineTestPlan.expanded
+          ? `基线展开测试命令（仅读已验收基线 package.json）：${qs.baselineTestPlan.raw}`
+          : `基线测试命令：${qs.baselineTestPlan.raw}`;
+        projQoderBaselineCmd.className = 'task-sub';
+      } else {
+        projQoderBaselineCmd.textContent = `基线测试命令阻断：${qs.baselineTestPlan.detail || qs.baselineTestPlan.error}`;
+        projQoderBaselineCmd.className = 'task-sub bad';
+      }
+    } else {
+      projQoderBaselineCmd.textContent = '基线测试命令：将在派发时仅从已验收基线 package.json 展开并送入沙盒闸门。';
+      projQoderBaselineCmd.className = 'task-sub';
+    }
+
+    projQoderTunNotice.textContent =
+      `TUN 信任说明：${qs.tunTrustScopeNotice || '信任的是一台机器此刻的 Fake-IP 环境，换网/改 DNS 会自动失效'}`;
+    projTunGrantBtn.disabled = Boolean(busy || tunVerdict !== 'fake_ip' || tunAllowed);
+    projTunRevokeBtn.style.display = tunTrusted ? 'inline-block' : 'none';
+    projTunRevokeBtn.disabled = busy;
+    projTunRefreshBtn.disabled = busy;
+
+    projQoderProxyConstraint.textContent =
+      `代理约束（R9-I2）：${qs.proxyConstraint || '建立前 FIN 视为放弃，只读半关闭客户端不支持'}`;
+    projQoderResidualRisk.textContent =
+      `残余风险：${qs.residualRisk || '发布后你自己运行项目代码，这一步不在沙盒里。'}`;
+  }
+
+  function renderPlanPanel() {
+    renderProjectBar();
+    renderFolderSuggestionCard();
+    if (!isProjectMode() && projQoderSandboxPanel) projQoderSandboxPanel.style.display = 'none';
+
+    // ── 第六轮项目模式面板 ───────────────────────────────────────────────
+    if (isProjectMode()) {
+      revisionProjectHintEl.style.display = 'none';
+      const projRun = projectState.activeRun || (projectState.draft && !projectState.draft.dispatched ? null : projectState.lastRun);
+      const projDraft = !projRun ? projectState.draft : null;
+
+      if (!projRun && !projDraft) {
+        planEmptyEl.style.display = 'block';
+        const sensWarn = currentBindingWarning || (projectState.selectedFolder && projectState.selectedFolder.sensitiveWarning);
+        planEmptyEl.textContent = sensWarn
+          ? `${sensWarn} 请修复或重新绑定后再在下方输入任务目标理解项目。`
+          : '已选定项目文件夹。在下方输入任务目标，负责人将先只读理解项目并生成 PROJECT.md 草稿（确认派发前零工人修改/测试/复核调用）。';
+        planContentEl.style.display = 'none';
+        if (projQoderSandboxPanel) projQoderSandboxPanel.style.display = 'none';
+        renderQuotaWarnings([], []);
+        return;
+      }
+
+      planEmptyEl.style.display = 'none';
+      planContentEl.style.display = 'flex';
+      planContentEl.style.flexDirection = 'column';
+      planContentEl.style.gap = '12px';
+
+      if (projRun) {
+        projectConfirmCard.style.display = 'none';
+        renderQuotaWarnings([], []);
+        planTitleEl.textContent = `项目执行：${projRun.goal}`;
+        planMetaEl.textContent = `${projRun.planId} · rev ${projRun.revision} · 第 ${projRun.round}/${projRun.maxRounds} 轮 · 测试：${projRun.testCommand}`;
+        planStatusPill.textContent = PHASE_LABELS[projRun.phase] || PHASE_LABELS[projRun.status] || projRun.status;
+        planStatusPill.className =
+          'plan-status-pill ' +
+          (projRun.status === 'completed'
+            ? 'complete'
+            : projRun.status === 'cancelled' || projRun.status === 'failed'
+              ? 'cancelled'
+              : 'running');
+        planNoticeEl.style.display = 'block';
+        const ws = projRun.writerSandbox || {};
+        const fallback = (label, reason) => reason ? `${label}（原因：${reason}）` : label;
+        const runScopeLabel = ws.restrictedRead
+          ? '仅项目目录（permissions profile）' : fallback('未收紧（workspace-write）', ws.reason);
+        const capabilities = [
+          ws.webSearchEnabled ? '可联网搜索' : fallback('不联网', ws.webSearchReason),
+          ws.selfTestEnabled ? '可自查测试' : fallback('不自查', ws.selfTestReason),
+          ws.packageInstallEnabled ? '可经代理装包' : fallback('命令行断网（不可装包）', ws.packageInstallReason),
+        ];
+        const notice = [
+          '写入模式：写入为事后拦截',
+          `写手读取范围：${runScopeLabel}`,
+          `写手能力：${capabilities.join(' / ')}`,
+          `测试隔离：${projRun.isolation?.available ? 'macOS sandbox-exec' : '测试未隔离'}`,
+        ];
+        if (projRun.notionLog?.notice) notice.push(`工作日志：${projRun.notionLog.notice}`);
+        planNoticeEl.textContent = notice.join('｜');
+        planIssuesEl.style.display = 'none';
+
+        if (projRun.pendingAction && !projRun.pendingAction.resolved) {
+          const act = projRun.pendingAction;
+          const actionTypeLabels = {
+            delete: '删除文件确认',
+            git_merge_push: 'Git 变更确认',
+            paid_call: '付费调用确认',
+            outside_folder: '目录越界拦截',
+            test_command_change: '测试配置变化确认',
+            stuck: '连续 2 轮未解决',
+            no_independent_reviewer: '独立复核不可用',
+            paused_quota: '额度耗尽暂停',
+            rollback_conflict: '回滚冲突需人工核查',
+            candidate_gate_approval: '候选发布闸门审批（可执行配置/依赖改动）',
+          };
+          projectActionBanner.style.display = 'flex';
+          projectActionTitle.textContent = `暂停待决定（第 ${act.round} 轮 · ${actionTypeLabels[act.type] || act.type}）`;
+          const diffLines = Array.isArray(act.diffs) && act.diffs.length > 0 ? '\n差异：\n' + act.diffs.join('\n') : '';
+          let detailText = (act.detail || '') + (act.type === 'rollback_conflict' && diffLines && !(act.detail || '').includes(act.diffs[0]) ? diffLines : '');
+          if (act.type === 'candidate_gate_approval') {
+            const extraLines = [];
+            if (Array.isArray(act.executableConfigFiles) && act.executableConfigFiles.length > 0 && !detailText.includes(act.executableConfigFiles[0].path)) {
+              extraLines.push('可执行配置文件清单：' + act.executableConfigFiles.map((f) => `${f.path}（${f.status}）`).join('、'));
+            }
+            if (act.tunStatusText && !detailText.includes(act.tunStatusText)) {
+              extraLines.push('TUN 状态：' + act.tunStatusText);
+            }
+            if (act.proxyConstraint && !detailText.includes(act.proxyConstraint)) {
+              extraLines.push('代理约束（R9-I2）：' + act.proxyConstraint);
+            }
+            const risk = act.residualRisk || (act.confirmationCard && act.confirmationCard.residualRisk) || '发布后你自己运行项目代码，这一步不在沙盒里。';
+            if (!detailText.includes(risk)) {
+              extraLines.push('残余风险：' + risk);
+            }
+            if (extraLines.length > 0) {
+              detailText = detailText ? `${detailText}\n${extraLines.join('\n')}` : extraLines.join('\n');
+            }
+          }
+          projectActionDetail.textContent = detailText;
+          if (act.type === 'rollback_conflict') {
+            // P1-1: 回滚冲突三选一：按快照还原 / 保留现状 / 停止计划，选完立即释放目录锁
+            actionApproveBtn.style.display = 'inline-block';
+            actionApproveBtn.textContent = '按快照还原';
+            actionRejectBtn.style.display = 'inline-block';
+            actionRejectBtn.textContent = '保留现状';
+            actionStopBtn.style.display = 'inline-block';
+            actionStopBtn.textContent = '停止计划';
+          } else {
+            const hideApprove = act.allowApprove === false;
+            const hideReject =
+              act.type === 'no_independent_reviewer' ||
+              act.type === 'paused_quota';
+            actionApproveBtn.style.display = hideApprove ? 'none' : 'inline-block';
+            actionApproveBtn.textContent =
+              act.type === 'paused_quota'
+                ? '重新检查并继续'
+                : act.type === 'candidate_gate_approval'
+                  ? '批准并发布'
+                  : '批准继续';
+            actionRejectBtn.style.display = hideReject ? 'none' : 'inline-block';
+            actionRejectBtn.textContent = act.type === 'candidate_gate_approval' ? '拒绝发布' : '拒绝';
+            actionStopBtn.textContent = '停止计划';
+          }
+          actionApproveBtn.disabled = actionBusy;
+          actionRejectBtn.disabled = actionBusy;
+          actionStopBtn.disabled = actionBusy;
+        } else {
+          projectActionBanner.style.display = 'none';
+        }
+
+        // R9-W6F O-2：运行中/运行结束后草稿已派发或已清空，TUN 面板不能随之消失
+        renderQoderSandboxPanel(projRun.qoderSandbox || projectState.qoderSandbox, {
+          experimental: Boolean(projRun.experimentalQoderSandbox || projectState.experimentalQoderSandbox),
+          busy: Boolean(actionBusy),
+          running: true,
+        });
+
+        renderProjectRounds(projRun);
+        const latestRound = projRun.rounds && projRun.rounds.length ? projRun.rounds[projRun.rounds.length - 1] : null;
+        renderTaskCards(latestRound ? latestRound.tasks : [], true);
+        return;
+      }
+
+      if (projDraft) {
+        projectActionBanner.style.display = 'none';
+        projectRoundsEl.style.display = 'none';
+        projectConfirmCard.style.display = 'flex';
+
+        planTitleEl.textContent = projDraft.roundPlan ? projDraft.roundPlan.title : '项目草稿待确认';
+        planMetaEl.textContent = `${projDraft.planId} · rev ${projDraft.revision} · 目录：${projDraft.displayPath}（草稿阶段零工人修改/测试/复核调用）`;
+        planStatusPill.textContent = projDraft.testCommand ? '草稿待确认' : '测试命令待填写';
+        planStatusPill.className = 'plan-status-pill';
+        planNoticeEl.style.display = 'block';
+        const authNotice =
+          projDraft.reviewAuthNotice ||
+          '复核调用在确认派发时一并授权，将按量调用 DeepSeek Pro 或备选 Kimi';
+        const estReview =
+          projDraft.estimatedReviewCallsText ||
+          `预计复核调用：每轮约 1 次，最多 ${projDraft.maxRounds} 轮共约 ${projDraft.maxRounds} 次按量调用`;
+        const wsRestricted = Boolean(projDraft.writerSandbox && projDraft.writerSandbox.restrictedRead);
+        const wsWebEnabled = Boolean(wsRestricted && projDraft.writerSandbox && projDraft.writerSandbox.webSearchEnabled);
+        const wsSelfTestEnabled = Boolean(wsRestricted && projDraft.writerSandbox && projDraft.writerSandbox.selfTestEnabled);
+        const writerScopeLine = wsRestricted
+          ? `${projDraft.writerReadScopeNotice || '写手读取范围：仅项目目录'}。`
+          : '';
+        const writerWebReason =
+          projDraft.writerWebSearchReason ||
+          (projDraft.writerSandbox && projDraft.writerSandbox.webSearchReason) ||
+          '';
+        const writerWebLine = wsWebEnabled
+          ? `${projDraft.writerWebSearchNotice || '写手可联网搜索（命令行仍断网）'}（网页内容仅作参考）。`
+          : `写手联网搜索已退回关闭${writerWebReason ? `（原因：${writerWebReason}）` : ''}。`;
+        const wsPackageInstallEnabled = Boolean(wsRestricted && projDraft.writerSandbox && projDraft.writerSandbox.packageInstallEnabled);
+        const writerPackageInstallReason =
+          projDraft.writerPackageInstallReason ||
+          (projDraft.writerSandbox && projDraft.writerSandbox.packageInstallReason) ||
+          '';
+        const writerPackageLine = wsRestricted
+          ? wsPackageInstallEnabled
+            ? `${projDraft.writerPackageInstallNotice || '写手可经代理从 registry.npmjs.org 装包（强制 --ignore-scripts，其余域名一律拒）'}。`
+            : `写手装包：已退回命令行断网${writerPackageInstallReason ? `（原因：${writerPackageInstallReason}）` : ''}。`
+          : '';
+        const writerSelfTestReason =
+          projDraft.writerSelfTestReason ||
+          (projDraft.writerSandbox && projDraft.writerSandbox.selfTestReason) ||
+          '';
+        const writerSelfTestLine = wsSelfTestEnabled
+          ? `${projDraft.writerSelfTestNotice || '写手可自跑确认测试（最终结果以主程序沙箱测试退出码为准）'}。`
+          : `写手自查已退回关闭${writerSelfTestReason ? `（原因：${writerSelfTestReason}）` : ''}。`;
+        const writerRisk = projDraft.writerReadRiskNotice || '';
+        const writerRiskReason =
+          projDraft.writerReadRiskReason ||
+          (projDraft.writerSandbox && projDraft.writerSandbox.reason) ||
+          '';
+        const writerRiskLine =
+          !wsRestricted && writerRisk
+            ? `已知风险：${writerRisk}${writerRiskReason ? `（原因：${writerRiskReason}）` : ''}。`
+            : '';
+        const rollbackNote =
+          projDraft.rollbackScopeNotice ||
+          '回滚仅覆盖项目目录内的文件，不覆盖项目树外、临时目录及 .git 内部状态';
+        const omittedNotice = projDraft.omittedTasksNotice || '';
+        planNoticeEl.textContent = [
+          `${projDraft.writeInterceptionNotice}。`,
+          writerScopeLine,
+          writerWebLine,
+          writerPackageLine,
+          writerSelfTestLine,
+          `${projDraft.reviewerNotice}。`,
+          `${authNotice}（${estReview}）。`,
+          omittedNotice ? `${omittedNotice}。` : '',
+          writerRiskLine,
+          `${rollbackNote}。`,
+          `点击「确认并派发」后将在选定目录内最多自动推进 ${projDraft.maxRounds} 轮。`,
+        ].filter(Boolean).join('\n');
+        renderQuotaWarnings(['openai', 'deepseek', 'kimi'], projDraft.quotaWarnings);
+
+        if (projDraft.experimentalQoderSandbox) {
+          projWriteModePill.textContent = 'Qoder 沙盒写手（实验）：隔离副本 → 冻结 → 闸门 → 发布';
+          projWriteModePill.className = 'proj-pill ok';
+        } else {
+          projWriteModePill.textContent = '写入为事后拦截';
+          projWriteModePill.className = 'proj-pill warn';
+        }
+        if (wsRestricted) {
+          projWriterScopePill.textContent = projDraft.writerReadScopeNotice || '写手读取范围：仅项目目录';
+          projWriterScopePill.className = 'proj-pill ok';
+        } else {
+          projWriterScopePill.textContent = '写手读取范围：未收紧（已退回 workspace-write）';
+          projWriterScopePill.className = 'proj-pill warn';
+        }
+        if (wsWebEnabled) {
+          projWriterWebPill.textContent = projDraft.writerWebSearchNotice || '写手可联网搜索（命令行仍断网）';
+          projWriterWebPill.className = 'proj-pill ok';
+        } else {
+          projWriterWebPill.textContent = '写手联网：已关闭（已退回）';
+          projWriterWebPill.className = 'proj-pill warn';
+        }
+        if (wsSelfTestEnabled) {
+          projWriterSelfTestPill.textContent = '写手可自查测试（以主程序退出码为准）';
+          projWriterSelfTestPill.className = 'proj-pill ok';
+        } else {
+          projWriterSelfTestPill.textContent = '写手自查：已关闭（已退回）';
+          projWriterSelfTestPill.className = 'proj-pill warn';
+        }
+        if (projDraft.isolation && projDraft.isolation.available) {
+          projIsolationPill.textContent = '测试隔离：macOS sandbox-exec';
+          projIsolationPill.className = 'proj-pill ok';
+        } else {
+          projIsolationPill.textContent = '测试未隔离（派发即确认在过滤副本运行）';
+          projIsolationPill.className = 'proj-pill warn';
+        }
+        projReviewerPill.textContent = projDraft.reviewerNotice || '独立复核：Kimi → Qoder → 豆包 → DeepSeek Pro → CodeBuddy → 智谱 → Kiro → Copilot';
+        if (projDraft.reviewerStatus && projDraft.reviewerStatus.available) {
+          projReviewerPill.className = projDraft.reviewerStatus.conditionalOnly ? 'proj-pill warn' : 'proj-pill ok';
+        } else if (projDraft.reviewerStatus && !projDraft.reviewerStatus.available) {
+          projReviewerPill.className = 'proj-pill bad';
+        } else {
+          projReviewerPill.className = 'proj-pill';
+        }
+
+        const draftKey = `${projDraft.planId}:${projDraft.revision}`;
+        if (lastHydratedProjectDraftKey !== draftKey) {
+          lastHydratedProjectDraftKey = draftKey;
+          projGoalInput.value = projDraft.goal || '';
+          projTestCmd.value = projDraft.testCommand || '';
+          projMaxRounds.value = String(projDraft.maxRounds || 8);
+          projKimiSummary.checked = Boolean(projDraft.kimiSummaryEnabled);
+        }
+
+        // R9-W4/R9-W6F：实验开关「Qoder 沙盒写手（实验）」与沙盒面板渲染（默认关，不影响 Codex 写手路径）
+        const qoderExpOn = Boolean(projDraft.experimentalQoderSandbox);
+        if (projQoderSandboxToggle) {
+          projQoderSandboxToggle.checked = qoderExpOn;
+          projQoderSandboxToggle.disabled = Boolean(projDraft.dispatched || actionBusy);
+        }
+        renderQoderSandboxPanel(projDraft.qoderSandbox || projectState.qoderSandbox, {
+          experimental: qoderExpOn,
+          busy: Boolean(actionBusy || projDraft.dispatched),
+        });
+
+        projAcceptanceList.textContent = '';
+        for (const a of projDraft.acceptance || []) {
+          const item = document.createElement('div');
+          item.className = 'task-sub';
+          item.textContent = `• [${a.id}] ${a.text}`;
+          projAcceptanceList.appendChild(item);
+        }
+
+        projTestCandidates.textContent = '';
+        for (const c of projDraft.testCandidates || []) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'small-btn';
+          btn.textContent = `候选：${c.command}`;
+          btn.onclick = () => {
+            projTestCmd.value = c.command;
+            refreshControls();
+          };
+          projTestCandidates.appendChild(btn);
+        }
+
+        const draftIssues = [];
+        if (currentBindingWarning) {
+          draftIssues.push(currentBindingWarning);
+        }
+        if (!projDraft.testCommand) {
+          draftIssues.push('尚未填写测试命令（待填写），请先填写后再点击“确认并派发”。');
+        }
+        if (projDraft.reviewerStatus && !projDraft.reviewerStatus.available) {
+          draftIssues.push('独立复核不可用：Kimi、豆包、DeepSeek Pro 及 CLI 复核均未就绪（按规则严禁回退 GPT）。若现在派发，写手完成改动后将在复核阶段暂停且无法判定「完成」；请先配置 API key 或登录 Qoder/CodeBuddy CLI 后点击「重新检查」。');
+        }
+        planIssuesEl.style.display = draftIssues.length > 0 ? 'flex' : 'none';
+        if (draftIssues.length > 0) {
+          planIssuesEl.textContent = '';
+          for (const msg of draftIssues) {
+            const line = document.createElement('div');
+            line.textContent = '• ' + msg;
+            planIssuesEl.appendChild(line);
+          }
+        }
+
+        renderTaskCards((projDraft.roundPlan && projDraft.roundPlan.tasks) || [], false);
+        return;
+      }
+    }
+
+    // ── 原有普通派工模式面板 ─────────────────────────────────────────────
+    projectConfirmCard.style.display = 'none';
+    projectActionBanner.style.display = 'none';
+    projectRoundsEl.style.display = 'none';
+    planEmptyEl.textContent = '尚未生成计划草案。在下方输入需求后，这里会展示完整子任务清单（指派、能力、依赖与完整指令），确认无误后再派发。';
+
+    // 优先展示：正在运行的计划 → 未派发的草案 → 最近已完成的计划
+    const showRun = activePlanRun || (currentDraft && !currentDraft.dispatched ? null : lastPlanRun);
+    const showDraft = !showRun ? currentDraft : null;
+
+    if (!showRun && !showDraft) {
+      planEmptyEl.style.display = folderSuggestion ? 'none' : 'block';
+      planContentEl.style.display = 'none';
+      renderQuotaWarnings([], []);
+      return;
+    }
+
+    planEmptyEl.style.display = 'none';
+    planContentEl.style.display = 'flex';
+    planContentEl.style.flexDirection = 'column';
+    planContentEl.style.gap = '12px';
+
+    if (showRun) {
+      renderQuotaWarnings([], []);
+      revisionProjectHintEl.style.display = 'none';
+      planTitleEl.textContent = showRun.title;
+      planMetaEl.textContent = `${showRun.planId} · rev ${showRun.revision} · 运行 ${showRun.runId}`;
+      planStatusPill.textContent = PHASE_LABELS[showRun.phase] || showRun.status;
+      planStatusPill.className =
+        'plan-status-pill ' +
+        (showRun.status === 'complete'
+          ? 'complete'
+          : showRun.status === 'cancelled'
+            ? 'cancelled'
+            : 'running');
+      planNoticeEl.style.display = 'none';
+      planIssuesEl.style.display = 'none';
+
+      renderTaskCards(showRun.tasks, true);
+    } else if (showDraft) {
+      planTitleEl.textContent = showDraft.plan.title;
+      planMetaEl.textContent = `${showDraft.planId} · rev ${showDraft.revision} · 共 ${showDraft.plan.tasks.length} 个子任务（未派发，零工人调用）`;
+      planStatusPill.textContent = showDraft.dispatchable ? '草案待确认' : '存在阻断项';
+      planStatusPill.className = 'plan-status-pill';
+      planNoticeEl.style.display = 'block';
+      planNoticeEl.textContent = '派发前不会调用任何团队成员。你可以继续在下方输入修改意见，或直接点击“确认派发”。';
+      if (showDraft.projectIntentHint && !folderSuggestion) {
+        revisionProjectHintEl.style.display = 'flex';
+        revisionProjectHintTextEl.textContent = showDraft.projectIntentHint.text;
+        revisionFindFolderBtn.disabled = Boolean(activeDraft || activePlanRun || actionBusy);
+      } else {
+        revisionProjectHintEl.style.display = 'none';
+      }
+      const draftProvIds = (showDraft.plan && showDraft.plan.tasks || []).map((t) => t.providerId).filter(Boolean);
+      renderQuotaWarnings(draftProvIds, null);
+
+      if (showDraft.issues && showDraft.issues.length > 0) {
+        planIssuesEl.style.display = 'flex';
+        planIssuesEl.textContent = '';
+        for (const issue of showDraft.issues) {
+          const line = document.createElement('div');
+          line.textContent = '• ' + issue.message;
+          planIssuesEl.appendChild(line);
+        }
+      } else {
+        planIssuesEl.style.display = 'none';
+      }
+
+      renderTaskCards(showDraft.plan.tasks, false);
+    }
+  }
+
+  function renderTaskCards(tasks, isRun) {
+    planTasksEl.textContent = '';
+    for (const t of tasks || []) {
+      const card = document.createElement('div');
+      card.className = 'task-card';
+      card.dataset.taskId = t.id;
+      if (isRun && t.status) card.dataset.status = t.status;
+
+      const top = document.createElement('div');
+      top.className = 'task-top';
+
+      const name = document.createElement('div');
+      name.className = 'task-name';
+      name.textContent = `${t.id} · ${t.title}`;
+      top.appendChild(name);
+
+      const badges = document.createElement('div');
+      badges.className = 'task-badges';
+
+      const provBadge = document.createElement('span');
+      provBadge.className = 'badge provider';
+      provBadge.textContent = label(t.providerId);
+      badges.appendChild(provBadge);
+
+      const kindBadge = document.createElement('span');
+      kindBadge.className = 'badge';
+      kindBadge.textContent = KIND_LABELS[t.kind] || t.kind;
+      badges.appendChild(kindBadge);
+
+      const capBadge = document.createElement('span');
+      capBadge.className = 'badge cap-' + t.capability;
+      capBadge.textContent = CAP_LABELS[t.capability] || t.capability;
+      badges.appendChild(capBadge);
+
+      if (isRun) {
+        const stBadge = document.createElement('span');
+        stBadge.className =
+          'badge ' + (t.status === 'succeeded' ? 'ok' : t.status === 'failed' ? 'bad' : '');
+        const verStr = t.version > 0 ? ` v${t.version}` : '';
+        stBadge.textContent = `${TASK_STATUS_LABELS[t.status] || t.status}${verStr} (${t.attempts || 0}/2)`;
+        badges.appendChild(stBadge);
+
+        if (t.needsReview) {
+          const revBadge = document.createElement('span');
+          revBadge.className = 'badge warn';
+          revBadge.textContent = '基于旧版依赖，需复核';
+          badges.appendChild(revBadge);
+        }
+      }
+
+      top.appendChild(badges);
+      card.appendChild(top);
+
+      const depLine = document.createElement('div');
+      depLine.className = 'task-sub';
+      depLine.textContent =
+        t.dependsOn && t.dependsOn.length > 0
+          ? '依赖：' + t.dependsOn.join('、')
+          : '依赖：无';
+      card.appendChild(depLine);
+
+      const inst = document.createElement('div');
+      inst.className = 'task-instruction';
+      inst.textContent = t.instruction;
+      card.appendChild(inst);
+
+      if (isRun) {
+        if (t.status === 'failed' && t.errorCode) {
+          const sub = document.createElement('div');
+          sub.className = 'task-sub bad';
+          sub.textContent = '失败原因：' + t.errorCode;
+          card.appendChild(sub);
+        }
+        if (t.status === 'skipped' && t.blockedBy && t.blockedBy.length) {
+          const sub = document.createElement('div');
+          sub.className = 'task-sub warn';
+          sub.textContent = '已跳过：依赖 ' + t.blockedBy.join('、') + ' 未成功';
+          card.appendChild(sub);
+        }
+        if (t.review) {
+          const sub = document.createElement('div');
+          sub.className = 'task-sub';
+          sub.textContent = `首轮审核：${t.review.verdict === 'pass' ? '通过' : '要求返工'} — ${t.review.reason}`;
+          card.appendChild(sub);
+        }
+        if (t.reworkStatus === 'failed') {
+          const sub = document.createElement('div');
+          sub.className = 'task-sub bad';
+          sub.textContent = `返工失败（${t.reworkError || '错误'}），保留 v1 结果供追溯`;
+          card.appendChild(sub);
+        } else if (t.reworkStatus === 'skipped') {
+          const sub = document.createElement('div');
+          sub.className = 'task-sub warn';
+          sub.textContent = `返工已跳过（依赖 ${(t.reworkBlockedBy || []).join('、')} 返工失败）`;
+          card.appendChild(sub);
+        }
+        if (t.finalReview) {
+          const sub = document.createElement('div');
+          sub.className = 'task-sub';
+          sub.textContent = `最终审核：${t.finalReview.verdict === 'pass' ? '通过' : '未通过'} — ${t.finalReview.reason}`;
+          card.appendChild(sub);
+        }
+        if (t.needsReview && t.needsReviewReason) {
+          const sub = document.createElement('div');
+          sub.className = 'task-sub warn';
+          sub.textContent = t.needsReviewReason;
+          card.appendChild(sub);
+        }
+      }
+
+      planTasksEl.appendChild(card);
+    }
+  }
+
+  function refreshControls() {
+    renderLeaderBadge();
+    renderPlanPanel();
+
+    const projDrafting = Boolean(projectState && projectState.activeDraft);
+    const projRunning = Boolean(projectState && projectState.activeRun);
+    const drafting = Boolean(activeDraft || projDrafting);
+    const planRunning = Boolean(activePlanRun || projRunning);
+    const busy = drafting || planRunning || actionBusy;
+
+    leaderModelSelect.disabled = drafting || planRunning;
+    recheckBtn.disabled = drafting || planRunning;
+    leaderResetBtn.disabled = busy;
+    box.disabled = planRunning;
+    proposeBtn.disabled = busy;
+
+    if (isProjectMode()) {
+      const pDraft = projectState.draft;
+      proposeBtn.textContent = pDraft && !pDraft.dispatched ? '重新理解项目' : '理解项目并出草稿';
+      dispatchBtn.textContent = '确认并派发';
+      const hasCmd = Boolean((projTestCmd && projTestCmd.value.trim()) || (pDraft && pDraft.testCommand));
+      const canProjDispatch = Boolean(pDraft && !pDraft.dispatched && hasCmd && !currentBindingWarning && !drafting && !planRunning && !actionBusy);
+      dispatchBtn.disabled = !canProjDispatch;
+      projSaveBtn.disabled = Boolean(!pDraft || pDraft.dispatched || busy);
+
+      const showRun = projectState.activeRun || projectState.lastRun;
+      const canUndo = Boolean(
+        showRun &&
+        showRun.canUndoRound &&
+        (!projectState.activeRun || projectState.activeRun.status !== 'running') &&
+        !actionBusy
+      );
+      undoRoundBtn.style.display = canUndo ? 'inline-block' : 'none';
+      undoRoundBtn.disabled = !canUndo;
+    } else {
+      proposeBtn.textContent = currentDraft && !currentDraft.dispatched ? '修改计划' : '生成计划';
+      dispatchBtn.textContent = '确认派发';
+      undoRoundBtn.style.display = 'none';
+      const canDispatch = Boolean(
+        currentDraft &&
+        currentDraft.dispatchable &&
+        !currentDraft.dispatched &&
+        !drafting &&
+        !planRunning &&
+        !actionBusy
+      );
+      dispatchBtn.disabled = !canDispatch;
+    }
+
+    const canStop = drafting || planRunning;
+    stopBtn.style.display = canStop ? 'inline-block' : 'none';
+    const stopping = Boolean(
+      (activeDraft && activeDraft.status === 'stopping') ||
+      (activePlanRun && activePlanRun.status === 'stopping') ||
+      (projectState.activeRun && projectState.activeRun.status === 'stopping')
+    );
+    stopBtn.disabled = stopping;
+    stopBtn.textContent = stopping ? '正在停止…' : '停止';
+  }
+
+  function applyLeaderEvent(ev) {
+    if (!ev || typeof ev.eventSeq !== 'number') return;
+    if (ev.spaceId && ev.spaceId !== currentSpaceId) return;
+    if (ev.eventSeq <= lastEventSeq) return;
+    lastEventSeq = ev.eventSeq;
+
+    if (ev.type === 'session-reset') {
+      if (ev.sessionId) currentLeaderSessionId = ev.sessionId;
+      currentDraft = null;
+      folderSuggestion = null;
+      showFolderAlternatives = false;
+      lastHydratedProjectDraftKey = '';
+      if (projectState) projectState.draft = null;
+      renderFullLog([]);
+      statusHint.textContent = '已清空当前项目群的负责人短期上下文（PROJECT.md 与已绑定目录保留）。';
+    } else if (ev.type === 'folder-suggestion') {
+      folderSuggestion = ev.suggestion || null;
+      showFolderAlternatives = false;
+      if (ev.leaderRuntime) leaderRuntime = ev.leaderRuntime;
+    } else if (ev.type === 'log-add' && ev.entry) {
+      appendLogEntry(ev.entry);
+    } else if (ev.type === 'leader-runtime' && ev.leaderRuntime) {
+      leaderRuntime = ev.leaderRuntime;
+    } else if (ev.type === 'draft-start') {
+      activeDraft = { draftId: ev.draftId, status: 'running' };
+      if (ev.selectedLeaderProvider) selectedLeaderProvider = ev.selectedLeaderProvider;
+    } else if (ev.type === 'draft-stopping') {
+      if (activeDraft && activeDraft.draftId === ev.draftId) activeDraft.status = 'stopping';
+    } else if (ev.type === 'draft-end') {
+      if (!activeDraft || activeDraft.draftId === ev.draftId) activeDraft = null;
+    } else if (ev.type === 'draft-ready' && ev.draft) {
+      currentDraft = ev.draft;
+      if (ev.leaderRuntime) leaderRuntime = ev.leaderRuntime;
+    } else if (ev.type === 'plan-dispatched' && ev.planRun) {
+      activePlanRun = ev.planRun;
+      if (ev.draft) currentDraft = ev.draft;
+    } else if (ev.type === 'plan-update' && ev.planRun) {
+      if (activePlanRun && activePlanRun.runId === ev.planRun.runId) {
+        activePlanRun = ev.planRun;
+      } else {
+        lastPlanRun = ev.planRun;
+      }
+    } else if (ev.type === 'run-stopping') {
+      if (activePlanRun && activePlanRun.runId === ev.runId) {
+        activePlanRun.status = 'stopping';
+      }
+    } else if (ev.type === 'plan-summary' && ev.planRun) {
+      if (activePlanRun && activePlanRun.runId === ev.runId) {
+        activePlanRun = ev.planRun;
+      }
+      lastPlanRun = ev.planRun;
+    } else if (ev.type === 'run-end' && ev.planRun) {
+      lastPlanRun = ev.planRun;
+      if (activePlanRun && activePlanRun.runId === ev.runId) {
+        activePlanRun = null;
+      }
+    } else if (ev.type === 'project-folder') {
+      projectState.selectedFolder = ev.folder || null;
+      if (!ev.folder) {
+        projectState.draft = null;
+      }
+    } else if (ev.type === 'project-draft-ready' && ev.draft) {
+      projectState.draft = ev.draft;
+    } else if (ev.type === 'project-dispatched' && ev.projectRun) {
+      projectState.activeRun = ev.projectRun;
+      if (ev.draft) projectState.draft = ev.draft;
+    } else if ((ev.type === 'project-update' || ev.type === 'project-paused') && ev.projectRun) {
+      if (projectState.activeRun && projectState.activeRun.runId === ev.projectRun.runId) {
+        projectState.activeRun = ev.projectRun;
+      } else if (projectState.lastRun && projectState.lastRun.runId === ev.projectRun.runId) {
+        projectState.lastRun = ev.projectRun;
+      } else {
+        projectState.activeRun = ev.projectRun;
+      }
+    } else if (ev.type === 'project-summary' && ev.projectRun) {
+      projectState.lastRun = ev.projectRun;
+      if (projectState.activeRun && projectState.activeRun.runId === ev.runId) {
+        projectState.activeRun = ev.projectRun;
+      }
+    } else if (ev.type === 'project-run-end' && ev.projectRun) {
+      projectState.lastRun = ev.projectRun;
+      if (projectState.activeRun && projectState.activeRun.runId === ev.runId) {
+        projectState.activeRun = null;
+      }
+    }
+    refreshControls();
+  }
+
+  async function loadSnapshot(forceResetSeq = false) {
+    stateLoaded = false;
+    if (forceResetSeq) {
+      lastEventSeq = 0;
+      lastHydratedProjectDraftKey = '';
+      bufferedEvents.length = 0;
+    }
+    try {
+      const snap = await window.leaderApi.getState();
+      if (snap && typeof snap === 'object' && snap.ok !== false) {
+        if (typeof snap.selectionRevision === 'number' && snap.selectionRevision < currentSelectionRevision && !forceResetSeq) {
+          return;
+        }
+        const switchedSpace = snap.spaceId && snap.spaceId !== currentSpaceId;
+        if (switchedSpace || forceResetSeq) {
+          lastEventSeq = 0;
+          lastHydratedProjectDraftKey = '';
+        }
+        if (snap.spaceId) currentSpaceId = snap.spaceId;
+        if (snap.spaceName) currentSpaceName = snap.spaceName;
+        if (typeof snap.selectionRevision === 'number') currentSelectionRevision = snap.selectionRevision;
+        currentLeaderSessionId = snap.sessionId || null;
+        currentBindingWarning = snap.bindingWarning || null;
+
+        const snapSeq = typeof snap.eventSeq === 'number' ? snap.eventSeq : 0;
+        if (snapSeq >= lastEventSeq || switchedSpace || forceResetSeq) {
+          lastEventSeq = snapSeq;
+          selectedLeaderProvider = snap.selectedLeaderProvider || 'auto';
+          leaderRuntime = snap.leaderRuntime || null;
+          currentDraft = snap.draft || null;
+          activeDraft = snap.activeDraft || null;
+          activePlanRun = snap.activePlanRun || null;
+          lastPlanRun = snap.lastPlanRun || null;
+          folderSuggestion = snap.folderSuggestion || null;
+          showFolderAlternatives = false;
+          if (snap.project) {
+            projectState = {
+              selectedFolder: snap.project.selectedFolder || null,
+              draft: snap.project.draft || null,
+              activeDraft: snap.project.activeDraft || null,
+              activeRun: snap.project.activeRun || null,
+              lastRun: snap.project.lastRun || null,
+              // R9-W6F O-2：Qoder/TUN 状态是项目级的，草稿派发后依然要能渲染与撤销
+              experimentalQoderSandbox: Boolean(snap.project.experimentalQoderSandbox),
+              qoderSandbox: snap.project.qoderSandbox || null,
+            };
+          } else {
+            projectState = {
+              selectedFolder: null,
+              draft: null,
+              activeDraft: null,
+              activeRun: null,
+              lastRun: null,
+              experimentalQoderSandbox: false,
+              qoderSandbox: null,
+            };
+          }
+          renderFullLog(snap.log || []);
+        }
+      }
+    } catch (e) {
+      statusHint.textContent = '读取负责人状态失败：' + String(e);
+    } finally {
+      stateLoaded = true;
+      while (bufferedEvents.length > 0) {
+        applyLeaderEvent(bufferedEvents.shift());
+      }
+      renderLeaderModelSelect();
+      refreshControls();
+    }
+  }
+
+  async function checkProviders() {
+    try {
+      providerInfo = await window.leaderApi.getProviderStatus(currentScope());
+      renderLeaderModelSelect();
+      refreshControls();
+    } catch (e) {
+      statusHint.textContent = '检查模型可用性失败：' + String(e);
+    }
+  }
+
+  async function loadQuota() {
+    try {
+      const q = await window.leaderApi.quotaGet();
+      if (q && typeof q === 'object') {
+        quotaSnapshot = q;
+        refreshControls();
+      }
+    } catch (_) {}
+  }
+
+  async function submitResetLeader() {
+    if (actionBusy) return;
+    statusHint.textContent = '';
+    actionBusy = true;
+    refreshControls();
+    try {
+      const res = await window.leaderApi.sessionReset({
+        scope: currentScope(),
+        channel: 'leader',
+      });
+      if (res && res.ok) {
+        if (res.sessionId) currentLeaderSessionId = res.sessionId;
+        await loadSnapshot(true);
+        statusHint.textContent = '已清空负责人短期上下文。';
+      } else if (res && !res.cancelled) {
+        statusHint.textContent = (res && res.detail) || '当前无法清空上下文。';
+      }
+    } catch (e) {
+      statusHint.textContent = '清空上下文失败：' + String(e);
+    } finally {
+      actionBusy = false;
+      refreshControls();
+    }
+  }
+
+  async function submitConfirmSuggestedFolder(candidateId) {
+    if (!folderSuggestion || !candidateId || actionBusy) return;
+    statusHint.textContent = '';
+    actionBusy = true;
+    refreshControls();
+    try {
+      const res = await window.leaderApi.confirmSuggestedFolder({
+        scope: currentScope(),
+        suggestionId: folderSuggestion.suggestionId,
+        candidateId,
+      });
+      if (res && res.ok) {
+        folderSuggestion = null;
+        showFolderAlternatives = false;
+        if (res.spaceId) currentSpaceId = res.spaceId;
+        if (typeof res.selectionRevision === 'number') currentSelectionRevision = res.selectionRevision;
+        if (res.space && res.space.name) currentSpaceName = res.space.name;
+        await loadSnapshot(true);
+        if (res.propose && !res.propose.ok && res.propose.error !== 'CANCELLED') {
+          statusHint.textContent = res.propose.detail || '自动生成项目草稿失败。';
+        } else if (res.warning) {
+          statusHint.textContent = res.warning;
+        }
+      } else if (res && !res.cancelled) {
+        statusHint.textContent = (res && res.detail) || '绑定建议目录失败。';
+      }
+    } catch (e) {
+      statusHint.textContent = '绑定建议目录失败：' + String(e);
+    } finally {
+      actionBusy = false;
+      refreshControls();
+    }
+  }
+
+  async function submitManualFolderForSuggestion() {
+    if (!folderSuggestion || actionBusy) return;
+    const goal = folderSuggestion.goal;
+    statusHint.textContent = '';
+    actionBusy = true;
+    refreshControls();
+    try {
+      const res = await window.leaderApi.chooseFolder({
+        scope: currentScope(),
+        autoProposeGoal: goal,
+        providerId: selectedLeaderProvider,
+      });
+      if (res && res.ok && res.folder) {
+        folderSuggestion = null;
+        showFolderAlternatives = false;
+        if (res.spaceId) currentSpaceId = res.spaceId;
+        if (typeof res.selectionRevision === 'number') currentSelectionRevision = res.selectionRevision;
+        if (res.space && res.space.name) currentSpaceName = res.space.name;
+        await loadSnapshot(true);
+        if (res.propose && !res.propose.ok && res.propose.error !== 'CANCELLED') {
+          statusHint.textContent = res.propose.detail || '自动生成项目草稿失败。';
+        } else if (res.warning || res.folder.sensitiveWarning) {
+          statusHint.textContent = res.warning || res.folder.sensitiveWarning;
+        }
+      } else if (res && !res.cancelled) {
+        statusHint.textContent = (res && res.detail) || '选择项目文件夹失败。';
+      }
+    } catch (e) {
+      statusHint.textContent = '选择文件夹失败：' + String(e);
+    } finally {
+      actionBusy = false;
+      refreshControls();
+    }
+  }
+
+  async function submitCasualFallbackForSuggestion() {
+    if (!folderSuggestion || actionBusy) return;
+    const goal = folderSuggestion.goal;
+    statusHint.textContent = '';
+    actionBusy = true;
+    refreshControls();
+    try {
+      const res = await window.leaderApi.propose({
+        scope: currentScope(),
+        text: goal,
+        providerId: selectedLeaderProvider,
+        skipFolderSearch: true,
+      });
+      if (res && res.ok) {
+        folderSuggestion = null;
+        showFolderAlternatives = false;
+      } else if (res && res.error !== 'CANCELLED') {
+        statusHint.textContent = (res && res.detail) || '生成普通计划失败。';
+      }
+    } catch (e) {
+      statusHint.textContent = '生成普通计划失败：' + String(e);
+    } finally {
+      actionBusy = false;
+      refreshControls();
+    }
+  }
+
+  async function submitChooseFolder() {
+    if (actionBusy) return;
+    statusHint.textContent = '';
+    actionBusy = true;
+    refreshControls();
+    try {
+      const res = await window.leaderApi.chooseFolder({ scope: currentScope() });
+      if (res && res.ok && res.folder) {
+        if (res.spaceId) currentSpaceId = res.spaceId;
+        if (typeof res.selectionRevision === 'number') currentSelectionRevision = res.selectionRevision;
+        if (res.space && res.space.name) currentSpaceName = res.space.name;
+        await loadSnapshot(true);
+        if (res.warning || res.folder.sensitiveWarning) {
+          statusHint.textContent = res.warning || res.folder.sensitiveWarning;
+        }
+      } else if (res && !res.cancelled) {
+        statusHint.textContent = (res && res.detail) || '选择项目文件夹失败。';
+      }
+    } catch (e) {
+      statusHint.textContent = '选择文件夹失败：' + String(e);
+    } finally {
+      actionBusy = false;
+      refreshControls();
+    }
+  }
+
+  async function submitClearFolder() {
+    if (actionBusy) return;
+    statusHint.textContent = '';
+    const res = await window.leaderApi.clearFolder({ scope: currentScope() });
+    if (!res || !res.ok) {
+      statusHint.textContent = (res && res.detail) || '当前无法退出项目模式。';
+    } else {
+      if (res.spaceId) currentSpaceId = res.spaceId;
+      if (typeof res.selectionRevision === 'number') currentSelectionRevision = res.selectionRevision;
+      await loadSnapshot(true);
+    }
+  }
+
+  async function submitToggleQoderSandbox() {
+    const pDraft = projectState && projectState.draft;
+    if (!pDraft || pDraft.dispatched || actionBusy) return;
+    const nextEnabled = Boolean(projQoderSandboxToggle.checked);
+    statusHint.textContent = '';
+    actionBusy = true;
+    refreshControls();
+    try {
+      const res = await window.leaderApi.updateDraft({
+        scope: currentScope(),
+        planId: pDraft.planId,
+        revision: pDraft.revision,
+        experimentalQoderSandbox: nextEnabled,
+      });
+      if (res && res.ok) {
+        if (res.draft) projectState.draft = res.draft;
+        statusHint.textContent = nextEnabled
+          ? '已开启 Qoder 沙盒写手（实验），已刷新沙盒/网络/TUN 状态与异厂复核清单。'
+          : '已关闭 Qoder 沙盒写手（实验），恢复默认 Codex 写手路径。';
+      } else {
+        projQoderSandboxToggle.checked = Boolean(pDraft.experimentalQoderSandbox);
+        statusHint.textContent = (res && res.detail) || '切换实验开关失败。';
+      }
+    } catch (e) {
+      projQoderSandboxToggle.checked = Boolean(pDraft.experimentalQoderSandbox);
+      statusHint.textContent = '切换实验开关失败：' + String(e);
+    } finally {
+      actionBusy = false;
+      refreshControls();
+    }
+  }
+
+  // R9-W6F O-2：撤销/重检 TUN 信任不依赖草稿状态（草稿已派发或已清空同样可撤），
+  // 结果以主进程回执的 qoderSandbox 为准刷新面板；授信仍必须走主进程原生确认弹窗。
+  async function submitTunTrustAction(tunTrustAction) {
+    if (actionBusy) return;
+    statusHint.textContent = '';
+    actionBusy = true;
+    refreshControls();
+    try {
+      const res = await window.leaderApi.updateDraft({
+        scope: currentScope(),
+        tunTrustAction,
+      });
+      if (res && res.ok) {
+        if (res.draft) projectState.draft = res.draft;
+        if (res.qoderSandbox) projectState.qoderSandbox = res.qoderSandbox;
+        statusHint.textContent =
+          tunTrustAction === 'grant'
+            ? '已授予当前机器此刻 Fake-IP 环境临时信任（独立 0600 文件，换网/改 DNS 自动失效）。'
+            : tunTrustAction === 'revoke'
+              ? res.trustFileRemoved === true
+                ? '已撤销 Fake-IP 信任并清除 0600 信任记录。'
+                : '已撤销 Fake-IP 信任。'
+              : '已重新检测 TUN / 网络状态。';
+      } else if (res && !res.cancelled) {
+        statusHint.textContent = (res && res.detail) || 'TUN 状态操作失败。';
+      }
+    } catch (e) {
+      statusHint.textContent = 'TUN 状态操作失败：' + String(e);
+    } finally {
+      actionBusy = false;
+      refreshControls();
+      renderPlanPanel();
+    }
+  }
+
+  async function submitSaveProjectDraft() {
+    const pDraft = projectState && projectState.draft;
+    if (!pDraft || pDraft.dispatched || actionBusy) return;
+    statusHint.textContent = '';
+    actionBusy = true;
+    refreshControls();
+    try {
+      const res = await window.leaderApi.updateDraft({
+        scope: currentScope(),
+        planId: pDraft.planId,
+        revision: pDraft.revision,
+        goal: projGoalInput.value.trim(),
+        testCommand: projTestCmd.value.trim(),
+        maxRounds: Number(projMaxRounds.value),
+        kimiSummaryEnabled: Boolean(projKimiSummary.checked),
+      });
+      if (res && res.ok && res.draft) {
+        projectState.draft = res.draft;
+        statusHint.textContent = `已更新草稿至 rev ${res.draft.revision}。`;
+      } else {
+        statusHint.textContent = (res && res.detail) || '更新草稿失败。';
+      }
+    } catch (e) {
+      statusHint.textContent = '更新草稿失败：' + String(e);
+    } finally {
+      actionBusy = false;
+      refreshControls();
+    }
+  }
+
+  async function submitResolveAction(decision) {
+    const act = projectState && projectState.activeRun && projectState.activeRun.pendingAction;
+    if (!act || actionBusy) return;
+    statusHint.textContent = '';
+    actionBusy = true;
+    refreshControls();
+    try {
+      const res = await window.leaderApi.resolveAction({
+        scope: currentScope(),
+        runId: act.runId,
+        round: act.round,
+        requestId: act.requestId,
+        revision: act.revision,
+        decision,
+      });
+      if (!res || (!res.ok && !res.cancelled)) {
+        statusHint.textContent = (res && res.detail) || '审批提交失败。';
+      }
+    } catch (e) {
+      statusHint.textContent = '审批提交失败：' + String(e);
+    } finally {
+      actionBusy = false;
+      refreshControls();
+    }
+  }
+
+  async function submitUndoRound() {
+    const showRun = (projectState && (projectState.activeRun || projectState.lastRun)) || null;
+    if (!showRun || !showRun.canUndoRound || actionBusy) return;
+    statusHint.textContent = '';
+    actionBusy = true;
+    refreshControls();
+    try {
+      const res = await window.leaderApi.undoRound({
+        scope: currentScope(),
+        runId: showRun.runId,
+        round: showRun.canUndoRound.round,
+        snapshotId: showRun.canUndoRound.snapshotId,
+      });
+      if (res && res.ok) {
+        statusHint.textContent = `已撤销第 ${res.round} 轮改动。`;
+      } else if (res && !res.cancelled) {
+        statusHint.textContent = (res && res.detail) || '撤销失败。';
+      }
+    } catch (e) {
+      statusHint.textContent = '撤销失败：' + String(e);
+    } finally {
+      actionBusy = false;
+      refreshControls();
+    }
+  }
+
+  async function submitPropose() {
+    const text = box.value.trim();
+    if (!text || activeDraft || activePlanRun || projectState.activeRun || projectState.activeDraft || actionBusy) return;
+
+    statusHint.textContent = '';
+    actionBusy = true;
+    refreshControls();
+
+    try {
+      const payload = isProjectMode() && projectState.selectedFolder
+        ? {
+            scope: currentScope(),
+            folderId: projectState.selectedFolder.folderId,
+            text,
+            providerId: selectedLeaderProvider,
+          }
+        : {
+            scope: currentScope(),
+            text,
+            providerId: selectedLeaderProvider,
+            ...(currentDraft && !currentDraft.dispatched ? { baseRevision: currentDraft.revision } : {}),
+          };
+      const res = await window.leaderApi.propose(payload);
+      if (res && res.ok) {
+        box.value = '';
+      } else if (res && res.error !== 'CANCELLED') {
+        statusHint.textContent = (res && res.detail) || '生成计划失败。';
+      }
+    } catch (e) {
+      statusHint.textContent = '请求失败：' + String(e);
+    } finally {
+      actionBusy = false;
+      refreshControls();
+      box.focus();
+    }
+  }
+
+  async function submitDispatch() {
+    if (isProjectMode() && projectState.draft) {
+      const pDraft = projectState.draft;
+      if (pDraft.dispatched || projectState.activeRun || actionBusy) return;
+      statusHint.textContent = '';
+      actionBusy = true;
+      refreshControls();
+      try {
+        const res = await window.leaderApi.dispatch({
+          scope: currentScope(),
+          planId: pDraft.planId,
+          revision: pDraft.revision,
+          ...(pDraft.memberCard ? {
+            expectedModeRevision: pDraft.memberCard.modeRevision,
+            requestId: 'member-dispatch-' + crypto.randomUUID(),
+          } : {}),
+          testCommand: projTestCmd.value.trim() || pDraft.testCommand,
+          maxRounds: Number(projMaxRounds.value) || pDraft.maxRounds,
+          kimiSummaryEnabled: Boolean(projKimiSummary.checked),
+          experimentalQoderSandbox: Boolean(projQoderSandboxToggle && projQoderSandboxToggle.checked),
+        });
+        if (!res || (!res.ok && res.error !== 'CANCELLED')) {
+          statusHint.textContent = (res && res.detail) || (res && res.cancelled ? '' : '项目派发失败。');
+        }
+      } catch (e) {
+        statusHint.textContent = '项目派发请求失败：' + String(e);
+      } finally {
+        actionBusy = false;
+        refreshControls();
+      }
+      return;
+    }
+
+    if (!currentDraft || !currentDraft.dispatchable || currentDraft.dispatched || activeDraft || activePlanRun || actionBusy) {
+      return;
+    }
+    statusHint.textContent = '';
+    actionBusy = true;
+    refreshControls();
+
+    try {
+      const res = await window.leaderApi.dispatch({
+        scope: currentScope(),
+        planId: currentDraft.planId,
+        revision: currentDraft.revision,
+        providerId: selectedLeaderProvider,
+      });
+      if (!res || (!res.ok && res.error !== 'CANCELLED')) {
+        statusHint.textContent = (res && res.detail) || '派发失败。';
+      }
+    } catch (e) {
+      statusHint.textContent = '派发请求失败：' + String(e);
+    } finally {
+      actionBusy = false;
+      refreshControls();
+    }
+  }
+
+  async function submitStop() {
+    const runId =
+      (projectState.activeRun && projectState.activeRun.runId) ||
+      (projectState.activeDraft && projectState.activeDraft.draftId) ||
+      (activePlanRun && activePlanRun.runId) ||
+      (activeDraft && activeDraft.draftId);
+    if (!runId) return;
+    const member = projectState.activeRun;
+    if (member?.runId === runId && member.memberCard) {
+      try {
+        const res = await window.leaderApi.stop({
+          scope: currentScope(), runId, attempt: member.memberAttempt, requestId: 'member-stop-' + crypto.randomUUID(),
+        });
+        if (res && !res.ok) statusHint.textContent = res.detail || res.error;
+      } catch (_) {}
+      return;
+    }
+    if (activePlanRun && activePlanRun.runId === runId) activePlanRun.status = 'stopping';
+    if (activeDraft && activeDraft.draftId === runId) activeDraft.status = 'stopping';
+    if (projectState.activeRun && projectState.activeRun.runId === runId) projectState.activeRun.status = 'stopping';
+    refreshControls();
+    try {
+      await window.leaderApi.stop({ scope: currentScope(), runId });
+    } catch (_) {}
+  }
+
+  leaderModelSelect.addEventListener('change', () => {
+    selectedLeaderProvider = leaderModelSelect.value || 'auto';
+    refreshControls();
+  });
+  leaderResetBtn.onclick = submitResetLeader;
+  folderSuggestUseBtn.onclick = () => {
+    if (folderSuggestion && folderSuggestion.primary) {
+      submitConfirmSuggestedFolder(folderSuggestion.primary.candidateId);
+    }
+  };
+  folderSuggestAltBtn.onclick = () => {
+    showFolderAlternatives = !showFolderAlternatives;
+    renderFolderSuggestionCard();
+  };
+  async function submitFindFolderFromHint() {
+    if (actionBusy || activeDraft || activePlanRun) return;
+    const hint = currentDraft && currentDraft.projectIntentHint;
+    const goal = (hint && hint.goal) || (currentDraft && currentDraft.goal) || '';
+    if (!goal || typeof window.leaderApi.findFolder !== 'function') return;
+    statusHint.textContent = '';
+    actionBusy = true;
+    refreshControls();
+    try {
+      const res = await window.leaderApi.findFolder({
+        scope: currentScope(),
+        text: goal,
+        providerId: selectedLeaderProvider,
+      });
+      if (res && res.ok && res.folderSuggestion) {
+        folderSuggestion = res.folderSuggestion;
+        showFolderAlternatives = false;
+        if (currentDraft) currentDraft.projectIntentHint = null;
+      } else if (res && res.error !== 'CANCELLED') {
+        statusHint.textContent = (res && res.detail) || '查找项目文件夹失败。';
+      }
+    } catch (e) {
+      statusHint.textContent = '查找项目文件夹失败：' + String(e);
+    } finally {
+      actionBusy = false;
+      refreshControls();
+    }
+  }
+
+  folderSuggestManualBtn.onclick = submitManualFolderForSuggestion;
+  folderSuggestCasualBtn.onclick = submitCasualFallbackForSuggestion;
+  revisionFindFolderBtn.onclick = submitFindFolderFromHint;
+  chooseFolderBtn.onclick = submitChooseFolder;
+  clearFolderBtn.onclick = submitClearFolder;
+  projSaveBtn.onclick = submitSaveProjectDraft;
+  if (projQoderSandboxToggle) projQoderSandboxToggle.addEventListener('change', submitToggleQoderSandbox);
+  if (projTunGrantBtn) projTunGrantBtn.onclick = () => submitTunTrustAction('grant');
+  if (projTunRevokeBtn) projTunRevokeBtn.onclick = () => submitTunTrustAction('revoke');
+  if (projTunRefreshBtn) projTunRefreshBtn.onclick = () => submitTunTrustAction('refresh');
+  projTestCmd.addEventListener('input', refreshControls);
+  actionApproveBtn.onclick = () => {
+    const act = projectState && projectState.activeRun && projectState.activeRun.pendingAction;
+    submitResolveAction(act && act.type === 'rollback_conflict' ? 'force_restore' : 'approve');
+  };
+  actionRejectBtn.onclick = () => {
+    const act = projectState && projectState.activeRun && projectState.activeRun.pendingAction;
+    submitResolveAction(act && act.type === 'rollback_conflict' ? 'keep_current' : 'reject');
+  };
+  actionStopBtn.onclick = () => submitResolveAction('stop');
+  undoRoundBtn.onclick = submitUndoRound;
+  recheckBtn.onclick = checkProviders;
+  proposeBtn.onclick = submitPropose;
+  dispatchBtn.onclick = submitDispatch;
+  stopBtn.onclick = submitStop;
+  box.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      submitPropose();
+    }
+  });
+
+  // 先订阅事件再取快照并按 eventSeq 去重，重开窗口可恢复状态
+  window.leaderApi.onEvent((ev) => {
+    if (!stateLoaded) {
+      bufferedEvents.push(ev);
+      return;
+    }
+    applyLeaderEvent(ev);
+  });
+
+  function applyLeaderMemberEvent(ev) {
+    if (!ev || ev.spaceId !== currentSpaceId) return;
+    if (typeof ev.selectionRevision === 'number' && ev.selectionRevision !== currentSelectionRevision) return;
+    if (typeof ev.bindingEpoch === 'number' && leaderMemberBindingEpoch !== null && ev.bindingEpoch !== leaderMemberBindingEpoch) {
+      return;
+    }
+    loadLeaderMemberView();
+  }
+
+  function renderLeaderMemberPanel() {
+    const activeProject = isProjectMode();
+    if (leaderCollabModeSelect) {
+      leaderCollabModeSelect.style.display = activeProject ? 'inline-block' : 'none';
+      if (leaderMemberView && leaderMemberView.mode) leaderCollabModeSelect.value = leaderMemberView.mode;
+    }
+    if (!activeProject || !leaderMemberView) {
+      if (leaderMemberCard) leaderMemberCard.style.display = 'none';
+      if (leaderMemberTasksPanel) leaderMemberTasksPanel.style.display = 'none';
+      return;
+    }
+    const card = leaderMemberView.pendingCard;
+    if (card && leaderMemberCard) {
+      leaderMemberCard.style.display = 'flex';
+      leaderMemberCardTitle.textContent = `二期确认卡 · ${card.source === 'owner' ? '老板直派' : '负责人计划'}（${card.planId}）`;
+      leaderMemberCardMeta.textContent = [
+        `模式：${card.mode} · 写手：${card.memberId}（${card.writerFamily || 'alibaba'}）`,
+        `目标：${card.goal}`,
+        `反问：${(card.capability && card.capability.notice) || '不支持反问'}`,
+      ].join('\n');
+    } else if (leaderMemberCard) {
+      leaderMemberCard.style.display = 'none';
+    }
+    const tasks = Object.values((leaderMemberView.task && leaderMemberView.task.tasks) || {});
+    const openQs = leaderMemberView.openQuestions || [];
+    if (leaderMemberTasksPanel && (tasks.length > 0 || openQs.length > 0)) {
+      leaderMemberTasksPanel.style.display = 'flex';
+      leaderMemberTasksList.textContent = '';
+      for (const t of tasks) {
+        const row = document.createElement('div');
+        row.className = 'round-card';
+        const title = document.createElement('div');
+        title.textContent = `${t.taskId} · ${t.memberId || 'qoder'} · 状态：${t.status}`;
+        row.appendChild(title);
+        if (t.summary) {
+          const sum = document.createElement('div');
+          sum.textContent = t.summary;
+          row.appendChild(sum);
+        }
+        leaderMemberTasksList.appendChild(row);
+      }
+      for (const q of openQs) {
+        const qBox = document.createElement('div');
+        qBox.className = 'round-card';
+        const badge = document.createElement('div');
+        badge.textContent = '来自成员，未经核实';
+        const qText = document.createElement('div');
+        qText.textContent = q.question || '';
+        const ansBtn = document.createElement('button');
+        ansBtn.type = 'button';
+        ansBtn.className = 'small-btn';
+        ansBtn.textContent = '回答此问题';
+        ansBtn.addEventListener('click', async () => {
+          if (typeof window.leaderApi.projectMemberAnswer !== 'function') return;
+          const res = await window.leaderApi.projectMemberAnswer({
+            scope: currentScope(),
+            questionId: q.questionId,
+            eventId: q.eventId || 'none',
+            questionRevision: q.questionRevision || 1,
+            answer: '已确认',
+            requestId: 'lans-' + Date.now().toString(36),
+          });
+          if (!res || !res.ok) statusHint.textContent = (res && res.detail) || (res && res.error) || '当前无法回答。';
+          else loadLeaderMemberView();
+        });
+        qBox.appendChild(badge);
+        qBox.appendChild(qText);
+        qBox.appendChild(ansBtn);
+        leaderMemberTasksList.appendChild(qBox);
+      }
+    } else if (leaderMemberTasksPanel) {
+      leaderMemberTasksPanel.style.display = 'none';
+    }
+  }
+
+  async function loadLeaderMemberView() {
+    if (currentSpaceId === 'casual' || typeof window.leaderApi.projectMemberReadView !== 'function') {
+      leaderMemberView = null;
+      leaderMemberBindingEpoch = null;
+      renderLeaderMemberPanel();
+      return;
+    }
+    try {
+      const res = await window.leaderApi.projectMemberReadView({ scope: currentScope(), view: 'both' });
+      if (res && res.ok) {
+        leaderMemberBindingEpoch = res.bindingEpoch ?? null;
+        leaderMemberView = res;
+      } else {
+        leaderMemberView = null;
+      }
+    } catch (_) {
+      leaderMemberView = null;
+    }
+    renderLeaderMemberPanel();
+  }
+
+  if (leaderCollabModeSelect) {
+    leaderCollabModeSelect.addEventListener('change', async () => {
+      if (typeof window.leaderApi.projectMemberSetMode !== 'function') return;
+      const modeRevision = leaderMemberView && typeof leaderMemberView.modeRevision === 'number' ? leaderMemberView.modeRevision : 0;
+      const res = await window.leaderApi.projectMemberSetMode({
+        scope: currentScope(),
+        mode: leaderCollabModeSelect.value,
+        modeRevision,
+        requestId: 'lmode-' + Date.now().toString(36),
+      });
+      if (!res || !res.ok) {
+        statusHint.textContent = (res && res.detail) || (res && res.error) || '切换模式失败。';
+        renderLeaderMemberPanel();
+      } else {
+        await loadLeaderMemberView();
+      }
+    });
+  }
+
+  if (leaderMemberConfirmBtn) {
+    leaderMemberConfirmBtn.addEventListener('click', async () => {
+      const card = leaderMemberView && leaderMemberView.pendingCard;
+      if (!card || typeof window.leaderApi.projectMemberConfirm !== 'function') return;
+      const res = await window.leaderApi.projectMemberConfirm({
+        scope: currentScope(),
+        planId: card.planId,
+        revision: card.revision,
+        expectedModeRevision: card.modeRevision,
+        requestId: 'lconf-' + Date.now().toString(36),
+      });
+      if (!res || !res.ok) statusHint.textContent = (res && res.detail) || (res && res.error) || '派发失败。';
+      else await loadLeaderMemberView();
+    });
+  }
+
+  if (typeof window.leaderApi.onProjectMemberEvent === 'function') {
+    window.leaderApi.onProjectMemberEvent((ev) => applyLeaderMemberEvent(ev));
+  }
+
+  if (typeof window.leaderApi.onSpaceSelected === 'function') {
+    window.leaderApi.onSpaceSelected((ev) => {
+      if (!ev || !ev.spaceId) return;
+      if (typeof ev.selectionRevision === 'number' && ev.selectionRevision < currentSelectionRevision) return;
+      currentSpaceId = ev.spaceId;
+      if (typeof ev.selectionRevision === 'number') currentSelectionRevision = ev.selectionRevision;
+      if (ev.space && ev.space.name) currentSpaceName = ev.space.name;
+      statusHint.textContent = '';
+      loadSnapshot(true).then(() => { checkProviders(); loadLeaderMemberView(); });
+    });
+  }
+
+  if (typeof window.leaderApi.onQuotaUpdate === 'function') {
+    window.leaderApi.onQuotaUpdate((dto) => {
+      if (dto && typeof dto === 'object') {
+        quotaSnapshot = dto;
+        refreshControls();
+      }
+    });
+  }
+
+  loadSnapshot(true).then(() => {
+    checkProviders();
+    loadQuota();
+    loadLeaderMemberView();
+  });
+</script>
+</body>
+</html>

@@ -1,0 +1,41 @@
+{
+  "mapBefore": {
+    "provider": "openai",
+    "reason": "需要联网核实最新信息。",
+    "mode": "web"
+  },
+  "casualFirst": {
+    "ms": 40957,
+    "provider": "openai",
+    "reason": "需要联网核实最新信息。",
+    "sourcesCount": 20,
+    "steps": [
+      "已压缩 4 条历史对话"
+    ],
+    "replyHead": "**11 月 24 日科技简报｜北京时间**\n\n- **黄仁勋重返英伟达。** 英伟达董事会于美国时间 23 日一致同意恢复黄仁勋的总裁、CEO 和董事职务，即刻生效。美联社 24 日报道，复职消息暂时缓解了市场担忧，公司董事会的独立调查仍"
+  },
+  "aProject": {
+    "ms": 1410,
+    "provider": "deepseek",
+    "reason": "需要联网核实最新信息。",
+    "steps": [
+      "项目群内已禁用联网模式（联网只在「闲聊」中使用），本次改走普通对话。"
+    ],
+    "replyHead": "我没联网，拿不到今天的科技新闻，也不编。你把新闻页面保存成文件或贴链接内容到桌面，我可以帮你读并概括。"
+  },
+  "casualSecond": {
+    "ms": 1422,
+    "provider": "deepseek",
+    "reason": "需要联网核实最新信息。",
+    "sourcesCount": 0,
+    "steps": [
+      "已压缩 4 条历史对话"
+    ],
+    "replyHead": "我不能联网，这轮拿不到今天的科技新闻，也没法核实来源。之前那些条目我无法确认是否真实，不建议当新闻用。你若把报道原文或链接内容贴给我，我可以帮你解读。"
+  },
+  "mapAfter": {
+    "provider": "deepseek",
+    "reason": "需要联网核实最新信息。",
+    "mode": "chat"
+  }
+}

@@ -1,0 +1,146 @@
+{
+  "selectB": "SELECTED",
+  "bHashBefore": "cf29af053397f3ce967db0f3ae7228c821a704cb535ff075ebfca70e34b54384  ./b-marker.txt",
+  "revBefore": 10,
+  "renameButtonRepro": {
+    "clicked": "CLICKED",
+    "pageErrors": [
+      "rejection:prompt() is not supported."
+    ],
+    "bNameAfterBrokenClick": "r7-proj-b"
+  },
+  "rename": {
+    "via": "window.api.spaceRename（按钮同款 IPC，因 prompt 不可用降级）",
+    "res": {
+      "ok": true,
+      "space": {
+        "spaceId": "spc-mwu8dj00-f3f5b463",
+        "name": "项目B-改名",
+        "isCasual": false,
+        "memberIds": [
+          "deepseek"
+        ],
+        "archived": false,
+        "busy": false,
+        "binding": {
+          "projectId": "46ad0e1ac896a434",
+          "displayPath": "~/Desktop/r7-proj-b",
+          "isGitRepo": false
+        },
+        "bindingStatus": "ok",
+        "bindingWarning": null,
+        "recoveryNotice": null,
+        "recoveryBlocked": false,
+        "recoveryDetail": null,
+        "createdAt": 1795496698224,
+        "updatedAt": 1795497236402
+      }
+    },
+    "bName": "项目B-改名",
+    "uiName": "r7-proj-b"
+  },
+  "archiveClick": "CLICKED",
+  "afterArchive": {
+    "selected": "casual",
+    "bArchived": true,
+    "bName": "项目B-改名",
+    "ui": {
+      "title": "闲聊",
+      "modeSubtitle": "五模型 · 自动分派",
+      "hint": "",
+      "resetDisabled": false,
+      "sendDisabled": false,
+      "boxPlaceholder": "说点什么…（Shift + Enter 换行）",
+      "spaces": [
+        {
+          "id": "casual",
+          "name": "闲聊",
+          "sub": "不绑目录",
+          "active": true,
+          "ops": []
+        },
+        {
+          "id": "spc-mwu8didt-e9286467",
+          "name": "r7-proj-a",
+          "sub": "r7-proj-a",
+          "active": false,
+          "ops": [
+            "改名",
+            "归档"
+          ]
+        }
+      ],
+      "archived": [
+        {
+          "name": "项目B-改名",
+          "btn": "恢复"
+        }
+      ],
+      "archivedWrapDisplay": "block",
+      "noticeBanner": "none|",
+      "members": [
+        {
+          "id": "deepseek",
+          "availability": "ready",
+          "selected": "false"
+        },
+        {
+          "id": "openai",
+          "availability": "ready",
+          "selected": "false"
+        },
+        {
+          "id": "kimi",
+          "availability": "ready",
+          "selected": "false"
+        },
+        {
+          "id": "gemini",
+          "availability": "ready",
+          "selected": "false"
+        },
+        {
+          "id": "doubao",
+          "availability": "ready",
+          "selected": "false"
+        }
+      ]
+    }
+  },
+  "bHashAfterArchive": "cf29af053397f3ce967db0f3ae7228c821a704cb535ff075ebfca70e34b54384  ./b-marker.txt",
+  "hashUnchanged": true,
+  "dirNameUnchanged": true,
+  "p33": {
+    "click": "CLICKED",
+    "spacesBefore": 3,
+    "spacesAfter": 3,
+    "bRestored": true,
+    "bSpaceIdSame": true,
+    "selected": "spc-mwu8dj00-f3f5b463",
+    "hint": ""
+  },
+  "bHistory": {
+    "group": [
+      {
+        "kind": "user",
+        "author": "user",
+        "text": "刚才的暗号是什么？只回答暗号本身；不知道就只回复「不知道」。"
+      },
+      {
+        "kind": "reply",
+        "author": "deepseek",
+        "text": "不知道"
+      }
+    ],
+    "single": [
+      {
+        "role": "user",
+        "text": "刚才的暗号是什么？只回答暗号本身；如果你不知道，就只回答「不知道」。"
+      },
+      {
+        "role": "assistant",
+        "text": "不知道"
+      }
+    ]
+  }
+}

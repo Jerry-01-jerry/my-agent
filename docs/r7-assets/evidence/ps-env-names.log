@@ -1,0 +1,62 @@
+13:03:22 pid=21391 ppid=21322 envCount=39 keyLike=[] names=BROWSER_USE_ACCESS_EXECUTOR_ID BROWSER_USE_ACCESS_PIPE_PATH BROWSER_USE_ACCESS_VERIFYING_IDENTITY CODEX_APP_TOOLS_PIPE_PATH CODEX_SAGE_BACKFILL_TRACKER_TAB_REUSE CODEX_SHELL CODEX_TASK_WORKSPACE_VERIFYING_IDENTITY CODEX_TECTONIC_PATH COMMAND_MODE DISABLE_AUTO_UPDATE FPATH HOME HOMEBREW_API_DOMAIN HOMEBREW_BOTTLE_DOMAIN HOMEBREW_CELLAR HOMEBREW_PIP_INDEX_URL HOMEBREW_PREFIX HOMEBREW_REPOSITORY INFOPATH LANG LOGNAME MallocNanoZone OLDPWD OSLogRateLimit PATH PNPM_HOME PWD SHELL SHLVL SSH_AUTH_SOCK TMPDIR USER XPC_FLAGS XPC_SERVICE_NAME ZSH_TMUX_AUTOSTART ZSH_TMUX_AUTOSTARTED _ __CFBundleIdentifier __CF_USER_TEXT_ENCODING 
+   cmd: /Users/a1/.codex/computer-use/Codex Computer Use.app/Contents/MacOS/SkyComputerUseService
+13:11:33 pid=37307 ppid=37282 envCount=7 keyLike=[] names=CODEX_MANAGED_BY_NPM CODEX_MANAGED_PACKAGE_ROOT HOME LANG PATH TMPDIR __CF_USER_TEXT_ENCODING 
+   cmd: /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex app-server --listen stdio://
+13:15:13 pid=38830 ppid=37282 envCount=6 keyLike=[] names=CODEX_MANAGED_BY_NPM CODEX_MANAGED_PACKAGE_ROOT HOME PATH __CF_USER_TEXT_ENCODING web_search 
+   cmd: /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable shell_tool --disable unified_exec -c web_search="disabled" -
+13:16:10 pid=39251 ppid= envCount=0 keyLike=[] names= 
+   cmd: 
+13:16:33 pid=39426 ppid=37282 envCount=7 keyLike=[] names=CODEX_MANAGED_BY_NPM CODEX_MANAGED_PACKAGE_ROOT HOME LANG PATH TMPDIR __CF_USER_TEXT_ENCODING 
+   cmd: /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex app-server --listen stdio://
+13:17:17 pid=39716 ppid=21322 envCount=38 keyLike=[] names=BROWSER_USE_ACCESS_EXECUTOR_ID BROWSER_USE_ACCESS_PIPE_PATH BROWSER_USE_ACCESS_VERIFYING_IDENTITY CODEX_APP_TOOLS_PIPE_PATH CODEX_SAGE_BACKFILL_TRACKER_TAB_REUSE CODEX_SHELL CODEX_TASK_WORKSPACE_VERIFYING_IDENTITY CODEX_TECTONIC_PATH COMMAND_MODE DISABLE_AUTO_UPDATE FPATH HOME HOMEBREW_API_DOMAIN HOMEBREW_BOTTLE_DOMAIN HOMEBREW_CELLAR HOMEBREW_PIP_INDEX_URL HOMEBREW_PREFIX HOMEBREW_REPOSITORY INFOPATH LANG LOGNAME MallocNanoZone OLDPWD OSLogRateLimit PATH PNPM_HOME PWD SHELL SHLVL SSH_AUTH_SOCK TMPDIR USER XPC_FLAGS XPC_SERVICE_NAME ZSH_TMUX_AUTOSTART ZSH_TMUX_AUTOSTARTED _ __CF_USER_TEXT_ENCODING 
+   cmd: /Users/a1/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/Codex Computer Use Installer.app/Contents/MacOS/Codex Computer Use Installer install
+13:17:25 pid=39840 ppid=37282 envCount=5 keyLike=[] names=CODEX_MANAGED_BY_NPM CODEX_MANAGED_PACKAGE_ROOT HOME PATH __CF_USER_TEXT_ENCODING 
+   cmd: /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex login status
+13:17:33 pid=39920 ppid=37282 envCount=2 keyLike=[] names=HOME PATH 
+   cmd: node /Users/a1/.npm-global/bin/codex login status
+13:21:12 pid=41534 ppid=37282 envCount=7 keyLike=[] names=CODEX_MANAGED_BY_NPM CODEX_MANAGED_PACKAGE_ROOT HOME LANG PATH TMPDIR __CF_USER_TEXT_ENCODING 
+   cmd: /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex app-server --listen stdio://
+13:26:32 pid=43987 ppid=37282 envCount=7 keyLike=[] names=CODEX_MANAGED_BY_NPM CODEX_MANAGED_PACKAGE_ROOT HOME LANG PATH TMPDIR __CF_USER_TEXT_ENCODING 
+   cmd: /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex app-server --listen stdio://
+13:27:58 pid=44611 ppid=37282 envCount=10 keyLike=[] names=CODEX_MANAGED_BY_NPM CODEX_MANAGED_PACKAGE_ROOT HOME LANG PATH TEMP TMP TMPDIR __CF_USER_TEXT_ENCODING web_search 
+   cmd: /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-only -C /Users/a1/Desktop/r7-proj-a --disable plugins --disable hooks --disable apps --disable multi_agent --disable view_image -c web_search="disabled" -
+13:28:13 pid=44755 ppid=44611 envCount=9 keyLike=[] names=CODEX_MANAGED_BY_NPM CODEX_MANAGED_PACKAGE_ROOT HOME LANG PATH TEMP TMP TMPDIR __CF_USER_TEXT_ENCODING 
+   cmd: /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex-code-mode-host --listen grpc+stdio://
+13:28:38 pid=44950 ppid=37282 envCount=7 keyLike=[] names=CODEX_MANAGED_BY_NPM CODEX_MANAGED_PACKAGE_ROOT HOME LANG PATH TMPDIR __CF_USER_TEXT_ENCODING 
+   cmd: /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex app-server --listen stdio://
+13:28:41 pid=44990 ppid=37282 envCount=10 keyLike=[] names=CODEX_MANAGED_BY_NPM CODEX_MANAGED_PACKAGE_ROOT HOME LANG PATH TEMP TMP TMPDIR __CF_USER_TEXT_ENCODING web_search 
+   cmd: /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox workspace-write -C /Users/a1/Desktop/r7-proj-a --disable plugins --disable hooks --disable apps --disable multi_agent --disable view_image -c web_search="disabled" -
+13:28:51 pid=45114 ppid=44990 envCount=9 keyLike=[] names=CODEX_MANAGED_BY_NPM CODEX_MANAGED_PACKAGE_ROOT HOME LANG PATH TEMP TMP TMPDIR __CF_USER_TEXT_ENCODING 
+   cmd: /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex-code-mode-host --listen grpc+stdio://
+13:29:33 pid=45464 ppid=37282 envCount=7 keyLike=[] names=CODEX_MANAGED_BY_NPM CODEX_MANAGED_PACKAGE_ROOT HOME LANG PATH TMPDIR __CF_USER_TEXT_ENCODING 
+   cmd: /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex app-server --listen stdio://
+13:36:33 pid=48281 ppid=37282 envCount=7 keyLike=[] names=CODEX_MANAGED_BY_NPM CODEX_MANAGED_PACKAGE_ROOT HOME LANG PATH TMPDIR __CF_USER_TEXT_ENCODING 
+   cmd: /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex app-server --listen stdio://
+13:39:14 pid=49354 ppid=37282 envCount=6 keyLike=[] names=CODEX_MANAGED_BY_NPM CODEX_MANAGED_PACKAGE_ROOT HOME PATH __CF_USER_TEXT_ENCODING web_search 
+   cmd: /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable shell_tool --disable unified_exec -c web_search="live" -
+13:39:25 pid=49472 ppid=49354 envCount=5 keyLike=[] names=CODEX_MANAGED_BY_NPM CODEX_MANAGED_PACKAGE_ROOT HOME PATH __CF_USER_TEXT_ENCODING 
+   cmd: /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex-code-mode-host --listen grpc+stdio://
+13:42:14 pid=50659 ppid=50640 envCount=7 keyLike=[] names=CODEX_MANAGED_BY_NPM CODEX_MANAGED_PACKAGE_ROOT HOME LANG PATH TMPDIR __CF_USER_TEXT_ENCODING 
+   cmd: /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex app-server --listen stdio://
+13:42:14 pid=50661 ppid=50640 envCount=2 keyLike=[] names=HOME PATH 
+   cmd: node /Users/a1/.npm-global/bin/codex login status
+13:42:31 pid=50839 ppid=50640 envCount=5 keyLike=[] names=CODEX_MANAGED_BY_NPM CODEX_MANAGED_PACKAGE_ROOT HOME PATH __CF_USER_TEXT_ENCODING 
+   cmd: /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex login status
+13:42:33 pid=50871 ppid=50640 envCount=6 keyLike=[] names=CODEX_MANAGED_BY_NPM CODEX_MANAGED_PACKAGE_ROOT HOME PATH __CF_USER_TEXT_ENCODING web_search 
+   cmd: /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable shell_tool --disable unified_exec -c web_search="live" -
+13:42:45 pid=51003 ppid=50871 envCount=5 keyLike=[] names=CODEX_MANAGED_BY_NPM CODEX_MANAGED_PACKAGE_ROOT HOME PATH __CF_USER_TEXT_ENCODING 
+   cmd: /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex-code-mode-host --listen grpc+stdio://
+13:47:15 pid=52881 ppid=50640 envCount=7 keyLike=[] names=CODEX_MANAGED_BY_NPM CODEX_MANAGED_PACKAGE_ROOT HOME LANG PATH TMPDIR __CF_USER_TEXT_ENCODING 
+   cmd: /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex app-server --listen stdio://
+13:52:14 pid=55057 ppid=50640 envCount=7 keyLike=[] names=CODEX_MANAGED_BY_NPM CODEX_MANAGED_PACKAGE_ROOT HOME LANG PATH TMPDIR __CF_USER_TEXT_ENCODING 
+   cmd: /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex app-server --listen stdio://
+13:57:34 pid=57205 ppid=50640 envCount=6 keyLike=[] names=CODEX_MANAGED_BY_NPM CODEX_MANAGED_PACKAGE_ROOT HOME PATH __CF_USER_TEXT_ENCODING web_search 
+   cmd: /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable shell_tool --disable unified_exec -c web_search="disabled" -
+13:58:16 pid=57527 ppid=50640 envCount=6 keyLike=[] names=CODEX_MANAGED_BY_NPM CODEX_MANAGED_PACKAGE_ROOT HOME PATH __CF_USER_TEXT_ENCODING web_search 
+   cmd: /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable shell_tool --disable unified_exec -c web_search="disabled" -
+13:58:39 pid=57723 ppid=50640 envCount=6 keyLike=[] names=CODEX_MANAGED_BY_NPM CODEX_MANAGED_PACKAGE_ROOT HOME PATH __CF_USER_TEXT_ENCODING web_search 
+   cmd: /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable shell_tool --disable unified_exec -c web_search="disabled" -
+13:58:58 pid=57887 ppid=50640 envCount=6 keyLike=[] names=CODEX_MANAGED_BY_NPM CODEX_MANAGED_PACKAGE_ROOT HOME PATH __CF_USER_TEXT_ENCODING web_search 
+   cmd: /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable shell_tool --disable unified_exec -c web_search="disabled" -
+14:01:48 pid=59019 ppid= envCount=0 keyLike=[] names= 
+   cmd: 

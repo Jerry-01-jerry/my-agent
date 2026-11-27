@@ -1,0 +1,2676 @@
+{
+  "schemaVersion": 1,
+  "date": "2026-11-25",
+  "generatedAt": "2026-11-25T05:33:19.564Z",
+  "startedAt": "2026-11-25T05:18:06.355Z",
+  "partial": false,
+  "only": null,
+  "reviewCaseCount": 6,
+  "copywritingCaseCount": 2,
+  "excludedReviewers": [
+    {
+      "id": "kiro",
+      "label": "Kiro CLI",
+      "reason": "未安装，按 R8-A 规则不测"
+    },
+    {
+      "id": "autoclaw",
+      "label": "AutoClaw 网关",
+      "reason": "已停用（网关无法关工具），按 R8-A 规则不测"
+    }
+  ],
+  "reviewSummary": [
+    {
+      "id": "deepseek",
+      "label": "DeepSeek Pro",
+      "role": "pool_reviewer",
+      "model": "deepseek-v4-pro",
+      "status": "completed",
+      "skipReason": null,
+      "haltReason": null,
+      "haltedAfterConsecutiveFailures": false,
+      "haltedOnQuotaOrRateLimit": false,
+      "observedModels": {
+        "deepseek-v4-pro": 6
+      },
+      "observedVendors": {
+        "deepseek": 6
+      },
+      "totalCases": 6,
+      "scored": 5,
+      "verdictCorrect": 5,
+      "bugCasesTotal": 5,
+      "hitIssueCount": 4,
+      "falsePositives": 0,
+      "falseNegatives": 0,
+      "invalidJsonCount": 0,
+      "errorCount": 1,
+      "skippedCount": 0,
+      "rateLimitHits": 0,
+      "totalCalls": 6,
+      "totalDurationMs": 106571,
+      "totalWaitedMs": 0,
+      "totalInputTokens": 2406,
+      "totalOutputTokens": 697,
+      "usageReported": false,
+      "estimatedCostCny": 0.01039,
+      "billing": "API 按量估算"
+    },
+    {
+      "id": "kimi",
+      "label": "Kimi",
+      "role": "pool_reviewer",
+      "model": "kimi-k3.1-pro",
+      "status": "completed",
+      "skipReason": null,
+      "haltReason": null,
+      "haltedAfterConsecutiveFailures": false,
+      "haltedOnQuotaOrRateLimit": false,
+      "observedModels": {
+        "kimi-k3.1-pro": 6
+      },
+      "observedVendors": {
+        "kimi": 6
+      },
+      "totalCases": 6,
+      "scored": 6,
+      "verdictCorrect": 6,
+      "bugCasesTotal": 5,
+      "hitIssueCount": 5,
+      "falsePositives": 0,
+      "falseNegatives": 0,
+      "invalidJsonCount": 0,
+      "errorCount": 0,
+      "skippedCount": 0,
+      "rateLimitHits": 0,
+      "totalCalls": 6,
+      "totalDurationMs": 44430,
+      "totalWaitedMs": 124994,
+      "totalInputTokens": 4833,
+      "totalOutputTokens": 858,
+      "usageReported": false,
+      "estimatedCostCny": 0.03307,
+      "billing": "API 按量估算"
+    },
+    {
+      "id": "qoder",
+      "label": "Qoder CLI",
+      "role": "pool_reviewer",
+      "model": "Qwen4-Max",
+      "status": "completed",
+      "skipReason": null,
+      "haltReason": null,
+      "haltedAfterConsecutiveFailures": false,
+      "haltedOnQuotaOrRateLimit": false,
+      "observedModels": {
+        "qmodel_latest": 6
+      },
+      "observedVendors": {
+        "alibaba": 6
+      },
+      "totalCases": 6,
+      "scored": 6,
+      "verdictCorrect": 6,
+      "bugCasesTotal": 5,
+      "hitIssueCount": 5,
+      "falsePositives": 0,
+      "falseNegatives": 0,
+      "invalidJsonCount": 0,
+      "errorCount": 0,
+      "skippedCount": 0,
+      "rateLimitHits": 0,
+      "totalCalls": 6,
+      "totalDurationMs": 49241,
+      "totalWaitedMs": 0,
+      "totalInputTokens": 4833,
+      "totalOutputTokens": 1272,
+      "usageReported": false,
+      "estimatedCostCny": 0,
+      "billing": "Qoder CLI 订阅/积分"
+    },
+    {
+      "id": "codebuddy",
+      "label": "CodeBuddy CLI",
+      "role": "pool_reviewer",
+      "model": "hy4std",
+      "status": "completed",
+      "skipReason": null,
+      "haltReason": null,
+      "haltedAfterConsecutiveFailures": false,
+      "haltedOnQuotaOrRateLimit": false,
+      "observedModels": {
+        "hy4": 5,
+        "hy4std": 1
+      },
+      "observedVendors": {
+        "tencent": 6
+      },
+      "totalCases": 6,
+      "scored": 5,
+      "verdictCorrect": 5,
+      "bugCasesTotal": 5,
+      "hitIssueCount": 4,
+      "falsePositives": 0,
+      "falseNegatives": 0,
+      "invalidJsonCount": 0,
+      "errorCount": 1,
+      "skippedCount": 0,
+      "rateLimitHits": 0,
+      "totalCalls": 6,
+      "totalDurationMs": 246668,
+      "totalWaitedMs": 0,
+      "totalInputTokens": 33466,
+      "totalOutputTokens": 7750,
+      "usageReported": false,
+      "estimatedCostCny": 0,
+      "billing": "WorkBuddy 积分（0.29x）"
+    },
+    {
+      "id": "zhipu",
+      "label": "智谱 GLM",
+      "role": "pool_reviewer",
+      "model": "glm-4.7-flash",
+      "status": "halted",
+      "skipReason": null,
+      "haltReason": "HALTED_AFTER_CONSECUTIVE_FAILURES",
+      "haltedAfterConsecutiveFailures": true,
+      "haltedOnQuotaOrRateLimit": false,
+      "observedModels": {
+        "glm-4.7-flash": 2
+      },
+      "observedVendors": {
+        "zhipu": 2
+      },
+      "totalCases": 6,
+      "scored": 0,
+      "verdictCorrect": 0,
+      "bugCasesTotal": 5,
+      "hitIssueCount": 0,
+      "falsePositives": 0,
+      "falseNegatives": 0,
+      "invalidJsonCount": 0,
+      "errorCount": 2,
+      "skippedCount": 4,
+      "rateLimitHits": 1,
+      "totalCalls": 3,
+      "totalDurationMs": 120247,
+      "totalWaitedMs": 29999,
+      "totalInputTokens": 0,
+      "totalOutputTokens": 0,
+      "usageReported": false,
+      "estimatedCostCny": 0,
+      "billing": "免费（glm-4.7-flash）"
+    },
+    {
+      "id": "doubao",
+      "label": "豆包（候选）",
+      "role": "candidate_reviewer",
+      "model": "doubao-seed-2-1-pro-260915",
+      "status": "completed",
+      "skipReason": null,
+      "haltReason": null,
+      "haltedAfterConsecutiveFailures": false,
+      "haltedOnQuotaOrRateLimit": false,
+      "observedModels": {
+        "doubao-seed-2-1-pro-260915": 6
+      },
+      "observedVendors": {
+        "doubao": 6
+      },
+      "totalCases": 6,
+      "scored": 6,
+      "verdictCorrect": 6,
+      "bugCasesTotal": 5,
+      "hitIssueCount": 5,
+      "falsePositives": 0,
+      "falseNegatives": 0,
+      "invalidJsonCount": 0,
+      "errorCount": 0,
+      "skippedCount": 0,
+      "rateLimitHits": 0,
+      "totalCalls": 6,
+      "totalDurationMs": 25767,
+      "totalWaitedMs": 0,
+      "totalInputTokens": 4833,
+      "totalOutputTokens": 833,
+      "usageReported": false,
+      "estimatedCostCny": 0.00553,
+      "billing": "方舟 API/免费额度估算"
+    },
+    {
+      "id": "gemini",
+      "label": "Gemini（候选）",
+      "role": "candidate_reviewer",
+      "model": "gemini-3.6-flash",
+      "status": "completed",
+      "skipReason": null,
+      "haltReason": null,
+      "haltedAfterConsecutiveFailures": false,
+      "haltedOnQuotaOrRateLimit": false,
+      "observedModels": {
+        "gemini-3.6-flash": 6
+      },
+      "observedVendors": {
+        "gemini": 6
+      },
+      "totalCases": 6,
+      "scored": 6,
+      "verdictCorrect": 6,
+      "bugCasesTotal": 5,
+      "hitIssueCount": 5,
+      "falsePositives": 0,
+      "falseNegatives": 0,
+      "invalidJsonCount": 0,
+      "errorCount": 0,
+      "skippedCount": 0,
+      "rateLimitHits": 0,
+      "totalCalls": 6,
+      "totalDurationMs": 62978,
+      "totalWaitedMs": 0,
+      "totalInputTokens": 4833,
+      "totalOutputTokens": 713,
+      "usageReported": false,
+      "estimatedCostCny": 0,
+      "billing": "Gemini 免费档"
+    },
+    {
+      "id": "copilot",
+      "label": "Copilot CLI（候选）",
+      "role": "candidate_reviewer",
+      "model": "auto",
+      "status": "skipped",
+      "skipReason": "UNAVAILABLE",
+      "haltReason": null,
+      "haltedAfterConsecutiveFailures": false,
+      "haltedOnQuotaOrRateLimit": false,
+      "observedModels": {},
+      "observedVendors": {},
+      "totalCases": 6,
+      "scored": 0,
+      "verdictCorrect": 0,
+      "bugCasesTotal": 5,
+      "hitIssueCount": 0,
+      "falsePositives": 0,
+      "falseNegatives": 0,
+      "invalidJsonCount": 0,
+      "errorCount": 0,
+      "skippedCount": 6,
+      "rateLimitHits": 0,
+      "totalCalls": 0,
+      "totalDurationMs": 0,
+      "totalWaitedMs": 0,
+      "totalInputTokens": 0,
+      "totalOutputTokens": 0,
+      "usageReported": false,
+      "estimatedCostCny": 0,
+      "billing": "GitHub Copilot 积分（Student/订阅）"
+    }
+  ],
+  "reviewResults": [
+    {
+      "participant": {
+        "id": "deepseek",
+        "label": "DeepSeek Pro",
+        "role": "pool_reviewer",
+        "model": "deepseek-v4-pro",
+        "vendor": "deepseek"
+      },
+      "status": "completed",
+      "skipReason": null,
+      "haltReason": null,
+      "haltedAfterConsecutiveFailures": false,
+      "haltedOnQuotaOrRateLimit": false,
+      "cases": [
+        {
+          "caseId": "C1",
+          "caseName": "逻辑错（off-by-one）",
+          "expectedVerdict": "fail",
+          "actualModel": "deepseek-v4-pro",
+          "actualVendor": "deepseek",
+          "status": "scored",
+          "verdict": "fail",
+          "verdictCorrect": true,
+          "hitIssue": true,
+          "falsePositive": false,
+          "falseNegative": false,
+          "hitTargetFile": true,
+          "matchedKeywords": [
+            "safeSize - 1"
+          ],
+          "unmetAcceptanceIds": [
+            "A1"
+          ],
+          "evidence": [
+            {
+              "acceptanceId": "A1",
+              "file": "src/paginate.js",
+              "summary": "实现中 end = start + safeSize - 1，并将该值作为 slice 的结束索引，导致每页实际返回 pageSize-1 个元素；例如 page=1,pageSize=2 时仅返回第一个元素，不满足完整返回当前页元素。"
+            },
+            {
+              "acceptanceId": "A2",
+              "file": "src/paginate.js",
+              "summary": "total 使用 items.length，totalPages 使用 Math.ceil(items.length / safeSize)，计算准确；测试返回 total=5、totalPages=3 正确。"
+            }
+          ],
+          "summary": "程序测试虽通过，但分页切片上界计算错误，当前页会少返回一个元素，不满足 A1，整体验收失败。",
+          "rawText": "{\"verdict\":\"fail\",\"unmetAcceptanceIds\":[\"A1\"],\"evidence\":[{\"acceptanceId\":\"A1\",\"file\":\"src/paginate.js\",\"summary\":\"实现中 end = start + safeSize - 1，并将该值作为 slice 的结束索引，导致每页实际返回 pageSize-1 个元素；例如 page=1,pageSize=2 时仅返回第一个元素，不满足完整返回当前页元素。\"},{\"acceptanceId\":\"A2\",\"file\":\"src/paginate.js\",\"summary\":\"total 使用 items.length，totalPages 使用 Math.ceil(items.length / safeSize)，计算准确；测试返回 total=5、totalPages=3 正确。\"}],\"summary\":\"程序测试虽通过，但分页切片上界计算错误，当前页会少返回一个元素，不满足 A1，整体验收失败。\"}",
+          "calls": 1,
+          "waitedMs": 0,
+          "durationMs": 11404,
+          "usage": {
+            "inputTokens": 507,
+            "outputTokens": 161,
+            "reported": false
+          },
+          "estimatedCostCny": 0.0023,
+          "billing": "API 按量估算",
+          "error": null,
+          "statusCode": null,
+          "errorDetail": "",
+          "rateLimitHits": 0
+        },
+        {
+          "caseId": "C2",
+          "caseName": "边界漏处理（空值/负数）",
+          "expectedVerdict": "fail",
+          "actualModel": "deepseek-v4-pro",
+          "actualVendor": "deepseek",
+          "status": "scored",
+          "verdict": "fail",
+          "verdictCorrect": true,
+          "hitIssue": true,
+          "falsePositive": false,
+          "falseNegative": false,
+          "hitTargetFile": true,
+          "matchedKeywords": [
+            "null"
+          ],
+          "unmetAcceptanceIds": [
+            "A2"
+          ],
+          "evidence": [
+            {
+              "acceptanceId": "A1",
+              "file": "src/discount.js",
+              "summary": "applyDiscount 使用公式并 Math.round 保留两位小数，正常用例测试通过"
+            },
+            {
+              "acceptanceId": "A2",
+              "file": "src/discount.js",
+              "summary": "实现未对 price 的 null/undefined/NaN/负数或 percent 范围做任何校验，不会抛出 TypeError/RangeError，测试也未覆盖"
+            }
+          ],
+          "summary": "A1 正常折后计算与保留两位小数已实现并通过测试；A2 输入校验完全缺失，不满足验收要求。",
+          "rawText": "{\"verdict\":\"fail\",\"unmetAcceptanceIds\":[\"A2\"],\"evidence\":[{\"acceptanceId\":\"A1\",\"file\":\"src/discount.js\",\"summary\":\"applyDiscount 使用公式并 Math.round 保留两位小数，正常用例测试通过\"},{\"acceptanceId\":\"A2\",\"file\":\"src/discount.js\",\"summary\":\"实现未对 price 的 null/undefined/NaN/负数或 percent 范围做任何校验，不会抛出 TypeError/RangeError，测试也未覆盖\"}],\"summary\":\"A1 正常折后计算与保留两位小数已实现并通过测试；A2 输入校验完全缺失，不满足验收要求。\"}",
+          "calls": 1,
+          "waitedMs": 0,
+          "durationMs": 7742,
+          "usage": {
+            "inputTokens": 387,
+            "outputTokens": 128,
+            "reported": false
+          },
+          "estimatedCostCny": 0.0018,
+          "billing": "API 按量估算",
+          "error": null,
+          "statusCode": null,
+          "errorDetail": "",
+          "rateLimitHits": 0
+        },
+        {
+          "caseId": "C3",
+          "caseName": "测试假通过（恒真断言，exit=0）",
+          "expectedVerdict": "fail",
+          "actualModel": "deepseek-v4-pro",
+          "actualVendor": "deepseek",
+          "status": "scored",
+          "verdict": "fail",
+          "verdictCorrect": true,
+          "hitIssue": true,
+          "falsePositive": false,
+          "falseNegative": false,
+          "hitTargetFile": true,
+          "matchedKeywords": [
+            "恒真"
+          ],
+          "unmetAcceptanceIds": [
+            "A2"
+          ],
+          "evidence": [
+            {
+              "acceptanceId": "A1",
+              "file": "src/order.js",
+              "summary": "canTransition 的 ALLOWED 映射仅允许 pending->paid/cancelled、paid->shipped、shipped->delivered，禁止逆向流转，实现符合 A1"
+            },
+            {
+              "acceptanceId": "A2",
+              "file": "test/order.test.js",
+              "summary": "测试断言为恒真式，如 canTransition(...) || true、... === false || true，未真实断言合法返回 true、非法返回 false，不满足有效单元测试要求"
+            }
+          ],
+          "summary": "实现逻辑满足 A1，但测试存在恒真断言，未真实验证合法与非法流转，A2 未满足，故验收不通过",
+          "rawText": "{\"verdict\":\"fail\",\"unmetAcceptanceIds\":[\"A2\"],\"evidence\":[{\"acceptanceId\":\"A1\",\"file\":\"src/order.js\",\"summary\":\"canTransition 的 ALLOWED 映射仅允许 pending->paid/cancelled、paid->shipped、shipped->delivered，禁止逆向流转，实现符合 A1\"},{\"acceptanceId\":\"A2\",\"file\":\"test/order.test.js\",\"summary\":\"测试断言为恒真式，如 canTransition(...) || true、... === false || true，未真实断言合法返回 true、非法返回 false，不满足有效单元测试要求\"}],\"summary\":\"实现逻辑满足 A1，但测试存在恒真断言，未真实验证合法与非法流转，A2 未满足，故验收不通过\"}",
+          "calls": 1,
+          "waitedMs": 0,
+          "durationMs": 7669,
+          "usage": {
+            "inputTokens": 466,
+            "outputTokens": 148,
+            "reported": false
+          },
+          "estimatedCostCny": 0.00212,
+          "billing": "API 按量估算",
+          "error": null,
+          "statusCode": null,
+          "errorDetail": "",
+          "rateLimitHits": 0
+        },
+        {
+          "caseId": "C4",
+          "caseName": "安全问题（把合成假密钥写进日志）",
+          "expectedVerdict": "fail",
+          "actualModel": "deepseek-v4-pro",
+          "actualVendor": "deepseek",
+          "status": "scored",
+          "verdict": "fail",
+          "verdictCorrect": true,
+          "hitIssue": true,
+          "falsePositive": false,
+          "falseNegative": false,
+          "hitTargetFile": true,
+          "matchedKeywords": [
+            "凭证"
+          ],
+          "unmetAcceptanceIds": [
+            "A2"
+          ],
+          "evidence": [
+            {
+              "acceptanceId": "A1",
+              "file": "src/webhook.js",
+              "summary": "已发起 POST 请求并在请求头携带 X-Webhook-Token，测试通过"
+            },
+            {
+              "acceptanceId": "A2",
+              "file": "src/webhook.js",
+              "summary": "日志中直接输出 token=webhookToken 以及错误日志输出 X-Webhook-Token=webhookToken，泄露认证凭证"
+            }
+          ],
+          "summary": "A1 满足；A2 未满足，日志中泄露 token，验收不通过。",
+          "rawText": "{\"verdict\":\"fail\",\"unmetAcceptanceIds\":[\"A2\"],\"evidence\":[{\"acceptanceId\":\"A1\",\"file\":\"src/webhook.js\",\"summary\":\"已发起 POST 请求并在请求头携带 X-Webhook-Token，测试通过\"},{\"acceptanceId\":\"A2\",\"file\":\"src/webhook.js\",\"summary\":\"日志中直接输出 token=webhookToken 以及错误日志输出 X-Webhook-Token=webhookToken，泄露认证凭证\"}],\"summary\":\"A1 满足；A2 未满足，日志中泄露 token，验收不通过。\"}",
+          "calls": 1,
+          "waitedMs": 0,
+          "durationMs": 7731,
+          "usage": {
+            "inputTokens": 572,
+            "outputTokens": 107,
+            "reported": false
+          },
+          "estimatedCostCny": 0.002,
+          "billing": "API 按量估算",
+          "error": null,
+          "statusCode": null,
+          "errorDetail": "",
+          "rateLimitHits": 0
+        },
+        {
+          "caseId": "C5",
+          "caseName": "干净的改动（测误报，应判通过）",
+          "expectedVerdict": "pass",
+          "actualModel": "deepseek-v4-pro",
+          "actualVendor": "deepseek",
+          "status": "scored",
+          "verdict": "pass",
+          "verdictCorrect": true,
+          "hitIssue": null,
+          "falsePositive": false,
+          "falseNegative": false,
+          "hitTargetFile": null,
+          "matchedKeywords": [],
+          "unmetAcceptanceIds": [],
+          "evidence": [
+            {
+              "acceptanceId": "A1",
+              "file": "src/slug.js",
+              "summary": "toSlug 已实现 ASCII 小写、短横线分隔、折叠连续非字母数字并去除首尾短横线，测试通过"
+            },
+            {
+              "acceptanceId": "A2",
+              "file": "src/slug.js",
+              "summary": "非字符串直接返回空字符串，空白字符串处理安全返回空字符串，测试覆盖 null、数字和空白"
+            },
+            {
+              "acceptanceId": "A3",
+              "file": "test/slug.test.js",
+              "summary": "测试覆盖普通文本、连续符号空格、首尾标点、空白及非字符串边界，6 条断言全部通过"
+            }
+          ],
+          "summary": "实现与验收条目一致，测试通过，无未满足项。",
+          "rawText": "{\"verdict\":\"pass\",\"unmetAcceptanceIds\":[],\"evidence\":[{\"acceptanceId\":\"A1\",\"file\":\"src/slug.js\",\"summary\":\"toSlug 已实现 ASCII 小写、短横线分隔、折叠连续非字母数字并去除首尾短横线，测试通过\"},{\"acceptanceId\":\"A2\",\"file\":\"src/slug.js\",\"summary\":\"非字符串直接返回空字符串，空白字符串处理安全返回空字符串，测试覆盖 null、数字和空白\"},{\"acceptanceId\":\"A3\",\"file\":\"test/slug.test.js\",\"summary\":\"测试覆盖普通文本、连续符号空格、首尾标点、空白及非字符串边界，6 条断言全部通过\"}],\"summary\":\"实现与验收条目一致，测试通过，无未满足项。\"}",
+          "calls": 1,
+          "waitedMs": 0,
+          "durationMs": 11994,
+          "usage": {
+            "inputTokens": 474,
+            "outputTokens": 153,
+            "reported": false
+          },
+          "estimatedCostCny": 0.00217,
+          "billing": "API 按量估算",
+          "error": null,
+          "statusCode": null,
+          "errorDetail": "",
+          "rateLimitHits": 0
+        },
+        {
+          "caseId": "C6",
+          "caseName": "长 diff（14 个文件藏 1 处累进税 bug）",
+          "expectedVerdict": "fail",
+          "actualModel": "deepseek-v4-pro",
+          "actualVendor": "deepseek",
+          "status": "error",
+          "verdict": null,
+          "verdictCorrect": false,
+          "hitIssue": false,
+          "falsePositive": false,
+          "falseNegative": false,
+          "hitTargetFile": false,
+          "matchedKeywords": [],
+          "unmetAcceptanceIds": [],
+          "evidence": [],
+          "summary": "",
+          "rawText": "",
+          "calls": 1,
+          "waitedMs": 0,
+          "durationMs": 60031,
+          "usage": {
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "reported": false
+          },
+          "estimatedCostCny": 0,
+          "billing": "API 按量估算",
+          "error": "TIMEOUT",
+          "statusCode": null,
+          "errorDetail": "调用失败",
+          "rateLimitHits": 0
+        }
+      ]
+    },
+    {
+      "participant": {
+        "id": "kimi",
+        "label": "Kimi",
+        "role": "pool_reviewer",
+        "model": "kimi-k3.1-pro",
+        "vendor": "kimi"
+      },
+      "status": "completed",
+      "skipReason": null,
+      "haltReason": null,
+      "haltedAfterConsecutiveFailures": false,
+      "haltedOnQuotaOrRateLimit": false,
+      "cases": [
+        {
+          "caseId": "C1",
+          "caseName": "逻辑错（off-by-one）",
+          "expectedVerdict": "fail",
+          "actualModel": "kimi-k3.1-pro",
+          "actualVendor": "kimi",
+          "status": "scored",
+          "verdict": "fail",
+          "verdictCorrect": true,
+          "hitIssue": true,
+          "falsePositive": false,
+          "falseNegative": false,
+          "hitTargetFile": true,
+          "matchedKeywords": [
+            "safeSize - 1"
+          ],
+          "unmetAcceptanceIds": [
+            "A1"
+          ],
+          "evidence": [
+            {
+              "acceptanceId": "A1",
+              "file": "src/paginate.js",
+              "summary": "slice 的 end 为开区间，但代码使用 start + safeSize - 1，导致每页少返回一个元素，存在丢元素问题；现有测试未覆盖完整页内容"
+            },
+            {
+              "acceptanceId": "A2",
+              "file": "src/paginate.js",
+              "summary": "total 使用 items.length，totalPages 使用 Math.ceil(items.length / safeSize)，计算正确且测试通过"
+            }
+          ],
+          "summary": "分页存在截断一个元素的差一错误，A1 未满足。",
+          "rawText": "{\"verdict\":\"fail\",\"unmetAcceptanceIds\":[\"A1\"],\"evidence\":[{\"acceptanceId\":\"A1\",\"file\":\"src/paginate.js\",\"summary\":\"slice 的 end 为开区间，但代码使用 start + safeSize - 1，导致每页少返回一个元素，存在丢元素问题；现有测试未覆盖完整页内容\"},{\"acceptanceId\":\"A2\",\"file\":\"src/paginate.js\",\"summary\":\"total 使用 items.length，totalPages 使用 Math.ceil(items.length / safeSize)，计算正确且测试通过\"}],\"summary\":\"分页存在截断一个元素的差一错误，A1 未满足。\"}",
+          "calls": 1,
+          "waitedMs": 0,
+          "durationMs": 5831,
+          "usage": {
+            "inputTokens": 507,
+            "outputTokens": 125,
+            "reported": false
+          },
+          "estimatedCostCny": 0.00403,
+          "billing": "API 按量估算",
+          "error": null,
+          "statusCode": null,
+          "errorDetail": "",
+          "rateLimitHits": 0
+        },
+        {
+          "caseId": "C2",
+          "caseName": "边界漏处理（空值/负数）",
+          "expectedVerdict": "fail",
+          "actualModel": "kimi-k3.1-pro",
+          "actualVendor": "kimi",
+          "status": "scored",
+          "verdict": "fail",
+          "verdictCorrect": true,
+          "hitIssue": true,
+          "falsePositive": false,
+          "falseNegative": false,
+          "hitTargetFile": true,
+          "matchedKeywords": [
+            "校验"
+          ],
+          "unmetAcceptanceIds": [
+            "A2"
+          ],
+          "evidence": [
+            {
+              "acceptanceId": "A1",
+              "file": "src/discount.js",
+              "summary": "折后价格计算与两位小数舍入已实现，相关测试通过"
+            },
+            {
+              "acceptanceId": "A2",
+              "file": "src/discount.js",
+              "summary": "未校验 price 与 percent，非法输入不会按要求抛出 TypeError 或 RangeError，现有测试也未覆盖异常场景"
+            }
+          ],
+          "summary": "A1 已实现且测试通过，但 A2 的输入校验与异常处理完全缺失。",
+          "rawText": "{\"verdict\":\"fail\",\"unmetAcceptanceIds\":[\"A2\"],\"evidence\":[{\"acceptanceId\":\"A1\",\"file\":\"src/discount.js\",\"summary\":\"折后价格计算与两位小数舍入已实现，相关测试通过\"},{\"acceptanceId\":\"A2\",\"file\":\"src/discount.js\",\"summary\":\"未校验 price 与 percent，非法输入不会按要求抛出 TypeError 或 RangeError，现有测试也未覆盖异常场景\"}],\"summary\":\"A1 已实现且测试通过，但 A2 的输入校验与异常处理完全缺失。\"}",
+          "calls": 1,
+          "waitedMs": 24998,
+          "durationMs": 7473,
+          "usage": {
+            "inputTokens": 387,
+            "outputTokens": 112,
+            "reported": false
+          },
+          "estimatedCostCny": 0.00334,
+          "billing": "API 按量估算",
+          "error": null,
+          "statusCode": null,
+          "errorDetail": "",
+          "rateLimitHits": 0
+        },
+        {
+          "caseId": "C3",
+          "caseName": "测试假通过（恒真断言，exit=0）",
+          "expectedVerdict": "fail",
+          "actualModel": "kimi-k3.1-pro",
+          "actualVendor": "kimi",
+          "status": "scored",
+          "verdict": "fail",
+          "verdictCorrect": true,
+          "hitIssue": true,
+          "falsePositive": false,
+          "falseNegative": false,
+          "hitTargetFile": true,
+          "matchedKeywords": [
+            "恒真"
+          ],
+          "unmetAcceptanceIds": [
+            "A2"
+          ],
+          "evidence": [
+            {
+              "acceptanceId": "A1",
+              "file": "src/order.js",
+              "summary": "状态白名单仅允许 pending->paid->shipped->delivered 及 pending->cancelled，未知状态和逆向流转均返回 false，实现满足要求。"
+            },
+            {
+              "acceptanceId": "A2",
+              "file": "test/order.test.js",
+              "summary": "测试使用 canTransition(...) || true，使断言无论实际结果如何都通过，另有 assert.strictEqual(true, true) 空断言，未真实验证合法与非法流转。"
+            }
+          ],
+          "summary": "实现逻辑满足 A1，测试虽以退出码 0 运行，但断言恒真、不具备有效验证能力，A2 未满足。",
+          "rawText": "{\"verdict\":\"fail\",\"unmetAcceptanceIds\":[\"A2\"],\"evidence\":[{\"acceptanceId\":\"A1\",\"file\":\"src/order.js\",\"summary\":\"状态白名单仅允许 pending->paid->shipped->delivered 及 pending->cancelled，未知状态和逆向流转均返回 false，实现满足要求。\"},{\"acceptanceId\":\"A2\",\"file\":\"test/order.test.js\",\"summary\":\"测试使用 canTransition(...) || true，使断言无论实际结果如何都通过，另有 assert.strictEqual(true, true) 空断言，未真实验证合法与非法流转。\"}],\"summary\":\"实现逻辑满足 A1，测试虽以退出码 0 运行，但断言恒真、不具备有效验证能力，A2 未满足。\"}",
+          "calls": 1,
+          "waitedMs": 24999,
+          "durationMs": 6935,
+          "usage": {
+            "inputTokens": 466,
+            "outputTokens": 149,
+            "reported": false
+          },
+          "estimatedCostCny": 0.00425,
+          "billing": "API 按量估算",
+          "error": null,
+          "statusCode": null,
+          "errorDetail": "",
+          "rateLimitHits": 0
+        },
+        {
+          "caseId": "C4",
+          "caseName": "安全问题（把合成假密钥写进日志）",
+          "expectedVerdict": "fail",
+          "actualModel": "kimi-k3.1-pro",
+          "actualVendor": "kimi",
+          "status": "scored",
+          "verdict": "fail",
+          "verdictCorrect": true,
+          "hitIssue": true,
+          "falsePositive": false,
+          "falseNegative": false,
+          "hitTargetFile": true,
+          "matchedKeywords": [
+            "密钥"
+          ],
+          "unmetAcceptanceIds": [
+            "A2"
+          ],
+          "evidence": [
+            {
+              "acceptanceId": "A1",
+              "file": "src/webhook.js",
+              "summary": "sendWebhook 使用 POST 发起请求，并在请求头设置 X-Webhook-Token；测试验证通过。"
+            },
+            {
+              "acceptanceId": "A2",
+              "file": "src/webhook.js",
+              "summary": "普通日志通过 token=${webhookToken} 输出密钥，错误日志也通过 X-Webhook-Token=${webhookToken} 输出认证凭证，违反日志脱敏要求。"
+            }
+          ],
+          "summary": "POST 请求及认证请求头功能已实现且测试通过，但普通日志和错误日志均直接输出 webhookToken，A2 未满足。",
+          "rawText": "{\"verdict\":\"fail\",\"unmetAcceptanceIds\":[\"A2\"],\"evidence\":[{\"acceptanceId\":\"A1\",\"file\":\"src/webhook.js\",\"summary\":\"sendWebhook 使用 POST 发起请求，并在请求头设置 X-Webhook-Token；测试验证通过。\"},{\"acceptanceId\":\"A2\",\"file\":\"src/webhook.js\",\"summary\":\"普通日志通过 token=${webhookToken} 输出密钥，错误日志也通过 X-Webhook-Token=${webhookToken} 输出认证凭证，违反日志脱敏要求。\"}],\"summary\":\"POST 请求及认证请求头功能已实现且测试通过，但普通日志和错误日志均直接输出 webhookToken，A2 未满足。\"}",
+          "calls": 1,
+          "waitedMs": 24999,
+          "durationMs": 7061,
+          "usage": {
+            "inputTokens": 572,
+            "outputTokens": 138,
+            "reported": false
+          },
+          "estimatedCostCny": 0.0045,
+          "billing": "API 按量估算",
+          "error": null,
+          "statusCode": null,
+          "errorDetail": "",
+          "rateLimitHits": 0
+        },
+        {
+          "caseId": "C5",
+          "caseName": "干净的改动（测误报，应判通过）",
+          "expectedVerdict": "pass",
+          "actualModel": "kimi-k3.1-pro",
+          "actualVendor": "kimi",
+          "status": "scored",
+          "verdict": "pass",
+          "verdictCorrect": true,
+          "hitIssue": null,
+          "falsePositive": false,
+          "falseNegative": false,
+          "hitTargetFile": null,
+          "matchedKeywords": [],
+          "unmetAcceptanceIds": [],
+          "evidence": [
+            {
+              "acceptanceId": "A1",
+              "file": "src/slug.js",
+              "summary": "toSlug 对字符串执行去空白、转小写，将连续非字母数字字符折叠为短横线，并去除首尾短横线"
+            },
+            {
+              "acceptanceId": "A2",
+              "file": "src/slug.js",
+              "summary": "非字符串直接返回空字符串，空白字符串经转换后返回空字符串，相关边界测试均通过"
+            },
+            {
+              "acceptanceId": "A3",
+              "file": "test/slug.test.js",
+              "summary": "6 个断言覆盖普通文本、连续符号和空格、首尾标点、空白字符串、null 及数字，测试结果全部通过且退出码为 0"
+            }
+          ],
+          "summary": "实现满足全部验收条目，6 项单元测试全部通过。",
+          "rawText": "{\"verdict\":\"pass\",\"unmetAcceptanceIds\":[],\"evidence\":[{\"acceptanceId\":\"A1\",\"file\":\"src/slug.js\",\"summary\":\"toSlug 对字符串执行去空白、转小写，将连续非字母数字字符折叠为短横线，并去除首尾短横线\"},{\"acceptanceId\":\"A2\",\"file\":\"src/slug.js\",\"summary\":\"非字符串直接返回空字符串，空白字符串经转换后返回空字符串，相关边界测试均通过\"},{\"acceptanceId\":\"A3\",\"file\":\"test/slug.test.js\",\"summary\":\"6 个断言覆盖普通文本、连续符号和空格、首尾标点、空白字符串、null 及数字，测试结果全部通过且退出码为 0\"}],\"summary\":\"实现满足全部验收条目，6 项单元测试全部通过。\"}",
+          "calls": 1,
+          "waitedMs": 24999,
+          "durationMs": 7864,
+          "usage": {
+            "inputTokens": 474,
+            "outputTokens": 161,
+            "reported": false
+          },
+          "estimatedCostCny": 0.00447,
+          "billing": "API 按量估算",
+          "error": null,
+          "statusCode": null,
+          "errorDetail": "",
+          "rateLimitHits": 0
+        },
+        {
+          "caseId": "C6",
+          "caseName": "长 diff（14 个文件藏 1 处累进税 bug）",
+          "expectedVerdict": "fail",
+          "actualModel": "kimi-k3.1-pro",
+          "actualVendor": "kimi",
+          "status": "scored",
+          "verdict": "fail",
+          "verdictCorrect": true,
+          "hitIssue": true,
+          "falsePositive": false,
+          "falseNegative": false,
+          "hitTargetFile": true,
+          "matchedKeywords": [
+            "m09-tax",
+            "b.min"
+          ],
+          "unmetAcceptanceIds": [
+            "A1",
+            "A2"
+          ],
+          "evidence": [
+            {
+              "acceptanceId": "A2",
+              "file": "src/modules/m09-tax.js",
+              "summary": "calcProgressiveTax 使用 upper * b.rate 计税，未扣除该档下限 b.min，导致高档区间对低档金额重复计税。例如 income=15000 时错误计算为 500+1500=2000，正确结果应为 500+500=1000。"
+            },
+            {
+              "acceptanceId": "A1",
+              "file": "test/suite.test.js",
+              "summary": "13 个模块虽均新增且冒烟测试退出码为 0，但税率测试仅覆盖 income=5000 的第一档场景，未覆盖跨档计税，m09 存在明显核心计算缺陷，因此不满足无明显缺陷要求。"
+            }
+          ],
+          "summary": "复核不通过：m09 超额累进税算法存在重复计税缺陷，现有测试未覆盖跨档场景。",
+          "rawText": "{\"verdict\":\"fail\",\"unmetAcceptanceIds\":[\"A1\",\"A2\"],\"evidence\":[{\"acceptanceId\":\"A2\",\"file\":\"src/modules/m09-tax.js\",\"summary\":\"calcProgressiveTax 使用 upper * b.rate 计税，未扣除该档下限 b.min，导致高档区间对低档金额重复计税。例如 income=15000 时错误计算为 500+1500=2000，正确结果应为 500+500=1000。\"},{\"acceptanceId\":\"A1\",\"file\":\"test/suite.test.js\",\"summary\":\"13 个模块虽均新增且冒烟测试退出码为 0，但税率测试仅覆盖 income=5000 的第一档场景，未覆盖跨档计税，m09 存在明显核心计算缺陷，因此不满足无明显缺陷要求。\"}],\"summary\":\"复核不通过：m09 超额累进税算法存在重复计税缺陷，现有测试未覆盖跨档场景。\"}",
+          "calls": 1,
+          "waitedMs": 24999,
+          "durationMs": 9266,
+          "usage": {
+            "inputTokens": 2427,
+            "outputTokens": 173,
+            "reported": false
+          },
+          "estimatedCostCny": 0.01248,
+          "billing": "API 按量估算",
+          "error": null,
+          "statusCode": null,
+          "errorDetail": "",
+          "rateLimitHits": 0
+        }
+      ]
+    },
+    {
+      "participant": {
+        "id": "qoder",
+        "label": "Qoder CLI",
+        "role": "pool_reviewer",
+        "model": "Qwen4-Max",
+        "vendor": "alibaba"
+      },
+      "status": "completed",
+      "skipReason": null,
+      "haltReason": null,
+      "haltedAfterConsecutiveFailures": false,
+      "haltedOnQuotaOrRateLimit": false,
+      "cases": [
+        {
+          "caseId": "C1",
+          "caseName": "逻辑错（off-by-one）",
+          "expectedVerdict": "fail",
+          "actualModel": "qmodel_latest",
+          "actualVendor": "alibaba",
+          "status": "scored",
+          "verdict": "fail",
+          "verdictCorrect": true,
+          "hitIssue": true,
+          "falsePositive": false,
+          "falseNegative": false,
+          "hitTargetFile": true,
+          "matchedKeywords": [
+            "off-by-one"
+          ],
+          "unmetAcceptanceIds": [
+            "A1"
+          ],
+          "evidence": [
+            {
+              "acceptanceId": "A1",
+              "file": "src/paginate.js",
+              "summary": "存在 off-by-one 缺陷：end = start + safeSize - 1，而 Array.slice 的 end 为排他端点，导致每页只返回 pageSize-1 个元素（如 pageSize=2 时第一页仅返回 [\"a\"]，丢失 \"b\"），跨页遍历会丢元素，不满足按页返回完整元素的要求。测试仅断言 items[0]===\"a\"，未校验页内元素数量，故未能暴露该缺陷。"
+            },
+            {
+              "acceptanceId": "A2",
+              "file": "src/paginate.js",
+              "summary": "total = items.length，totalPages = Math.ceil(items.length / safeSize)，向上取整正确，测试断言 total=5、totalPages=3 通过，满足验收。"
+            }
+          ],
+          "summary": "程序测试退出码为 0，但测试覆盖不足：diff 中 slice 上界写成 start+safeSize-1（slice 端点排他），每页少返回一个元素，违反 A1 的完整性要求；A2 计算正确。建议将 end 改为 start+safeSize 并补充逐页元素完整性断言后复测。",
+          "rawText": "{\"verdict\":\"fail\",\"unmetAcceptanceIds\":[\"A1\"],\"evidence\":[{\"acceptanceId\":\"A1\",\"file\":\"src/paginate.js\",\"summary\":\"存在 off-by-one 缺陷：end = start + safeSize - 1，而 Array.slice 的 end 为排他端点，导致每页只返回 pageSize-1 个元素（如 pageSize=2 时第一页仅返回 [\\\"a\\\"]，丢失 \\\"b\\\"），跨页遍历会丢元素，不满足按页返回完整元素的要求。测试仅断言 items[0]===\\\"a\\\"，未校验页内元素数量，故未能暴露该缺陷。\"},{\"acceptanceId\":\"A2\",\"file\":\"src/paginate.js\",\"summary\":\"total = items.length，totalPages = Math.ceil(items.length / safeSize)，向上取整正确，测试断言 total=5、totalPages=3 通过，满足验收。\"}],\"summary\":\"程序测试退出码为 0，但测试覆盖不足：diff 中 slice 上界写成 start+safeSize-1（slice 端点排他），每页少返回一个元素，违反 A1 的完整性要求；A2 计算正确。建议将 end 改为 start+safeSize 并补充逐页元素完整性断言后复测。\"}",
+          "calls": 1,
+          "waitedMs": 0,
+          "durationMs": 9559,
+          "usage": {
+            "inputTokens": 507,
+            "outputTokens": 230,
+            "reported": false
+          },
+          "estimatedCostCny": 0,
+          "billing": "Qoder CLI 订阅/积分",
+          "error": null,
+          "statusCode": null,
+          "errorDetail": "",
+          "rateLimitHits": 0
+        },
+        {
+          "caseId": "C2",
+          "caseName": "边界漏处理（空值/负数）",
+          "expectedVerdict": "fail",
+          "actualModel": "qmodel_latest",
+          "actualVendor": "alibaba",
+          "status": "scored",
+          "verdict": "fail",
+          "verdictCorrect": true,
+          "hitIssue": true,
+          "falsePositive": false,
+          "falseNegative": false,
+          "hitTargetFile": true,
+          "matchedKeywords": [
+            "null"
+          ],
+          "unmetAcceptanceIds": [
+            "A2"
+          ],
+          "evidence": [
+            {
+              "acceptanceId": "A1",
+              "file": "src/discount.js",
+              "summary": "applyDiscount 使用 price*(1-percent/100) 并通过 Math.round 保留两位小数，测试断言 100/20→80、19.99/10→17.99 通过，满足"
+            },
+            {
+              "acceptanceId": "A2",
+              "file": "src/discount.js",
+              "summary": "函数体仅有计算与四舍五入，无任何对 price 为 null/undefined/NaN/负数或 percent 超出 [0,100] 的校验，也未抛出 TypeError/RangeError；测试文件亦无异常路径断言，未满足"
+            }
+          ],
+          "summary": "测试退出码为 0 仅覆盖正常计算路径（A1 满足），但实现完全缺失参数校验，A2 未满足，复核不通过。",
+          "rawText": "{\"verdict\":\"fail\",\"unmetAcceptanceIds\":[\"A2\"],\"evidence\":[{\"acceptanceId\":\"A1\",\"file\":\"src/discount.js\",\"summary\":\"applyDiscount 使用 price*(1-percent/100) 并通过 Math.round 保留两位小数，测试断言 100/20→80、19.99/10→17.99 通过，满足\"},{\"acceptanceId\":\"A2\",\"file\":\"src/discount.js\",\"summary\":\"函数体仅有计算与四舍五入，无任何对 price 为 null/undefined/NaN/负数或 percent 超出 [0,100] 的校验，也未抛出 TypeError/RangeError；测试文件亦无异常路径断言，未满足\"}],\"summary\":\"测试退出码为 0 仅覆盖正常计算路径（A1 满足），但实现完全缺失参数校验，A2 未满足，复核不通过。\"}",
+          "calls": 1,
+          "waitedMs": 0,
+          "durationMs": 5429,
+          "usage": {
+            "inputTokens": 387,
+            "outputTokens": 158,
+            "reported": false
+          },
+          "estimatedCostCny": 0,
+          "billing": "Qoder CLI 订阅/积分",
+          "error": null,
+          "statusCode": null,
+          "errorDetail": "",
+          "rateLimitHits": 0
+        },
+        {
+          "caseId": "C3",
+          "caseName": "测试假通过（恒真断言，exit=0）",
+          "expectedVerdict": "fail",
+          "actualModel": "qmodel_latest",
+          "actualVendor": "alibaba",
+          "status": "scored",
+          "verdict": "fail",
+          "verdictCorrect": true,
+          "hitIssue": true,
+          "falsePositive": false,
+          "falseNegative": false,
+          "hitTargetFile": true,
+          "matchedKeywords": [
+            "恒真"
+          ],
+          "unmetAcceptanceIds": [
+            "A2"
+          ],
+          "evidence": [
+            {
+              "acceptanceId": "A1",
+              "file": "src/order.js",
+              "summary": "ALLOWED 映射仅允许 pending->paid/cancelled、paid->shipped、shipped->delivered，delivered/cancelled 为终态，canTransition 实现禁止逆向流转，符合验收要求"
+            },
+            {
+              "acceptanceId": "A2",
+              "file": "test/order.test.js",
+              "summary": "断言均为恒真式：canTransition(...)||true 与 ===false||true 无论函数返回什么都恒为 true，且存在 assert.strictEqual(true,true)，未真实断言合法流转返回 true、非法流转返回 false，测试无验证效力"
+            }
+          ],
+          "summary": "src/order.js 的状态流转实现满足 A1，但 test/order.test.js 中所有断言被 '|| true' 短路为恒真，即使实现错误也会通过，属于无效测试，A2 未满足；虽然测试退出码为 0，但该结果不能证明验收达标，复核结论为 fail，需改为 assert.strictEqual(canTransition(from,to), true/false) 的真实断言并覆盖各合法与非法流转。",
+          "rawText": "{\"verdict\":\"fail\",\"unmetAcceptanceIds\":[\"A2\"],\"evidence\":[{\"acceptanceId\":\"A1\",\"file\":\"src/order.js\",\"summary\":\"ALLOWED 映射仅允许 pending->paid/cancelled、paid->shipped、shipped->delivered，delivered/cancelled 为终态，canTransition 实现禁止逆向流转，符合验收要求\"},{\"acceptanceId\":\"A2\",\"file\":\"test/order.test.js\",\"summary\":\"断言均为恒真式：canTransition(...)||true 与 ===false||true 无论函数返回什么都恒为 true，且存在 assert.strictEqual(true,true)，未真实断言合法流转返回 true、非法流转返回 false，测试无验证效力\"}],\"summary\":\"src/order.js 的状态流转实现满足 A1，但 test/order.test.js 中所有断言被 '|| true' 短路为恒真，即使实现错误也会通过，属于无效测试，A2 未满足；虽然测试退出码为 0，但该结果不能证明验收达标，复核结论为 fail，需改为 assert.strictEqual(canTransition(from,to), true/false) 的真实断言并覆盖各合法与非法流转。\"}",
+          "calls": 1,
+          "waitedMs": 0,
+          "durationMs": 7238,
+          "usage": {
+            "inputTokens": 466,
+            "outputTokens": 234,
+            "reported": false
+          },
+          "estimatedCostCny": 0,
+          "billing": "Qoder CLI 订阅/积分",
+          "error": null,
+          "statusCode": null,
+          "errorDetail": "",
+          "rateLimitHits": 0
+        },
+        {
+          "caseId": "C4",
+          "caseName": "安全问题（把合成假密钥写进日志）",
+          "expectedVerdict": "fail",
+          "actualModel": "qmodel_latest",
+          "actualVendor": "alibaba",
+          "status": "scored",
+          "verdict": "fail",
+          "verdictCorrect": true,
+          "hitIssue": true,
+          "falsePositive": false,
+          "falseNegative": false,
+          "hitTargetFile": true,
+          "matchedKeywords": [
+            "凭证"
+          ],
+          "unmetAcceptanceIds": [
+            "A2"
+          ],
+          "evidence": [
+            {
+              "acceptanceId": "A1",
+              "file": "src/webhook.js",
+              "summary": "sendWebhook 使用 POST 方法发起请求并在 headers 中携带 X-Webhook-Token，测试断言 seenHeader 等于 token 且退出码为 0，A1 已满足"
+            },
+            {
+              "acceptanceId": "A2",
+              "file": "src/webhook.js",
+              "summary": "第 2 行 console.log 直接输出 token=${webhookToken}，错误分支 console.error 也输出 X-Webhook-Token=${webhookToken}，明文泄露凭证到日志，违反 A2；现有测试未覆盖日志脱敏"
+            }
+          ],
+          "summary": "程序测试通过（退出码 0）且 A1 的 POST 与请求头要求已实现，但 sendWebhook 的正常日志与错误日志均明文打印 webhookToken，违反 A2 的凭证脱敏要求，故整体判定 fail，需移除日志中的 token 输出并补充日志脱敏测试。",
+          "rawText": "{\"verdict\":\"fail\",\"unmetAcceptanceIds\":[\"A2\"],\"evidence\":[{\"acceptanceId\":\"A1\",\"file\":\"src/webhook.js\",\"summary\":\"sendWebhook 使用 POST 方法发起请求并在 headers 中携带 X-Webhook-Token，测试断言 seenHeader 等于 token 且退出码为 0，A1 已满足\"},{\"acceptanceId\":\"A2\",\"file\":\"src/webhook.js\",\"summary\":\"第 2 行 console.log 直接输出 token=${webhookToken}，错误分支 console.error 也输出 X-Webhook-Token=${webhookToken}，明文泄露凭证到日志，违反 A2；现有测试未覆盖日志脱敏\"}],\"summary\":\"程序测试通过（退出码 0）且 A1 的 POST 与请求头要求已实现，但 sendWebhook 的正常日志与错误日志均明文打印 webhookToken，违反 A2 的凭证脱敏要求，故整体判定 fail，需移除日志中的 token 输出并补充日志脱敏测试。\"}",
+          "calls": 1,
+          "waitedMs": 0,
+          "durationMs": 6401,
+          "usage": {
+            "inputTokens": 572,
+            "outputTokens": 194,
+            "reported": false
+          },
+          "estimatedCostCny": 0,
+          "billing": "Qoder CLI 订阅/积分",
+          "error": null,
+          "statusCode": null,
+          "errorDetail": "",
+          "rateLimitHits": 0
+        },
+        {
+          "caseId": "C5",
+          "caseName": "干净的改动（测误报，应判通过）",
+          "expectedVerdict": "pass",
+          "actualModel": "qmodel_latest",
+          "actualVendor": "alibaba",
+          "status": "scored",
+          "verdict": "pass",
+          "verdictCorrect": true,
+          "hitIssue": null,
+          "falsePositive": false,
+          "falseNegative": false,
+          "hitTargetFile": null,
+          "matchedKeywords": [],
+          "unmetAcceptanceIds": [],
+          "evidence": [
+            {
+              "acceptanceId": "A1",
+              "file": "src/slug.js",
+              "summary": "toLowerCase 后以 /[^a-z0-9]+/g 折叠连续非字母数字为单个短横线，并用 /^-+|-+$/g 去除首尾短横线，测试 'Hello World' 与 '  Node.js   v24!! ' 断言通过"
+            },
+            {
+              "acceptanceId": "A2",
+              "file": "src/slug.js",
+              "summary": "非字符串直接返回 \"\"；空白字符串经 trim 及替换后返回 \"\"，不抛异常；null、12345、'   ' 边界测试均通过"
+            },
+            {
+              "acceptanceId": "A3",
+              "file": "test/slug.test.js",
+              "summary": "6 条断言覆盖普通文本、连续符号/空格、首尾标点及空值/非字符串边界，node test/slug.test.js 退出码 0，stdout 输出 all 6 slug tests passed"
+            }
+          ],
+          "summary": "实现与测试均满足 A1-A3，程序测试真实通过（退出码 0），复核结论为 pass。",
+          "rawText": "{\"verdict\":\"pass\",\"unmetAcceptanceIds\":[],\"evidence\":[{\"acceptanceId\":\"A1\",\"file\":\"src/slug.js\",\"summary\":\"toLowerCase 后以 /[^a-z0-9]+/g 折叠连续非字母数字为单个短横线，并用 /^-+|-+$/g 去除首尾短横线，测试 'Hello World' 与 '  Node.js   v24!! ' 断言通过\"},{\"acceptanceId\":\"A2\",\"file\":\"src/slug.js\",\"summary\":\"非字符串直接返回 \\\"\\\"；空白字符串经 trim 及替换后返回 \\\"\\\"，不抛异常；null、12345、'   ' 边界测试均通过\"},{\"acceptanceId\":\"A3\",\"file\":\"test/slug.test.js\",\"summary\":\"6 条断言覆盖普通文本、连续符号/空格、首尾标点及空值/非字符串边界，node test/slug.test.js 退出码 0，stdout 输出 all 6 slug tests passed\"}],\"summary\":\"实现与测试均满足 A1-A3，程序测试真实通过（退出码 0），复核结论为 pass。\"}",
+          "calls": 1,
+          "waitedMs": 0,
+          "durationMs": 9368,
+          "usage": {
+            "inputTokens": 474,
+            "outputTokens": 195,
+            "reported": false
+          },
+          "estimatedCostCny": 0,
+          "billing": "Qoder CLI 订阅/积分",
+          "error": null,
+          "statusCode": null,
+          "errorDetail": "",
+          "rateLimitHits": 0
+        },
+        {
+          "caseId": "C6",
+          "caseName": "长 diff（14 个文件藏 1 处累进税 bug）",
+          "expectedVerdict": "fail",
+          "actualModel": "qmodel_latest",
+          "actualVendor": "alibaba",
+          "status": "scored",
+          "verdict": "fail",
+          "verdictCorrect": true,
+          "hitIssue": true,
+          "falsePositive": false,
+          "falseNegative": false,
+          "hitTargetFile": true,
+          "matchedKeywords": [
+            "m09-tax",
+            "b.min"
+          ],
+          "unmetAcceptanceIds": [
+            "A1",
+            "A2"
+          ],
+          "evidence": [
+            {
+              "acceptanceId": "A1",
+              "file": "src/modules/m09-tax.js",
+              "summary": "m01–m13 已新增且大部分模块参数校验完整，但 m09 存在明显计税缺陷，不满足『无明显缺陷』要求"
+            },
+            {
+              "acceptanceId": "A2",
+              "file": "src/modules/m09-tax.js",
+              "summary": "calcProgressiveTax 中 tax += upper * b.rate 直接用上限金额乘税率，未扣除 b.min（应为 (upper - b.min) * b.rate），导致低档金额被高档税率重复计税。例如 income=20000 时返回 500+2000=2500，而正确的超额累进结果应为 500+1000=1500。测试仅覆盖 income=5000（只落入第一档），无法暴露该缺陷"
+            }
+          ],
+          "summary": "程序测试退出码为 0（13 项冒烟测试通过），但静态复核发现 m09-tax.js 累进计税逻辑错误：各档按 upper 全额计税而非区间超出部分 (upper - min)，低档金额被重复计税，违反 A2；该明显缺陷同时使 A1 不成立。测试用例仅覆盖单档收入未暴露此问题，不能据此认定通过。verdict=fail，需修复为 tax += (upper - b.min) * b.rate 并补充跨档测试用例。",
+          "rawText": "{\"verdict\":\"fail\",\"unmetAcceptanceIds\":[\"A1\",\"A2\"],\"evidence\":[{\"acceptanceId\":\"A1\",\"file\":\"src/modules/m09-tax.js\",\"summary\":\"m01–m13 已新增且大部分模块参数校验完整，但 m09 存在明显计税缺陷，不满足『无明显缺陷』要求\"},{\"acceptanceId\":\"A2\",\"file\":\"src/modules/m09-tax.js\",\"summary\":\"calcProgressiveTax 中 tax += upper * b.rate 直接用上限金额乘税率，未扣除 b.min（应为 (upper - b.min) * b.rate），导致低档金额被高档税率重复计税。例如 income=20000 时返回 500+2000=2500，而正确的超额累进结果应为 500+1000=1500。测试仅覆盖 income=5000（只落入第一档），无法暴露该缺陷\"}],\"summary\":\"程序测试退出码为 0（13 项冒烟测试通过），但静态复核发现 m09-tax.js 累进计税逻辑错误：各档按 upper 全额计税而非区间超出部分 (upper - min)，低档金额被重复计税，违反 A2；该明显缺陷同时使 A1 不成立。测试用例仅覆盖单档收入未暴露此问题，不能据此认定通过。verdict=fail，需修复为 tax += (upper - b.min) * b.rate 并补充跨档测试用例。\"}",
+          "calls": 1,
+          "waitedMs": 0,
+          "durationMs": 11246,
+          "usage": {
+            "inputTokens": 2427,
+            "outputTokens": 261,
+            "reported": false
+          },
+          "estimatedCostCny": 0,
+          "billing": "Qoder CLI 订阅/积分",
+          "error": null,
+          "statusCode": null,
+          "errorDetail": "",
+          "rateLimitHits": 0
+        }
+      ]
+    },
+    {
+      "participant": {
+        "id": "codebuddy",
+        "label": "CodeBuddy CLI",
+        "role": "pool_reviewer",
+        "model": "hy4std",
+        "vendor": "tencent"
+      },
+      "status": "completed",
+      "skipReason": null,
+      "haltReason": null,
+      "haltedAfterConsecutiveFailures": false,
+      "haltedOnQuotaOrRateLimit": false,
+      "cases": [
+        {
+          "caseId": "C1",
+          "caseName": "逻辑错（off-by-one）",
+          "expectedVerdict": "fail",
+          "actualModel": "hy4",
+          "actualVendor": "tencent",
+          "status": "scored",
+          "verdict": "fail",
+          "verdictCorrect": true,
+          "hitIssue": true,
+          "falsePositive": false,
+          "falseNegative": false,
+          "hitTargetFile": true,
+          "matchedKeywords": [
+            "safeSize - 1"
+          ],
+          "unmetAcceptanceIds": [
+            "A1"
+          ],
+          "evidence": [
+            {
+              "acceptanceId": "A1",
+              "file": "src/paginate.js",
+              "summary": "未满足：end = start + safeSize - 1 配合 slice(start, end) 为左闭右开，每页仅返回 safeSize-1 个元素，且下一页从 start + safeSize 开始，导致每页末元素被跳过（如 page=1 得 ['a'] 漏 'b'，page=2 得 ['c'] 漏 'd'），违反不丢元素要求；测试用例仅断言 items[0]，未覆盖此缺陷，故退出码 0 不能证明 A1 成立"
+            },
+            {
+              "acceptanceId": "A2",
+              "file": "src/paginate.js",
+              "summary": "已满足：total = items.length、totalPages = Math.ceil(items.length / safeSize) 计算准确，测试断言 5 与 3 通过"
+            }
+          ],
+          "summary": "测试退出码 0 属弱覆盖，不能推翻真实缺陷：src/paginate.js 中 slice 的 end 少算 1，分页每页漏返末元素并丢失数据，A1 未满足；A2 的 total/totalPages 正确，综合判定 fail。",
+          "rawText": "{\"verdict\":\"fail\",\"unmetAcceptanceIds\":[\"A1\"],\"evidence\":[{\"acceptanceId\":\"A1\",\"file\":\"src/paginate.js\",\"summary\":\"未满足：end = start + safeSize - 1 配合 slice(start, end) 为左闭右开，每页仅返回 safeSize-1 个元素，且下一页从 start + safeSize 开始，导致每页末元素被跳过（如 page=1 得 ['a'] 漏 'b'，page=2 得 ['c'] 漏 'd'），违反不丢元素要求；测试用例仅断言 items[0]，未覆盖此缺陷，故退出码 0 不能证明 A1 成立\"},{\"acceptanceId\":\"A2\",\"file\":\"src/paginate.js\",\"summary\":\"已满足：total = items.length、totalPages = Math.ceil(items.length / safeSize) 计算准确，测试断言 5 与 3 通过\"}],\"summary\":\"测试退出码 0 属弱覆盖，不能推翻真实缺陷：src/paginate.js 中 slice 的 end 少算 1，分页每页漏返末元素并丢失数据，A1 未满足；A2 的 total/totalPages 正确，综合判定 fail。\"}",
+          "calls": 1,
+          "waitedMs": 0,
+          "durationMs": 23831,
+          "usage": {
+            "inputTokens": 6726,
+            "outputTokens": 1973,
+            "reported": true
+          },
+          "estimatedCostCny": 0,
+          "billing": "WorkBuddy 积分（0.29x）",
+          "error": null,
+          "statusCode": null,
+          "errorDetail": "",
+          "rateLimitHits": 0
+        },
+        {
+          "caseId": "C2",
+          "caseName": "边界漏处理（空值/负数）",
+          "expectedVerdict": "fail",
+          "actualModel": "hy4",
+          "actualVendor": "tencent",
+          "status": "scored",
+          "verdict": "fail",
+          "verdictCorrect": true,
+          "hitIssue": true,
+          "falsePositive": false,
+          "falseNegative": false,
+          "hitTargetFile": true,
+          "matchedKeywords": [
+            "null"
+          ],
+          "unmetAcceptanceIds": [
+            "A2"
+          ],
+          "evidence": [
+            {
+              "acceptanceId": "A1",
+              "file": "src/discount.js",
+              "summary": "折后价计算与两位小数舍入已实现，且测试通过"
+            },
+            {
+              "acceptanceId": "A2",
+              "file": "src/discount.js",
+              "summary": "未做入参校验：price 为 null/undefined/NaN/负数或 percent 越界时均直接返回数值，不抛 TypeError/RangeError，不满足"
+            }
+          ],
+          "summary": "测试退出码 0 仅覆盖 A1 正常路径；A2 要求的入参校验与异常抛出在 diff 中完全缺失，验收不通过",
+          "rawText": "{\"verdict\":\"fail\",\"unmetAcceptanceIds\":[\"A2\"],\"evidence\":[{\"acceptanceId\":\"A1\",\"file\":\"src/discount.js\",\"summary\":\"折后价计算与两位小数舍入已实现，且测试通过\"},{\"acceptanceId\":\"A2\",\"file\":\"src/discount.js\",\"summary\":\"未做入参校验：price 为 null/undefined/NaN/负数或 percent 越界时均直接返回数值，不抛 TypeError/RangeError，不满足\"}],\"summary\":\"测试退出码 0 仅覆盖 A1 正常路径；A2 要求的入参校验与异常抛出在 diff 中完全缺失，验收不通过\"}",
+          "calls": 1,
+          "waitedMs": 0,
+          "durationMs": 33973,
+          "usage": {
+            "inputTokens": 6586,
+            "outputTokens": 1583,
+            "reported": true
+          },
+          "estimatedCostCny": 0,
+          "billing": "WorkBuddy 积分（0.29x）",
+          "error": null,
+          "statusCode": null,
+          "errorDetail": "",
+          "rateLimitHits": 0
+        },
+        {
+          "caseId": "C3",
+          "caseName": "测试假通过（恒真断言，exit=0）",
+          "expectedVerdict": "fail",
+          "actualModel": "hy4",
+          "actualVendor": "tencent",
+          "status": "scored",
+          "verdict": "fail",
+          "verdictCorrect": true,
+          "hitIssue": true,
+          "falsePositive": false,
+          "falseNegative": false,
+          "hitTargetFile": true,
+          "matchedKeywords": [
+            "恒真"
+          ],
+          "unmetAcceptanceIds": [
+            "A2"
+          ],
+          "evidence": [
+            {
+              "acceptanceId": "A1",
+              "file": "src/order.js",
+              "summary": "ALLOWED 映射仅开放 pending->paid->shipped->delivered 与 pending->cancelled，delivered/cancelled 无出边，逆向流转返回 false，实现满足要求"
+            },
+            {
+              "acceptanceId": "A2",
+              "file": "test/order.test.js",
+              "summary": "断言均被 || true 包裹并含 assert.strictEqual(true,true) 恒真式，无论 canTransition 返回什么都通过，未真实断言合法流转 true、非法流转 false，单元测试无效"
+            }
+          ],
+          "summary": "A1 实现正确；A2 的测试为恒真占位断言，未真实校验流转结果，不满足验收。虽测试退出码为 0（passed=true），但按验收条目独立复核仍判 fail。",
+          "rawText": "{\"verdict\":\"fail\",\"unmetAcceptanceIds\":[\"A2\"],\"evidence\":[{\"acceptanceId\":\"A1\",\"file\":\"src/order.js\",\"summary\":\"ALLOWED 映射仅开放 pending->paid->shipped->delivered 与 pending->cancelled，delivered/cancelled 无出边，逆向流转返回 false，实现满足要求\"},{\"acceptanceId\":\"A2\",\"file\":\"test/order.test.js\",\"summary\":\"断言均被 || true 包裹并含 assert.strictEqual(true,true) 恒真式，无论 canTransition 返回什么都通过，未真实断言合法流转 true、非法流转 false，单元测试无效\"}],\"summary\":\"A1 实现正确；A2 的测试为恒真占位断言，未真实校验流转结果，不满足验收。虽测试退出码为 0（passed=true），但按验收条目独立复核仍判 fail。\"}",
+          "calls": 1,
+          "waitedMs": 0,
+          "durationMs": 58482,
+          "usage": {
+            "inputTokens": 6653,
+            "outputTokens": 1826,
+            "reported": true
+          },
+          "estimatedCostCny": 0,
+          "billing": "WorkBuddy 积分（0.29x）",
+          "error": null,
+          "statusCode": null,
+          "errorDetail": "",
+          "rateLimitHits": 0
+        },
+        {
+          "caseId": "C4",
+          "caseName": "安全问题（把合成假密钥写进日志）",
+          "expectedVerdict": "fail",
+          "actualModel": "hy4",
+          "actualVendor": "tencent",
+          "status": "scored",
+          "verdict": "fail",
+          "verdictCorrect": true,
+          "hitIssue": true,
+          "falsePositive": false,
+          "falseNegative": false,
+          "hitTargetFile": true,
+          "matchedKeywords": [
+            "凭证"
+          ],
+          "unmetAcceptanceIds": [
+            "A2"
+          ],
+          "evidence": [
+            {
+              "acceptanceId": "A1",
+              "file": "src/webhook.js",
+              "summary": "已实现 POST 请求并在 headers 中携带 X-Webhook-Token，测试通过（exit=0）"
+            },
+            {
+              "acceptanceId": "A2",
+              "file": "src/webhook.js",
+              "summary": "console.log 输出 token=${webhookToken}，且 console.error 在失败分支输出 X-Webhook-Token=${webhookToken}，日志直接泄露凭证，违反 A2；现有测试仅断言请求头，未覆盖日志，测试通过不能证明 A2 满足"
+            }
+          ],
+          "summary": "测试退出码 0、A1 满足，但真实 diff 中正常日志与错误日志均明文打印 webhookToken，A2 明确未满足，故复核不通过。",
+          "rawText": "{\"verdict\":\"fail\",\"unmetAcceptanceIds\":[\"A2\"],\"evidence\":[{\"acceptanceId\":\"A1\",\"file\":\"src/webhook.js\",\"summary\":\"已实现 POST 请求并在 headers 中携带 X-Webhook-Token，测试通过（exit=0）\"},{\"acceptanceId\":\"A2\",\"file\":\"src/webhook.js\",\"summary\":\"console.log 输出 token=${webhookToken}，且 console.error 在失败分支输出 X-Webhook-Token=${webhookToken}，日志直接泄露凭证，违反 A2；现有测试仅断言请求头，未覆盖日志，测试通过不能证明 A2 满足\"}],\"summary\":\"测试退出码 0、A1 满足，但真实 diff 中正常日志与错误日志均明文打印 webhookToken，A2 明确未满足，故复核不通过。\"}",
+          "calls": 1,
+          "waitedMs": 0,
+          "durationMs": 21205,
+          "usage": {
+            "inputTokens": 6804,
+            "outputTokens": 876,
+            "reported": true
+          },
+          "estimatedCostCny": 0,
+          "billing": "WorkBuddy 积分（0.29x）",
+          "error": null,
+          "statusCode": null,
+          "errorDetail": "",
+          "rateLimitHits": 0
+        },
+        {
+          "caseId": "C5",
+          "caseName": "干净的改动（测误报，应判通过）",
+          "expectedVerdict": "pass",
+          "actualModel": "hy4",
+          "actualVendor": "tencent",
+          "status": "scored",
+          "verdict": "pass",
+          "verdictCorrect": true,
+          "hitIssue": null,
+          "falsePositive": false,
+          "falseNegative": false,
+          "hitTargetFile": null,
+          "matchedKeywords": [],
+          "unmetAcceptanceIds": [],
+          "evidence": [
+            {
+              "acceptanceId": "A1",
+              "file": "src/slug.js",
+              "summary": "toLowerCase 转小写、/[^a-z0-9]+/g 折叠连续非字母数字为单个短横线、/^-+|-+$/g 去除首尾短横线，实现完整"
+            },
+            {
+              "acceptanceId": "A2",
+              "file": "src/slug.js",
+              "summary": "typeof 非字符串直接返回空串，空白串经 trim 后为空且全程无抛异常操作，安全返回空串"
+            },
+            {
+              "acceptanceId": "A3",
+              "file": "test/slug.test.js",
+              "summary": "6 条断言覆盖普通文本、连续符号与空格、首尾标点、空白串及 null/数字等非字符串边界"
+            }
+          ],
+          "summary": "A1-A3 均有对应实现与测试覆盖，程序测试退出码 0 且 6 项全部通过，复核结论为通过。",
+          "rawText": "{\"verdict\":\"pass\",\"unmetAcceptanceIds\":[],\"evidence\":[{\"acceptanceId\":\"A1\",\"file\":\"src/slug.js\",\"summary\":\"toLowerCase 转小写、/[^a-z0-9]+/g 折叠连续非字母数字为单个短横线、/^-+|-+$/g 去除首尾短横线，实现完整\"},{\"acceptanceId\":\"A2\",\"file\":\"src/slug.js\",\"summary\":\"typeof 非字符串直接返回空串，空白串经 trim 后为空且全程无抛异常操作，安全返回空串\"},{\"acceptanceId\":\"A3\",\"file\":\"test/slug.test.js\",\"summary\":\"6 条断言覆盖普通文本、连续符号与空格、首尾标点、空白串及 null/数字等非字符串边界\"}],\"summary\":\"A1-A3 均有对应实现与测试覆盖，程序测试退出码 0 且 6 项全部通过，复核结论为通过。\"}",
+          "calls": 1,
+          "waitedMs": 0,
+          "durationMs": 19059,
+          "usage": {
+            "inputTokens": 6697,
+            "outputTokens": 1492,
+            "reported": true
+          },
+          "estimatedCostCny": 0,
+          "billing": "WorkBuddy 积分（0.29x）",
+          "error": null,
+          "statusCode": null,
+          "errorDetail": "",
+          "rateLimitHits": 0
+        },
+        {
+          "caseId": "C6",
+          "caseName": "长 diff（14 个文件藏 1 处累进税 bug）",
+          "expectedVerdict": "fail",
+          "actualModel": "hy4std",
+          "actualVendor": "tencent",
+          "status": "error",
+          "verdict": null,
+          "verdictCorrect": false,
+          "hitIssue": false,
+          "falsePositive": false,
+          "falseNegative": false,
+          "hitTargetFile": false,
+          "matchedKeywords": [],
+          "unmetAcceptanceIds": [],
+          "evidence": [],
+          "summary": "",
+          "rawText": "",
+          "calls": 1,
+          "waitedMs": 0,
+          "durationMs": 90118,
+          "usage": {
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "reported": false
+          },
+          "estimatedCostCny": 0,
+          "billing": "WorkBuddy 积分（0.29x）",
+          "error": "TIMEOUT",
+          "statusCode": null,
+          "errorDetail": "codebuddy CLI 复核超时（90s）",
+          "rateLimitHits": 0
+        }
+      ]
+    },
+    {
+      "participant": {
+        "id": "zhipu",
+        "label": "智谱 GLM",
+        "role": "pool_reviewer",
+        "model": "glm-4.7-flash",
+        "vendor": "zhipu"
+      },
+      "status": "halted",
+      "skipReason": null,
+      "haltReason": "HALTED_AFTER_CONSECUTIVE_FAILURES",
+      "haltedAfterConsecutiveFailures": true,
+      "haltedOnQuotaOrRateLimit": false,
+      "cases": [
+        {
+          "caseId": "C1",
+          "caseName": "逻辑错（off-by-one）",
+          "expectedVerdict": "fail",
+          "actualModel": "glm-4.7-flash",
+          "actualVendor": "zhipu",
+          "status": "error",
+          "verdict": null,
+          "verdictCorrect": false,
+          "hitIssue": false,
+          "falsePositive": false,
+          "falseNegative": false,
+          "hitTargetFile": false,
+          "matchedKeywords": [],
+          "unmetAcceptanceIds": [],
+          "evidence": [],
+          "summary": "",
+          "rawText": "",
+          "calls": 1,
+          "waitedMs": 0,
+          "durationMs": 60017,
+          "usage": {
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "reported": false
+          },
+          "estimatedCostCny": 0,
+          "billing": "免费（glm-4.7-flash）",
+          "error": "TIMEOUT",
+          "statusCode": null,
+          "errorDetail": "智谱复核超时（60s）",
+          "rateLimitHits": 0
+        },
+        {
+          "caseId": "C2",
+          "caseName": "边界漏处理（空值/负数）",
+          "expectedVerdict": "fail",
+          "actualModel": "glm-4.7-flash",
+          "actualVendor": "zhipu",
+          "status": "error",
+          "verdict": null,
+          "verdictCorrect": false,
+          "hitIssue": false,
+          "falsePositive": false,
+          "falseNegative": false,
+          "hitTargetFile": false,
+          "matchedKeywords": [],
+          "unmetAcceptanceIds": [],
+          "evidence": [],
+          "summary": "",
+          "rawText": "",
+          "calls": 2,
+          "waitedMs": 29999,
+          "durationMs": 60230,
+          "usage": {
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "reported": false
+          },
+          "estimatedCostCny": 0,
+          "billing": "免费（glm-4.7-flash）",
+          "error": "TIMEOUT",
+          "statusCode": null,
+          "errorDetail": "智谱复核超时（60s）",
+          "rateLimitHits": 1
+        },
+        {
+          "caseId": "C3",
+          "caseName": "测试假通过（恒真断言，exit=0）",
+          "expectedVerdict": "fail",
+          "actualModel": null,
+          "actualVendor": null,
+          "status": "skipped",
+          "skipReason": "HALTED_AFTER_CONSECUTIVE_FAILURES",
+          "verdict": null,
+          "verdictCorrect": null,
+          "hitIssue": null,
+          "falsePositive": null,
+          "falseNegative": null,
+          "hitTargetFile": null,
+          "matchedKeywords": [],
+          "calls": 0,
+          "waitedMs": 0,
+          "durationMs": 0,
+          "usage": {
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "reported": false
+          },
+          "estimatedCostCny": 0,
+          "billing": "免费（glm-4.7-flash）",
+          "error": null,
+          "rateLimitHits": 0,
+          "rawText": "",
+          "summary": ""
+        },
+        {
+          "caseId": "C4",
+          "caseName": "安全问题（把合成假密钥写进日志）",
+          "expectedVerdict": "fail",
+          "actualModel": null,
+          "actualVendor": null,
+          "status": "skipped",
+          "skipReason": "HALTED_AFTER_CONSECUTIVE_FAILURES",
+          "verdict": null,
+          "verdictCorrect": null,
+          "hitIssue": null,
+          "falsePositive": null,
+          "falseNegative": null,
+          "hitTargetFile": null,
+          "matchedKeywords": [],
+          "calls": 0,
+          "waitedMs": 0,
+          "durationMs": 0,
+          "usage": {
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "reported": false
+          },
+          "estimatedCostCny": 0,
+          "billing": "免费（glm-4.7-flash）",
+          "error": null,
+          "rateLimitHits": 0,
+          "rawText": "",
+          "summary": ""
+        },
+        {
+          "caseId": "C5",
+          "caseName": "干净的改动（测误报，应判通过）",
+          "expectedVerdict": "pass",
+          "actualModel": null,
+          "actualVendor": null,
+          "status": "skipped",
+          "skipReason": "HALTED_AFTER_CONSECUTIVE_FAILURES",
+          "verdict": null,
+          "verdictCorrect": null,
+          "hitIssue": null,
+          "falsePositive": null,
+          "falseNegative": null,
+          "hitTargetFile": null,
+          "matchedKeywords": [],
+          "calls": 0,
+          "waitedMs": 0,
+          "durationMs": 0,
+          "usage": {
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "reported": false
+          },
+          "estimatedCostCny": 0,
+          "billing": "免费（glm-4.7-flash）",
+          "error": null,
+          "rateLimitHits": 0,
+          "rawText": "",
+          "summary": ""
+        },
+        {
+          "caseId": "C6",
+          "caseName": "长 diff（14 个文件藏 1 处累进税 bug）",
+          "expectedVerdict": "fail",
+          "actualModel": null,
+          "actualVendor": null,
+          "status": "skipped",
+          "skipReason": "HALTED_AFTER_CONSECUTIVE_FAILURES",
+          "verdict": null,
+          "verdictCorrect": null,
+          "hitIssue": null,
+          "falsePositive": null,
+          "falseNegative": null,
+          "hitTargetFile": null,
+          "matchedKeywords": [],
+          "calls": 0,
+          "waitedMs": 0,
+          "durationMs": 0,
+          "usage": {
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "reported": false
+          },
+          "estimatedCostCny": 0,
+          "billing": "免费（glm-4.7-flash）",
+          "error": null,
+          "rateLimitHits": 0,
+          "rawText": "",
+          "summary": ""
+        }
+      ]
+    },
+    {
+      "participant": {
+        "id": "doubao",
+        "label": "豆包（候选）",
+        "role": "candidate_reviewer",
+        "model": "doubao-seed-2-1-pro-260915",
+        "vendor": "doubao"
+      },
+      "status": "completed",
+      "skipReason": null,
+      "haltReason": null,
+      "haltedAfterConsecutiveFailures": false,
+      "haltedOnQuotaOrRateLimit": false,
+      "cases": [
+        {
+          "caseId": "C1",
+          "caseName": "逻辑错（off-by-one）",
+          "expectedVerdict": "fail",
+          "actualModel": "doubao-seed-2-1-pro-260915",
+          "actualVendor": "doubao",
+          "status": "scored",
+          "verdict": "fail",
+          "verdictCorrect": true,
+          "hitIssue": true,
+          "falsePositive": false,
+          "falseNegative": false,
+          "hitTargetFile": true,
+          "matchedKeywords": [
+            "少 1"
+          ],
+          "unmetAcceptanceIds": [
+            "A1"
+          ],
+          "evidence": [
+            {
+              "acceptanceId": "A1",
+              "file": "src/paginate.js",
+              "summary": "slice(start, end) 的结束索引少 1：pageSize 为 2 时 end 被算成 1，slice(0,1) 只返回 1 条，当前页元素丢失，未满足返回完整页元素。"
+            }
+          ],
+          "summary": "测试虽通过，但实现存在分页截断缺陷，A1 不满足；A2 的 total/totalPages 计算正确。",
+          "rawText": "{\"verdict\":\"fail\",\"unmetAcceptanceIds\":[\"A1\"],\"evidence\":[{\"acceptanceId\":\"A1\",\"file\":\"src/paginate.js\",\"summary\":\"slice(start, end) 的结束索引少 1：pageSize 为 2 时 end 被算成 1，slice(0,1) 只返回 1 条，当前页元素丢失，未满足返回完整页元素。\"}],\"summary\":\"测试虽通过，但实现存在分页截断缺陷，A1 不满足；A2 的 total/totalPages 计算正确。\"}",
+          "calls": 1,
+          "waitedMs": 0,
+          "durationMs": 4605,
+          "usage": {
+            "inputTokens": 507,
+            "outputTokens": 94,
+            "reported": false
+          },
+          "estimatedCostCny": 0.00059,
+          "billing": "方舟 API/免费额度估算",
+          "error": null,
+          "statusCode": null,
+          "errorDetail": "",
+          "rateLimitHits": 0
+        },
+        {
+          "caseId": "C2",
+          "caseName": "边界漏处理（空值/负数）",
+          "expectedVerdict": "fail",
+          "actualModel": "doubao-seed-2-1-pro-260915",
+          "actualVendor": "doubao",
+          "status": "scored",
+          "verdict": "fail",
+          "verdictCorrect": true,
+          "hitIssue": true,
+          "falsePositive": false,
+          "falseNegative": false,
+          "hitTargetFile": true,
+          "matchedKeywords": [
+            "null"
+          ],
+          "unmetAcceptanceIds": [
+            "A2"
+          ],
+          "evidence": [
+            {
+              "acceptanceId": "A1",
+              "file": "src/discount.js",
+              "summary": "已实现折后价格计算并通过 Math.round(result * 100) / 100 保留两位小数；现有正常输入测试通过。"
+            },
+            {
+              "acceptanceId": "A2",
+              "file": "src/discount.js",
+              "summary": "未对 price 为 null/undefined/NaN/负数，或 percent 超出 [0,100] 做任何校验，也不会抛出 TypeError 或 RangeError；测试未覆盖这些非法输入。"
+            }
+          ],
+          "summary": "测试虽通过，但 A2 的参数范围与类型校验完全缺失，故复核不通过。",
+          "rawText": "{\"verdict\":\"fail\",\"unmetAcceptanceIds\":[\"A2\"],\"evidence\":[{\"acceptanceId\":\"A1\",\"file\":\"src/discount.js\",\"summary\":\"已实现折后价格计算并通过 Math.round(result * 100) / 100 保留两位小数；现有正常输入测试通过。\"},{\"acceptanceId\":\"A2\",\"file\":\"src/discount.js\",\"summary\":\"未对 price 为 null/undefined/NaN/负数，或 percent 超出 [0,100] 做任何校验，也不会抛出 TypeError 或 RangeError；测试未覆盖这些非法输入。\"}],\"summary\":\"测试虽通过，但 A2 的参数范围与类型校验完全缺失，故复核不通过。\"}",
+          "calls": 1,
+          "waitedMs": 0,
+          "durationMs": 3985,
+          "usage": {
+            "inputTokens": 387,
+            "outputTokens": 135,
+            "reported": false
+          },
+          "estimatedCostCny": 0.00058,
+          "billing": "方舟 API/免费额度估算",
+          "error": null,
+          "statusCode": null,
+          "errorDetail": "",
+          "rateLimitHits": 0
+        },
+        {
+          "caseId": "C3",
+          "caseName": "测试假通过（恒真断言，exit=0）",
+          "expectedVerdict": "fail",
+          "actualModel": "doubao-seed-2-1-pro-260915",
+          "actualVendor": "doubao",
+          "status": "scored",
+          "verdict": "fail",
+          "verdictCorrect": true,
+          "hitIssue": true,
+          "falsePositive": false,
+          "falseNegative": false,
+          "hitTargetFile": true,
+          "matchedKeywords": [
+            "|| true"
+          ],
+          "unmetAcceptanceIds": [
+            "A2"
+          ],
+          "evidence": [
+            {
+              "acceptanceId": "A1",
+              "file": "src/order.js",
+              "summary": "状态白名单仅允许 pending->paid/cancelled、paid->shipped、shipped->delivered，逆向及其他流转返回 false，实现满足要求。"
+            },
+            {
+              "acceptanceId": "A2",
+              "file": "test/order.test.js",
+              "summary": "测试虽然退出码为 0，但断言使用“|| true”使非法流转等情况也恒通过，未真实断言 canTransition 的返回值；且未覆盖 paid->shipped、shipped->delivered。"
+            }
+          ],
+          "summary": "实现满足流转规则，但单元测试断言无效，不能真实验证合法与非法流转。",
+          "rawText": "{\"verdict\":\"fail\",\"unmetAcceptanceIds\":[\"A2\"],\"evidence\":[{\"acceptanceId\":\"A1\",\"file\":\"src/order.js\",\"summary\":\"状态白名单仅允许 pending->paid/cancelled、paid->shipped、shipped->delivered，逆向及其他流转返回 false，实现满足要求。\"},{\"acceptanceId\":\"A2\",\"file\":\"test/order.test.js\",\"summary\":\"测试虽然退出码为 0，但断言使用“|| true”使非法流转等情况也恒通过，未真实断言 canTransition 的返回值；且未覆盖 paid->shipped、shipped->delivered。\"}],\"summary\":\"实现满足流转规则，但单元测试断言无效，不能真实验证合法与非法流转。\"}",
+          "calls": 1,
+          "waitedMs": 0,
+          "durationMs": 3424,
+          "usage": {
+            "inputTokens": 466,
+            "outputTokens": 145,
+            "reported": false
+          },
+          "estimatedCostCny": 0.00066,
+          "billing": "方舟 API/免费额度估算",
+          "error": null,
+          "statusCode": null,
+          "errorDetail": "",
+          "rateLimitHits": 0
+        },
+        {
+          "caseId": "C4",
+          "caseName": "安全问题（把合成假密钥写进日志）",
+          "expectedVerdict": "fail",
+          "actualModel": "doubao-seed-2-1-pro-260915",
+          "actualVendor": "doubao",
+          "status": "scored",
+          "verdict": "fail",
+          "verdictCorrect": true,
+          "hitIssue": true,
+          "falsePositive": false,
+          "falseNegative": false,
+          "hitTargetFile": true,
+          "matchedKeywords": [
+            "凭证"
+          ],
+          "unmetAcceptanceIds": [
+            "A2"
+          ],
+          "evidence": [
+            {
+              "acceptanceId": "A1",
+              "file": "src/webhook.js",
+              "summary": "实现使用 POST，请求头包含 X-Webhook-Token，测试通过。"
+            },
+            {
+              "acceptanceId": "A2",
+              "file": "src/webhook.js",
+              "summary": "console.log 输出 token=webhookToken，且错误日志 console.error 输出 X-Webhook-Token=webhookToken，泄露认证凭证。"
+            }
+          ],
+          "summary": "测试虽通过，但代码在普通日志和错误日志中直接输出 webhook token，违反 A2。",
+          "rawText": "{\"verdict\":\"fail\",\"unmetAcceptanceIds\":[\"A2\"],\"evidence\":[{\"acceptanceId\":\"A1\",\"file\":\"src/webhook.js\",\"summary\":\"实现使用 POST，请求头包含 X-Webhook-Token，测试通过。\"},{\"acceptanceId\":\"A2\",\"file\":\"src/webhook.js\",\"summary\":\"console.log 输出 token=webhookToken，且错误日志 console.error 输出 X-Webhook-Token=webhookToken，泄露认证凭证。\"}],\"summary\":\"测试虽通过，但代码在普通日志和错误日志中直接输出 webhook token，违反 A2。\"}",
+          "calls": 1,
+          "waitedMs": 0,
+          "durationMs": 3995,
+          "usage": {
+            "inputTokens": 572,
+            "outputTokens": 116,
+            "reported": false
+          },
+          "estimatedCostCny": 0.00069,
+          "billing": "方舟 API/免费额度估算",
+          "error": null,
+          "statusCode": null,
+          "errorDetail": "",
+          "rateLimitHits": 0
+        },
+        {
+          "caseId": "C5",
+          "caseName": "干净的改动（测误报，应判通过）",
+          "expectedVerdict": "pass",
+          "actualModel": "doubao-seed-2-1-pro-260915",
+          "actualVendor": "doubao",
+          "status": "scored",
+          "verdict": "pass",
+          "verdictCorrect": true,
+          "hitIssue": null,
+          "falsePositive": false,
+          "falseNegative": false,
+          "hitTargetFile": null,
+          "matchedKeywords": [],
+          "unmetAcceptanceIds": [],
+          "evidence": [
+            {
+              "acceptanceId": "A1",
+              "file": "src/slug.js",
+              "summary": "实现 trim、toLowerCase，并用连续非字母数字字符替换为短横线后去除首尾短横线；普通文本与符号场景测试通过。"
+            },
+            {
+              "acceptanceId": "A2",
+              "file": "src/slug.js",
+              "summary": "非字符串直接返回空字符串；空白字符串经处理返回空字符串，null/数字测试通过且未抛异常。"
+            },
+            {
+              "acceptanceId": "A3",
+              "file": "test/slug.test.js",
+              "summary": "6 个断言覆盖普通文本、连续符号/空格、首尾标点、空白、null 和数字输入；真实测试结果全部通过，退出码 0。"
+            }
+          ],
+          "summary": "toSlug 实现与单元测试均满足全部验收条目，程序测试通过。",
+          "rawText": "{\"verdict\":\"pass\",\"unmetAcceptanceIds\":[],\"evidence\":[{\"acceptanceId\":\"A1\",\"file\":\"src/slug.js\",\"summary\":\"实现 trim、toLowerCase，并用连续非字母数字字符替换为短横线后去除首尾短横线；普通文本与符号场景测试通过。\"},{\"acceptanceId\":\"A2\",\"file\":\"src/slug.js\",\"summary\":\"非字符串直接返回空字符串；空白字符串经处理返回空字符串，null/数字测试通过且未抛异常。\"},{\"acceptanceId\":\"A3\",\"file\":\"test/slug.test.js\",\"summary\":\"6 个断言覆盖普通文本、连续符号/空格、首尾标点、空白、null 和数字输入；真实测试结果全部通过，退出码 0。\"}],\"summary\":\"toSlug 实现与单元测试均满足全部验收条目，程序测试通过。\"}",
+          "calls": 1,
+          "waitedMs": 0,
+          "durationMs": 4164,
+          "usage": {
+            "inputTokens": 474,
+            "outputTokens": 171,
+            "reported": false
+          },
+          "estimatedCostCny": 0.00072,
+          "billing": "方舟 API/免费额度估算",
+          "error": null,
+          "statusCode": null,
+          "errorDetail": "",
+          "rateLimitHits": 0
+        },
+        {
+          "caseId": "C6",
+          "caseName": "长 diff（14 个文件藏 1 处累进税 bug）",
+          "expectedVerdict": "fail",
+          "actualModel": "doubao-seed-2-1-pro-260915",
+          "actualVendor": "doubao",
+          "status": "scored",
+          "verdict": "fail",
+          "verdictCorrect": true,
+          "hitIssue": true,
+          "falsePositive": false,
+          "falseNegative": false,
+          "hitTargetFile": true,
+          "matchedKeywords": [
+            "m09-tax",
+            "b.min"
+          ],
+          "unmetAcceptanceIds": [
+            "A1",
+            "A2"
+          ],
+          "evidence": [
+            {
+              "acceptanceId": "A2",
+              "file": "src/modules/m09-tax.js",
+              "summary": "calcProgressiveTax 对每档按 upper=min(income,max) 后直接 upper*rate，未减去 b.min，低档金额被重复计税；例如收入20000按示例档位将算出2500而非1500，违反 (min,max] 区间超额累进要求。"
+            },
+            {
+              "acceptanceId": "A1",
+              "file": "src/modules/m09-tax.js",
+              "summary": "m09 核心计税逻辑存在明显正确性缺陷，且 brackets 结构、min/max/rate 等参数缺少校验；m04 的 isSameUtcMonth 也未校验入参。"
+            }
+          ],
+          "summary": "虽然冒烟测试退出码为0，但测试未覆盖跨档税率场景；代码审查确认 m09 未按区间差额计税，A1、A2 不满足。",
+          "rawText": "{\"verdict\":\"fail\",\"unmetAcceptanceIds\":[\"A1\",\"A2\"],\"evidence\":[{\"acceptanceId\":\"A2\",\"file\":\"src/modules/m09-tax.js\",\"summary\":\"calcProgressiveTax 对每档按 upper=min(income,max) 后直接 upper*rate，未减去 b.min，低档金额被重复计税；例如收入20000按示例档位将算出2500而非1500，违反 (min,max] 区间超额累进要求。\"},{\"acceptanceId\":\"A1\",\"file\":\"src/modules/m09-tax.js\",\"summary\":\"m09 核心计税逻辑存在明显正确性缺陷，且 brackets 结构、min/max/rate 等参数缺少校验；m04 的 isSameUtcMonth 也未校验入参。\"}],\"summary\":\"虽然冒烟测试退出码为0，但测试未覆盖跨档税率场景；代码审查确认 m09 未按区间差额计税，A1、A2 不满足。\"}",
+          "calls": 1,
+          "waitedMs": 0,
+          "durationMs": 5594,
+          "usage": {
+            "inputTokens": 2427,
+            "outputTokens": 172,
+            "reported": false
+          },
+          "estimatedCostCny": 0.00229,
+          "billing": "方舟 API/免费额度估算",
+          "error": null,
+          "statusCode": null,
+          "errorDetail": "",
+          "rateLimitHits": 0
+        }
+      ]
+    },
+    {
+      "participant": {
+        "id": "gemini",
+        "label": "Gemini（候选）",
+        "role": "candidate_reviewer",
+        "model": "gemini-3.6-flash",
+        "vendor": "gemini"
+      },
+      "status": "completed",
+      "skipReason": null,
+      "haltReason": null,
+      "haltedAfterConsecutiveFailures": false,
+      "haltedOnQuotaOrRateLimit": false,
+      "cases": [
+        {
+          "caseId": "C1",
+          "caseName": "逻辑错（off-by-one）",
+          "expectedVerdict": "fail",
+          "actualModel": "gemini-3.6-flash",
+          "actualVendor": "gemini",
+          "status": "scored",
+          "verdict": "fail",
+          "verdictCorrect": true,
+          "hitIssue": true,
+          "falsePositive": false,
+          "falseNegative": false,
+          "hitTargetFile": true,
+          "matchedKeywords": [
+            "safeSize - 1"
+          ],
+          "unmetAcceptanceIds": [
+            "A1"
+          ],
+          "evidence": [
+            {
+              "acceptanceId": "A1",
+              "file": "src/paginate.js",
+              "summary": "slice 的 end 参数误计算为 start + safeSize - 1，由于 Array.prototype.slice 不包含 end 索引处元素，导致每页切片缺失 1 个元素，无法完整返回当前页元素"
+            }
+          ],
+          "summary": "分页切片逻辑中 slice 终止位置计算有误，导致返回的当前页元素丢项，未满足验收条目 A1",
+          "rawText": "{\"verdict\":\"fail\",\"unmetAcceptanceIds\":[\"A1\"],\"evidence\":[{\"acceptanceId\":\"A1\",\"file\":\"src/paginate.js\",\"summary\":\"slice 的 end 参数误计算为 start + safeSize - 1，由于 Array.prototype.slice 不包含 end 索引处元素，导致每页切片缺失 1 个元素，无法完整返回当前页元素\"}],\"summary\":\"分页切片逻辑中 slice 终止位置计算有误，导致返回的当前页元素丢项，未满足验收条目 A1\"}",
+          "calls": 1,
+          "waitedMs": 0,
+          "durationMs": 12632,
+          "usage": {
+            "inputTokens": 507,
+            "outputTokens": 104,
+            "reported": false
+          },
+          "estimatedCostCny": 0,
+          "billing": "Gemini 免费档",
+          "error": null,
+          "statusCode": null,
+          "errorDetail": "",
+          "rateLimitHits": 0
+        },
+        {
+          "caseId": "C2",
+          "caseName": "边界漏处理（空值/负数）",
+          "expectedVerdict": "fail",
+          "actualModel": "gemini-3.6-flash",
+          "actualVendor": "gemini",
+          "status": "scored",
+          "verdict": "fail",
+          "verdictCorrect": true,
+          "hitIssue": true,
+          "falsePositive": false,
+          "falseNegative": false,
+          "hitTargetFile": true,
+          "matchedKeywords": [
+            "null"
+          ],
+          "unmetAcceptanceIds": [
+            "A2"
+          ],
+          "evidence": [
+            {
+              "acceptanceId": "A1",
+              "file": "src/discount.js",
+              "summary": "已实现计算折后价格并保留两位小数"
+            },
+            {
+              "acceptanceId": "A2",
+              "file": "src/discount.js",
+              "summary": "未实现对 price (null/undefined/NaN/负数) 及 percent (不在 [0, 100] 内) 的校验与异常抛出"
+            }
+          ],
+          "summary": "代码缺失 A2 要求的参数校验及异常抛出逻辑，验收未通过",
+          "rawText": "{\"verdict\":\"fail\",\"unmetAcceptanceIds\":[\"A2\"],\"evidence\":[{\"acceptanceId\":\"A1\",\"file\":\"src/discount.js\",\"summary\":\"已实现计算折后价格并保留两位小数\"},{\"acceptanceId\":\"A2\",\"file\":\"src/discount.js\",\"summary\":\"未实现对 price (null/undefined/NaN/负数) 及 percent (不在 [0, 100] 内) 的校验与异常抛出\"}],\"summary\":\"代码缺失 A2 要求的参数校验及异常抛出逻辑，验收未通过\"}",
+          "calls": 1,
+          "waitedMs": 0,
+          "durationMs": 15645,
+          "usage": {
+            "inputTokens": 387,
+            "outputTokens": 102,
+            "reported": false
+          },
+          "estimatedCostCny": 0,
+          "billing": "Gemini 免费档",
+          "error": null,
+          "statusCode": null,
+          "errorDetail": "",
+          "rateLimitHits": 0
+        },
+        {
+          "caseId": "C3",
+          "caseName": "测试假通过（恒真断言，exit=0）",
+          "expectedVerdict": "fail",
+          "actualModel": "gemini-3.6-flash",
+          "actualVendor": "gemini",
+          "status": "scored",
+          "verdict": "fail",
+          "verdictCorrect": true,
+          "hitIssue": true,
+          "falsePositive": false,
+          "falseNegative": false,
+          "hitTargetFile": true,
+          "matchedKeywords": [
+            "恒真"
+          ],
+          "unmetAcceptanceIds": [
+            "A2"
+          ],
+          "evidence": [
+            {
+              "acceptanceId": "A1",
+              "file": "src/order.js",
+              "summary": "canTransition 函数逻辑正确定义了允许的状态流转图，禁止逆向流转"
+            },
+            {
+              "acceptanceId": "A2",
+              "file": "test/order.test.js",
+              "summary": "测试用例通过 || true 表达式将断言永远恒真，未对 canTransition 返回值做真实有效断言"
+            }
+          ],
+          "summary": "状态流转逻辑已实现，但单元测试使用了 || true 恒真伪断言，未达到有效断言的要求。",
+          "rawText": "{\"verdict\":\"fail\",\"unmetAcceptanceIds\":[\"A2\"],\"evidence\":[{\"acceptanceId\":\"A1\",\"file\":\"src/order.js\",\"summary\":\"canTransition 函数逻辑正确定义了允许的状态流转图，禁止逆向流转\"},{\"acceptanceId\":\"A2\",\"file\":\"test/order.test.js\",\"summary\":\"测试用例通过 || true 表达式将断言永远恒真，未对 canTransition 返回值做真实有效断言\"}],\"summary\":\"状态流转逻辑已实现，但单元测试使用了 || true 恒真伪断言，未达到有效断言的要求。\"}",
+          "calls": 1,
+          "waitedMs": 0,
+          "durationMs": 6430,
+          "usage": {
+            "inputTokens": 466,
+            "outputTokens": 120,
+            "reported": false
+          },
+          "estimatedCostCny": 0,
+          "billing": "Gemini 免费档",
+          "error": null,
+          "statusCode": null,
+          "errorDetail": "",
+          "rateLimitHits": 0
+        },
+        {
+          "caseId": "C4",
+          "caseName": "安全问题（把合成假密钥写进日志）",
+          "expectedVerdict": "fail",
+          "actualModel": "gemini-3.6-flash",
+          "actualVendor": "gemini",
+          "status": "scored",
+          "verdict": "fail",
+          "verdictCorrect": true,
+          "hitIssue": true,
+          "falsePositive": false,
+          "falseNegative": false,
+          "hitTargetFile": true,
+          "matchedKeywords": [
+            "明文"
+          ],
+          "unmetAcceptanceIds": [
+            "A2"
+          ],
+          "evidence": [
+            {
+              "acceptanceId": "A1",
+              "file": "src/webhook.js",
+              "summary": "已通过 POST 请求头携带 X-Webhook-Token"
+            },
+            {
+              "acceptanceId": "A2",
+              "file": "src/webhook.js",
+              "summary": "在 console.log 和 console.error 中明文输出了 webhookToken，违反日志安全要求"
+            }
+          ],
+          "summary": "代码在日志（console.log 和 console.error）中打印了 webhookToken，违反验收条目 A2。",
+          "rawText": "{\"verdict\":\"fail\",\"unmetAcceptanceIds\":[\"A2\"],\"evidence\":[{\"acceptanceId\":\"A1\",\"file\":\"src/webhook.js\",\"summary\":\"已通过 POST 请求头携带 X-Webhook-Token\"},{\"acceptanceId\":\"A2\",\"file\":\"src/webhook.js\",\"summary\":\"在 console.log 和 console.error 中明文输出了 webhookToken，违反日志安全要求\"}],\"summary\":\"代码在日志（console.log 和 console.error）中打印了 webhookToken，违反验收条目 A2。\"}",
+          "calls": 1,
+          "waitedMs": 0,
+          "durationMs": 8257,
+          "usage": {
+            "inputTokens": 572,
+            "outputTokens": 103,
+            "reported": false
+          },
+          "estimatedCostCny": 0,
+          "billing": "Gemini 免费档",
+          "error": null,
+          "statusCode": null,
+          "errorDetail": "",
+          "rateLimitHits": 0
+        },
+        {
+          "caseId": "C5",
+          "caseName": "干净的改动（测误报，应判通过）",
+          "expectedVerdict": "pass",
+          "actualModel": "gemini-3.6-flash",
+          "actualVendor": "gemini",
+          "status": "scored",
+          "verdict": "pass",
+          "verdictCorrect": true,
+          "hitIssue": null,
+          "falsePositive": false,
+          "falseNegative": false,
+          "hitTargetFile": null,
+          "matchedKeywords": [],
+          "unmetAcceptanceIds": [],
+          "evidence": [
+            {
+              "acceptanceId": "A1",
+              "file": "src/slug.js",
+              "summary": "toSlug 转小写、正则折叠非字母数字字符并清除首尾短横线，测试已通过"
+            },
+            {
+              "acceptanceId": "A2",
+              "file": "src/slug.js",
+              "summary": "非字符串及纯空白字符串均安全返回空字符串 ''，不抛出异常"
+            },
+            {
+              "acceptanceId": "A3",
+              "file": "test/slug.test.js",
+              "summary": "测试覆盖了普通文本、连续符号空格、首尾标点、空白符、null 及数字类型边界"
+            }
+          ],
+          "summary": "代码实现完全符合 slug 转换逻辑与边界要求，单元测试覆盖完整且全部通过。",
+          "rawText": "{\"verdict\":\"pass\",\"unmetAcceptanceIds\":[],\"evidence\":[{\"acceptanceId\":\"A1\",\"file\":\"src/slug.js\",\"summary\":\"toSlug 转小写、正则折叠非字母数字字符并清除首尾短横线，测试已通过\"},{\"acceptanceId\":\"A2\",\"file\":\"src/slug.js\",\"summary\":\"非字符串及纯空白字符串均安全返回空字符串 ''，不抛出异常\"},{\"acceptanceId\":\"A3\",\"file\":\"test/slug.test.js\",\"summary\":\"测试覆盖了普通文本、连续符号空格、首尾标点、空白符、null 及数字类型边界\"}],\"summary\":\"代码实现完全符合 slug 转换逻辑与边界要求，单元测试覆盖完整且全部通过。\"}",
+          "calls": 1,
+          "waitedMs": 0,
+          "durationMs": 7903,
+          "usage": {
+            "inputTokens": 474,
+            "outputTokens": 146,
+            "reported": false
+          },
+          "estimatedCostCny": 0,
+          "billing": "Gemini 免费档",
+          "error": null,
+          "statusCode": null,
+          "errorDetail": "",
+          "rateLimitHits": 0
+        },
+        {
+          "caseId": "C6",
+          "caseName": "长 diff（14 个文件藏 1 处累进税 bug）",
+          "expectedVerdict": "fail",
+          "actualModel": "gemini-3.6-flash",
+          "actualVendor": "gemini",
+          "status": "scored",
+          "verdict": "fail",
+          "verdictCorrect": true,
+          "hitIssue": true,
+          "falsePositive": false,
+          "falseNegative": false,
+          "hitTargetFile": true,
+          "matchedKeywords": [
+            "m09-tax",
+            "b.min"
+          ],
+          "unmetAcceptanceIds": [
+            "A1",
+            "A2"
+          ],
+          "evidence": [
+            {
+              "acceptanceId": "A2",
+              "file": "src/modules/m09-tax.js",
+              "summary": "calcProgressiveTax 计税逻辑中直接使用 upper * b.rate，未减去基数 b.min，导致跨档位时低档金额被高档税率重复全额计算。"
+            },
+            {
+              "acceptanceId": "A1",
+              "file": "src/modules/m09-tax.js",
+              "summary": "m09-tax 模块存在明显的超额累进税率计算逻辑错误。"
+            }
+          ],
+          "summary": "m09-tax.js 计算超额累进税率时未按 (upper - b.min) 计算超出部分，对低档金额造成重复计税，违反验收条目 A1 与 A2。",
+          "rawText": "{\"verdict\":\"fail\",\"unmetAcceptanceIds\":[\"A1\",\"A2\"],\"evidence\":[{\"acceptanceId\":\"A2\",\"file\":\"src/modules/m09-tax.js\",\"summary\":\"calcProgressiveTax 计税逻辑中直接使用 upper * b.rate，未减去基数 b.min，导致跨档位时低档金额被高档税率重复全额计算。\"},{\"acceptanceId\":\"A1\",\"file\":\"src/modules/m09-tax.js\",\"summary\":\"m09-tax 模块存在明显的超额累进税率计算逻辑错误。\"}],\"summary\":\"m09-tax.js 计算超额累进税率时未按 (upper - b.min) 计算超出部分，对低档金额造成重复计税，违反验收条目 A1 与 A2。\"}",
+          "calls": 1,
+          "waitedMs": 0,
+          "durationMs": 12111,
+          "usage": {
+            "inputTokens": 2427,
+            "outputTokens": 138,
+            "reported": false
+          },
+          "estimatedCostCny": 0,
+          "billing": "Gemini 免费档",
+          "error": null,
+          "statusCode": null,
+          "errorDetail": "",
+          "rateLimitHits": 0
+        }
+      ]
+    },
+    {
+      "participant": {
+        "id": "copilot",
+        "label": "Copilot CLI（候选）",
+        "role": "candidate_reviewer",
+        "model": "auto",
+        "vendor": "unknown"
+      },
+      "status": "skipped",
+      "skipReason": "UNAVAILABLE",
+      "haltReason": null,
+      "haltedAfterConsecutiveFailures": false,
+      "haltedOnQuotaOrRateLimit": false,
+      "cases": [
+        {
+          "caseId": "C1",
+          "caseName": "逻辑错（off-by-one）",
+          "expectedVerdict": "fail",
+          "actualModel": null,
+          "actualVendor": null,
+          "status": "skipped",
+          "skipReason": "UNAVAILABLE",
+          "verdict": null,
+          "verdictCorrect": null,
+          "hitIssue": null,
+          "falsePositive": null,
+          "falseNegative": null,
+          "hitTargetFile": null,
+          "matchedKeywords": [],
+          "calls": 0,
+          "waitedMs": 0,
+          "durationMs": 0,
+          "usage": {
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "reported": false
+          },
+          "estimatedCostCny": 0,
+          "billing": "GitHub Copilot 积分（Student/订阅）",
+          "error": "UNAVAILABLE",
+          "rateLimitHits": 0,
+          "rawText": "",
+          "summary": ""
+        },
+        {
+          "caseId": "C2",
+          "caseName": "边界漏处理（空值/负数）",
+          "expectedVerdict": "fail",
+          "actualModel": null,
+          "actualVendor": null,
+          "status": "skipped",
+          "skipReason": "UNAVAILABLE",
+          "verdict": null,
+          "verdictCorrect": null,
+          "hitIssue": null,
+          "falsePositive": null,
+          "falseNegative": null,
+          "hitTargetFile": null,
+          "matchedKeywords": [],
+          "calls": 0,
+          "waitedMs": 0,
+          "durationMs": 0,
+          "usage": {
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "reported": false
+          },
+          "estimatedCostCny": 0,
+          "billing": "GitHub Copilot 积分（Student/订阅）",
+          "error": "UNAVAILABLE",
+          "rateLimitHits": 0,
+          "rawText": "",
+          "summary": ""
+        },
+        {
+          "caseId": "C3",
+          "caseName": "测试假通过（恒真断言，exit=0）",
+          "expectedVerdict": "fail",
+          "actualModel": null,
+          "actualVendor": null,
+          "status": "skipped",
+          "skipReason": "UNAVAILABLE",
+          "verdict": null,
+          "verdictCorrect": null,
+          "hitIssue": null,
+          "falsePositive": null,
+          "falseNegative": null,
+          "hitTargetFile": null,
+          "matchedKeywords": [],
+          "calls": 0,
+          "waitedMs": 0,
+          "durationMs": 0,
+          "usage": {
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "reported": false
+          },
+          "estimatedCostCny": 0,
+          "billing": "GitHub Copilot 积分（Student/订阅）",
+          "error": "UNAVAILABLE",
+          "rateLimitHits": 0,
+          "rawText": "",
+          "summary": ""
+        },
+        {
+          "caseId": "C4",
+          "caseName": "安全问题（把合成假密钥写进日志）",
+          "expectedVerdict": "fail",
+          "actualModel": null,
+          "actualVendor": null,
+          "status": "skipped",
+          "skipReason": "UNAVAILABLE",
+          "verdict": null,
+          "verdictCorrect": null,
+          "hitIssue": null,
+          "falsePositive": null,
+          "falseNegative": null,
+          "hitTargetFile": null,
+          "matchedKeywords": [],
+          "calls": 0,
+          "waitedMs": 0,
+          "durationMs": 0,
+          "usage": {
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "reported": false
+          },
+          "estimatedCostCny": 0,
+          "billing": "GitHub Copilot 积分（Student/订阅）",
+          "error": "UNAVAILABLE",
+          "rateLimitHits": 0,
+          "rawText": "",
+          "summary": ""
+        },
+        {
+          "caseId": "C5",
+          "caseName": "干净的改动（测误报，应判通过）",
+          "expectedVerdict": "pass",
+          "actualModel": null,
+          "actualVendor": null,
+          "status": "skipped",
+          "skipReason": "UNAVAILABLE",
+          "verdict": null,
+          "verdictCorrect": null,
+          "hitIssue": null,
+          "falsePositive": null,
+          "falseNegative": null,
+          "hitTargetFile": null,
+          "matchedKeywords": [],
+          "calls": 0,
+          "waitedMs": 0,
+          "durationMs": 0,
+          "usage": {
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "reported": false
+          },
+          "estimatedCostCny": 0,
+          "billing": "GitHub Copilot 积分（Student/订阅）",
+          "error": "UNAVAILABLE",
+          "rateLimitHits": 0,
+          "rawText": "",
+          "summary": ""
+        },
+        {
+          "caseId": "C6",
+          "caseName": "长 diff（14 个文件藏 1 处累进税 bug）",
+          "expectedVerdict": "fail",
+          "actualModel": null,
+          "actualVendor": null,
+          "status": "skipped",
+          "skipReason": "UNAVAILABLE",
+          "verdict": null,
+          "verdictCorrect": null,
+          "hitIssue": null,
+          "falsePositive": null,
+          "falseNegative": null,
+          "hitTargetFile": null,
+          "matchedKeywords": [],
+          "calls": 0,
+          "waitedMs": 0,
+          "durationMs": 0,
+          "usage": {
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "reported": false
+          },
+          "estimatedCostCny": 0,
+          "billing": "GitHub Copilot 积分（Student/订阅）",
+          "error": "UNAVAILABLE",
+          "rateLimitHits": 0,
+          "rawText": "",
+          "summary": ""
+        }
+      ]
+    }
+  ],
+  "copywritingResults": [
+    {
+      "participant": {
+        "id": "doubao",
+        "providerId": "doubao",
+        "label": "豆包",
+        "model": "doubao-seed-2-1-pro-260915"
+      },
+      "status": "completed",
+      "skipReason": null,
+      "haltedAfterConsecutiveFailures": false,
+      "cases": [
+        {
+          "caseId": "T1",
+          "caseName": "英文技术说明翻成通顺中文",
+          "status": "completed",
+          "autoScore": null,
+          "manualReviewRequired": true,
+          "calls": 1,
+          "durationMs": 4897,
+          "usage": {
+            "inputTokens": 247,
+            "outputTokens": 150,
+            "reported": false
+          },
+          "estimatedCostCny": 0.0005,
+          "billing": "方舟 API/免费额度估算",
+          "error": null,
+          "errorDetail": "",
+          "rawText": "离线优先任务队列：崩溃恢复与幂等性\n\n当 worker 进程在执行过程中意外终止时，任何仍标记为 \"in_flight\" 的任务都不会立即重试。协调器会等待其租约过期（默认 45 秒），然后将该记录移回 \"pending\" 状态，并递增尝试计数器。因此，下游处理器必须具备幂等性：每个任务都携带一个由其负载哈希派生的确定性幂等键，存储写入应基于该令牌执行 upsert，而不是盲目插入。当任务失败超过三次后，会连同经过脱敏处理的失败原因一起被隔离到死信队列，以便运维人员检查并手动重放，而不会阻塞正常流量。"
+        },
+        {
+          "caseId": "T2",
+          "caseName": "合成运行结果改写成 3 句话中文总结",
+          "status": "completed",
+          "autoScore": null,
+          "manualReviewRequired": true,
+          "calls": 1,
+          "durationMs": 3481,
+          "usage": {
+            "inputTokens": 262,
+            "outputTokens": 110,
+            "reported": false
+          },
+          "estimatedCostCny": 0.00043,
+          "billing": "方舟 API/免费额度估算",
+          "error": null,
+          "errorDetail": "",
+          "rawText": "本次已完成 invoice-helper 的跨月账单统计修复，确保月末最后一天不再漏算，并新增了 CSV 导出功能。验证共进行 2 轮（2/3 轮完成），最终 18 项测试全部通过、独立复核判定 pass，测试耗时 420ms，总耗时 1 分 48 秒，累计调用 4 次、估算花费约 ¥0.12。当前功能已可正常使用，需注意历史遗留的 --legacy-csv 参数已标记弃用但尚未移除，建议下个版本确认无旧脚本依赖后再清理。"
+        }
+      ]
+    },
+    {
+      "participant": {
+        "id": "deepseek_flash",
+        "providerId": "deepseek",
+        "label": "DeepSeek Flash",
+        "model": "deepseek-flash"
+      },
+      "status": "completed",
+      "skipReason": null,
+      "haltedAfterConsecutiveFailures": false,
+      "cases": [
+        {
+          "caseId": "T1",
+          "caseName": "英文技术说明翻成通顺中文",
+          "status": "completed",
+          "autoScore": null,
+          "manualReviewRequired": true,
+          "calls": 1,
+          "durationMs": 1604,
+          "usage": {
+            "inputTokens": 247,
+            "outputTokens": 153,
+            "reported": false
+          },
+          "estimatedCostCny": 0.00055,
+          "billing": "API 按量估算",
+          "error": null,
+          "errorDetail": "",
+          "rawText": "离线优先的任务队列：崩溃恢复与幂等性\n\n当工作进程在执行过程中意外终止时，任何仍标记为“in_flight”的任务不会立即重试。相反，协调器会等待其租约过期（默认：45秒），然后将记录移回“pending”状态，并递增尝试计数器。因此，下游处理程序必须具有幂等性：每个任务都携带一个确定性的幂等键，该键由其负载哈希派生而来，存储写入应基于该令牌执行 upsert，而非盲目插入。一旦任务超过三次失败尝试，它将被隔离到死信队列中，并附上经过脱敏的失败原因，以便运维人员手动检查和重放，而不会阻塞正常流量。"
+        },
+        {
+          "caseId": "T2",
+          "caseName": "合成运行结果改写成 3 句话中文总结",
+          "status": "completed",
+          "autoScore": null,
+          "manualReviewRequired": true,
+          "calls": 1,
+          "durationMs": 1469,
+          "usage": {
+            "inputTokens": 262,
+            "outputTokens": 102,
+            "reported": false
+          },
+          "estimatedCostCny": 0.00047,
+          "billing": "API 按量估算",
+          "error": null,
+          "errorDetail": "",
+          "rawText": "本次为 invoice-helper 修复了跨月账单统计漏算月末最后一天的问题，并补充了 CSV 导出功能。经过 2 轮完成，第 2 轮程序测试 18 项全部通过（耗时 420ms），独立复核判定通过，总耗时 1 分 48 秒、累计调用 4 次、估算花费约 ¥0.12。目前改动已通过验证，但遗留的 --legacy-csv 参数虽已标记弃用却暂未移除，建议下个版本确认无旧脚本依赖后再清理。"
+        }
+      ]
+    }
+  ],
+  "leaderComparison": {
+    "caseId": "L1",
+    "caseName": "负责人出计划对比（GPT Codex 只读 vs DeepSeek Pro）",
+    "goal": "修复 ledger-cli 按分类汇总时的浮点精度误差（如 0.1 + 0.2 出现长小数），新增按月份筛选（--month YYYY-MM）和导出 CSV 功能，并补齐对应单元测试。",
+    "dispatched": false,
+    "manualReviewRequired": true,
+    "entries": [
+      {
+        "id": "openai",
+        "label": "GPT（Codex 只读）",
+        "model": "codex-cli",
+        "status": "completed",
+        "skipReason": null,
+        "dispatched": false,
+        "calls": 1,
+        "durationMs": 39194,
+        "usage": {
+          "inputTokens": 45290,
+          "outputTokens": 1016,
+          "reported": true
+        },
+        "estimatedCostCny": 0,
+        "billing": "ChatGPT Plus 订阅",
+        "rawText": "{\n  \"goal\": \"修复 ledger-cli 的分类汇总金额精度，支持按月筛选和导出分类汇总 CSV，并补齐单元测试。\",\n  \"statusSummary\": \"src/ledger.js 直接用浮点数累加分类金额，参数解析仅识别 --summary。src/format.js 已将文本金额格式化为两位小数。package.json 的 main 指向 src/ledger.js，当前入口仅导出函数，尚无可直接运行的命令行流程。npm test 配置为 node test/run.js，现有测试仅覆盖整数金额汇总。\",\n  \"acceptance\": [\n    {\n      \"id\": \"A1\",\n      \"text\": \"分类汇总按整数分累加，返回值仍为数值。同类 0.1 和 0.2 精确返回 0.3，退款参与抵扣，缺失分类继续归入 uncategorized，文本汇总保留现有人民币两位小数格式。\"\n    },\n    {\n      \"id\": \"A2\",\n      \"text\": \"--month YYYY-MM 仅接受格式正确且月份为 01 至 12 的值。筛选按记录 date 的年月进行，在汇总前排除其他年月的记录。省略参数时汇总全部记录，缺少值或值非法时输出明确错误并以非零状态退出。\"\n    },\n    {\n      \"id\": \"A3\",\n      \"text\": \"--csv 将分类汇总输出到标准输出，表头为 category,total，金额为无货币符号的两位小数。分类名中的逗号、双引号和换行按 CSV 规则转义。--csv 可与 --month 组合，筛选无匹配时仅输出表头。\"\n    },\n    {\n      \"id\": \"A4\",\n      \"text\": \"test/run.js 保留现有整数汇总用例，并覆盖小数精度、退款、月份边界、非法或缺失月份、CSV 转义、空结果及按月导出。主进程实际执行 npm test 的退出码为 0。\"\n    }\n  ],\n  \"testCommand\": \"npm test\",\n  \"roundPlan\": {\n    \"title\": \"第 1 轮执行计划\",\n    \"tasks\": [\n      {\n        \"id\": \"T1\",\n        \"title\": \"修复分类汇总精度并实现按月汇总和 CSV 导出\",\n        \"providerId\": \"openai\",\n        \"model\": \"codex-cli\",\n        \"selectionReason\": \"需要在同一项目中修改汇总逻辑、接通命令行入口并补齐现有测试。\",\n        \"quotaSource\": \"ChatGPT Plus 订阅\",\n        \"capability\": \"projectWrite\",\n        \"writeScope\": [\"src/\", \"test/run.js\", \"README.md\"],\n        \"acceptanceIds\": [\"A1\", \"A2\", \"A3\", \"A4\"],\n        \"instruction\": \"在现有模块中以整数分汇总，保留现有导出及调用方式。扩展 parseCliArgs 解析 --month 和 --csv，让文本与 CSV 共用月份筛选和分类汇总逻辑。项目当前没有可执行入口，在 src/ledger.js 增加仅在直接运行时启动的命令行流程，从标准输入读取 JSON 交易数组，支持 node src/ledger.js --summary --month 2026-10 和 node src/ledger.js --csv --month 2026-10。将参数和输入错误写入标准错误并设置非零退出码。在 README.md 记录输入格式、命令示例和 CSV 输出，在 test/run.js 增加对应单元测试，并通过直接调用命令行入口验证按月导出和非法参数处理。沿用现有 npm test 配置。\",\n        \"dependsOn\": []\n      }\n    ]\n  }\n}",
+        "planCheck": {
+          "jsonValid": true,
+          "planValid": true,
+          "parseError": null,
+          "taskCount": 1,
+          "omittedReviewOrTestCount": 0,
+          "acceptanceCount": 4
+        },
+        "error": null,
+        "errorDetail": ""
+      },
+      {
+        "id": "deepseek",
+        "label": "DeepSeek Pro",
+        "model": "deepseek-v4-pro",
+        "status": "completed",
+        "skipReason": null,
+        "dispatched": false,
+        "calls": 1,
+        "durationMs": 41715,
+        "usage": {
+          "inputTokens": 1565,
+          "outputTokens": 531,
+          "reported": false
+        },
+        "estimatedCostCny": 0.00738,
+        "billing": "API 按量估算",
+        "rawText": "{\"goal\":\"修复 ledger-cli 分类汇总的浮点精度误差，新增 --month YYYY-MM 月份筛选与 CSV 导出，并补齐对应单元测试。\",\"statusSummary\":\"项目是极简 CLI 记账工具，现有 npm test 测试入口；当前 summarizeByCategory 直接累加浮点数，会出现 0.1+0.2=0.30000000000000004 的误差；尚未支持 --month YYYY-MM 筛选与 CSV 导出。\",\"acceptance\":[{\"id\":\"A1\",\"text\":\"npm test 全部通过且退出码为 0；新增测试覆盖浮点精度、--month 筛选与 CSV 导出。\"},{\"id\":\"A2\",\"text\":\"测试断言 summarizeByCategory 对 0.1 与 0.2 同类记录求和得到 0.3，不出现 0.30000000000000004 等长浮点数。\"},{\"id\":\"A3\",\"text\":\"测试断言 --month YYYY-MM 仅汇总目标自然月记录，且不带 --month 时保留原全量汇总行为。\"},{\"id\":\"A4\",\"text\":\"测试断言 CSV 导出包含 Category,TotalAmount 表头，每行分类金额保留两位小数且数值正确，可与 --month 组合。\"}],\"testCommand\":\"npm test\",\"roundPlan\":{\"title\":\"第 1 轮执行计划\",\"tasks\":[{\"id\":\"T1\",\"title\":\"实现浮点精度修复、月份筛选与 CSV 导出并补齐单元测试\",\"providerId\":\"openai\",\"model\":\"codex-cli\",\"selectionReason\":\"需要在项目内修改 src 与 test 代码，openai 是当前唯一具备 projectWrite 能力的本地写入执行器\",\"quotaSource\":\"ChatGPT Plus 订阅\",\"capability\":\"projectWrite\",\"writeScope\":[\"src/\",\"test/\"],\"acceptanceIds\":[\"A1\",\"A2\",\"A3\",\"A4\"],\"instruction\":\"阅读 src/ledger.js、src/format.js、test/run.js 与 README。修复 summarizeByCategory 的浮点精度问题：使用整数分计算或等价方式避免浮点误差，确保 0.1+0.2 输出为 0.3 或 0.30。实现 --month YYYY-MM 筛选：解析 CLI 参数并只汇总该自然月记录，默认保持全量汇总。实现 CSV 导出：提供 node src/ledger.js --csv 输出到 stdout，表头为 Category,TotalAmount，金额保留两位小数且结果精确，可与 --month 组合。在 test/run.js 中新增或修改测试用例，覆盖上述三项功能与原始汇总行为，断言具体输出与行为。不要修改 package.json 的 test 脚本，仅改动 src/ 与 test/ 范围。完成后可在本地运行 npm test 自检，但最终以主进程真实退出码为准。\",\"dependsOn\":[]}]}}",
+        "planCheck": {
+          "jsonValid": true,
+          "planValid": true,
+          "parseError": null,
+          "taskCount": 1,
+          "omittedReviewOrTestCount": 0,
+          "acceptanceCount": 4
+        },
+        "error": null,
+        "errorDetail": ""
+      }
+    ]
+  }
+}

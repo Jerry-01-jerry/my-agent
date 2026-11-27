@@ -1,0 +1,9 @@
+{
+  "name": "ledger-cli-synthetic",
+  "version": "1.0.0",
+  "description": "Synthetic CLI expense ledger for bakeoff leader planning comparison.",
+  "main": "src/ledger.js",
+  "scripts": {
+    "test": "node test/run.js"
+  }
+}

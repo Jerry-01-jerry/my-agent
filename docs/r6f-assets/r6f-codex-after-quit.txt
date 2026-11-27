@@ -1,0 +1,13 @@
+91909 | Mon Nov 23 21:10:00 2026     | /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/158.0.8127.37/Helpers/Codex (Aperitif).
+91911 | Mon Nov 23 21:10:00 2026     | /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/158.0.8127.37/Helpers/Codex (Aperitif).
+91931 | Mon Nov 23 21:10:03 2026     | /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/158.0.8127.37/Helpers/Codex (Aperitif).
+91932 | Mon Nov 23 21:10:03 2026     | /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/158.0.8127.37/Helpers/Codex (Aperitif R
+91933 | Mon Nov 23 21:10:03 2026     | /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/158.0.8127.37/Helpers/Codex (Aperitif R
+91939 | Mon Nov 23 21:10:04 2026     | /Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex -c features.code_mode_host=true
+91947 | Mon Nov 23 21:10:08 2026     | /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/158.0.8127.37/Helpers/Codex (Aperitif).
+91958 | Mon Nov 23 21:10:09 2026     | /Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex -c forced_login_method="chatgpt
+91960 | Mon Nov 23 21:10:09 2026     | /Users/a1/.codex/computer-use/Codex Computer Use.app/Contents/MacOS/SkyComputerUseService
+91983 | Mon Nov 23 21:10:15 2026     | /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/158.0.8127.37/Helpers/Codex (Aperitif R
+91985 | Mon Nov 23 21:10:16 2026     | /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/158.0.8127.37/Helpers/Codex (Aperitif R
+92006 | Mon Nov 23 21:10:19 2026     | /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/158.0.8127.37/Helpers/Codex (Aperitif R
+92175 | Mon Nov 23 21:12:35 2026     | /Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex-code-mode-host --listen grpc+stdio://

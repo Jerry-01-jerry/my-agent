@@ -1,0 +1,57 @@
+{
+  "selectA": "SELECTED",
+  "aNews": {
+    "ms": 721,
+    "failed": false,
+    "steps": [
+      "项目群内已禁用联网模式（联网只在「闲聊」中使用），本次改走普通对话。"
+    ],
+    "metas": [
+      "DeepSeek 回复 · 总调度分给 DeepSeek",
+      "DeepSeek 回复 · 总调度分给 DeepSeek",
+      "DeepSeek 回复 · 总调度分给 DeepSeek"
+    ],
+    "sources": 0,
+    "replyHead": "我没有联网，查不到今天的科技新闻。你可以把新闻链接或文件放到桌面，我读完再帮你总结。",
+    "provider": "deepseek",
+    "webProcInWindow": false,
+    "psBlocks": []
+  },
+  "selectCasual": "SELECTED",
+  "casualNews": {
+    "ms": 713,
+    "failed": false,
+    "steps": [
+      "已压缩 4 条历史对话"
+    ],
+    "metas": [
+      "DeepSeek 回复 · 总调度分给 DeepSeek",
+      "DeepSeek 回复 · 总调度分给 DeepSeek",
+      "DeepSeek 回复 · 总调度分给 DeepSeek",
+      "DeepSeek 回复 · 总调度分给 DeepSeek",
+      "DeepSeek 回复 · 总调度分给 DeepSeek"
+    ],
+    "replyHead": "我没法联网，所以没法给你今天的科技新闻。如果你能告诉我具体想了解哪条消息，或者把网页/文件内容发给我，我可以帮你解读。",
+    "provider": "deepseek",
+    "sourcesBox": 0,
+    "sources": {
+      "sourceLines": [],
+      "meta": "DeepSeek 回复 · 总调度分给 DeepSeek"
+    },
+    "webProcInWindow": false
+  },
+  "casualSingleRegression": {
+    "ms": 1426,
+    "failed": false,
+    "reply": "集成测试是验证多个模块组合在一起后能否正确协同工作的测试。",
+    "meta": [
+      "DeepSeek 回复 · 总调度分给 DeepSeek",
+      "DeepSeek 回复 · 总调度分给 DeepSeek",
+      "DeepSeek 回复 · 总调度分给 DeepSeek",
+      "DeepSeek 回复 · 总调度分给 DeepSeek",
+      "DeepSeek 回复 · 总调度分给 DeepSeek",
+      "DeepSeek 回复 · 总调度分给 DeepSeek"
+    ],
+    "provider": "deepseek"
+  }
+}

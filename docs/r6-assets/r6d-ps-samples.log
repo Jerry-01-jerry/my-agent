@@ -1,0 +1,136 @@
+===== 2026-11-23 22:26:58 =====
+  509 99880       00:00 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-only -C 
+===== 2026-11-23 22:27:00 =====
+  509 99880       00:03 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-only -C 
+===== 2026-11-23 22:27:02 =====
+  509 99880       00:05 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-only -C 
+===== 2026-11-23 22:27:04 =====
+  509 99880       00:07 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-only -C 
+===== 2026-11-23 22:27:06 =====
+  509 99880       00:09 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-only -C 
+===== 2026-11-23 22:27:08 =====
+  509 99880       00:11 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-only -C 
+===== 2026-11-23 22:27:10 =====
+  509 99880       00:13 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-only -C 
+===== 2026-11-23 22:27:12 =====
+  509 99880       00:15 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-only -C 
+===== 2026-11-23 22:27:14 =====
+  509 99880       00:17 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-only -C 
+===== 2026-11-23 22:27:16 =====
+  509 99880       00:19 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-only -C 
+===== 2026-11-23 22:27:18 =====
+  509 99880       00:21 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-only -C 
+===== 2026-11-23 22:27:20 =====
+  509 99880       00:23 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-only -C 
+===== 2026-11-23 22:27:22 =====
+  509 99880       00:25 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-only -C 
+===== 2026-11-23 22:27:24 =====
+  509 99880       00:27 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-only -C 
+===== 2026-11-23 22:27:26 =====
+  509 99880       00:29 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-only -C 
+===== 2026-11-23 22:27:29 =====
+(no matching processes)
+===== 2026-11-23 22:28:12 =====
+ 1090 99880       00:01 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox workspace-wri
+===== 2026-11-23 22:28:14 =====
+ 1090 99880       00:03 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox workspace-wri
+===== 2026-11-23 22:28:16 =====
+ 1090 99880       00:05 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox workspace-wri
+===== 2026-11-23 22:28:18 =====
+ 1090 99880       00:07 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox workspace-wri
+===== 2026-11-23 22:28:20 =====
+ 1090 99880       00:09 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox workspace-wri
+===== 2026-11-23 22:28:22 =====
+ 1090 99880       00:11 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox workspace-wri
+===== 2026-11-23 22:28:24 =====
+ 1090 99880       00:13 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox workspace-wri
+===== 2026-11-23 22:28:26 =====
+ 1090 99880       00:15 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox workspace-wri
+===== 2026-11-23 22:28:28 =====
+ 1090 99880       00:17 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox workspace-wri
+===== 2026-11-23 22:28:31 =====
+ 1090 99880       00:20 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox workspace-wri
+===== 2026-11-23 22:28:33 =====
+(no matching processes)
+===== 2026-11-23 22:33:09 =====
+ 3049 99880       00:01 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-only -C 
+===== 2026-11-23 22:33:11 =====
+ 3049 99880       00:03 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-only -C 
+===== 2026-11-23 22:33:14 =====
+ 3049 99880       00:06 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-only -C 
+===== 2026-11-23 22:33:16 =====
+ 3049 99880       00:08 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-only -C 
+===== 2026-11-23 22:33:18 =====
+ 3049 99880       00:10 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-only -C 
+===== 2026-11-23 22:33:20 =====
+ 3049 99880       00:12 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-only -C 
+===== 2026-11-23 22:33:22 =====
+ 3049 99880       00:14 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-only -C 
+===== 2026-11-23 22:33:24 =====
+ 3049 99880       00:16 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-only -C 
+===== 2026-11-23 22:33:26 =====
+ 3049 99880       00:18 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-only -C 
+===== 2026-11-23 22:33:28 =====
+ 3049 99880       00:20 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-only -C 
+===== 2026-11-23 22:33:30 =====
+ 3049 99880       00:22 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-only -C 
+===== 2026-11-23 22:33:32 =====
+ 3049 99880       00:24 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-only -C 
+===== 2026-11-23 22:33:34 =====
+ 3049 99880       00:26 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-only -C 
+===== 2026-11-23 22:33:36 =====
+(no matching processes)
+===== 2026-11-23 22:33:55 =====
+ 3328 99880       00:02 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox workspace-wri
+===== 2026-11-23 22:33:57 =====
+ 3328 99880       00:04 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox workspace-wri
+===== 2026-11-23 22:33:59 =====
+ 3328 99880       00:06 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox workspace-wri
+===== 2026-11-23 22:34:01 =====
+(no matching processes)
+===== 2026-11-23 22:38:30 =====
+ 4845 99880       00:02 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable shell_to
+===== 2026-11-23 22:38:32 =====
+ 4845 99880       00:04 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable shell_to
+===== 2026-11-23 22:38:34 =====
+ 4845 99880       00:06 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable shell_to
+===== 2026-11-23 22:38:36 =====
+ 4845 99880       00:08 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable shell_to
+===== 2026-11-23 22:38:38 =====
+(no matching processes)
+===== 2026-11-23 22:39:57 =====
+ 5307 99880       00:01 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable shell_to
+===== 2026-11-23 22:39:59 =====
+ 5307 99880       00:03 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable shell_to
+===== 2026-11-23 22:40:01 =====
+ 5307 99880       00:05 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable shell_to
+===== 2026-11-23 22:40:03 =====
+ 5307 99880       00:07 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable shell_to
+===== 2026-11-23 22:40:05 =====
+ 5307 99880       00:09 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable shell_to
+===== 2026-11-23 22:40:07 =====
+(no matching processes)
+===== 2026-11-23 22:40:15 =====
+ 5445 99880       00:00 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable shell_to
+===== 2026-11-23 22:40:18 =====
+ 5445 99880       00:03 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable shell_to
+===== 2026-11-23 22:40:20 =====
+ 5445 99880       00:05 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable shell_to
+===== 2026-11-23 22:40:22 =====
+ 5445 99880       00:07 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable shell_to
+===== 2026-11-23 22:40:24 =====
+ 5445 99880       00:09 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable shell_to
+===== 2026-11-23 22:40:26 =====
+ 5445 99880       00:11 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable shell_to
+===== 2026-11-23 22:40:28 =====
+ 5543 99880       00:01 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable shell_to
+===== 2026-11-23 22:40:30 =====
+ 5543 99880       00:03 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable shell_to
+===== 2026-11-23 22:40:32 =====
+ 5543 99880       00:05 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable shell_to
+===== 2026-11-23 22:40:34 =====
+ 5543 99880       00:07 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable shell_to
+===== 2026-11-23 22:40:36 =====
+ 5543 99880       00:09 /Users/a1/.npm-global/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex exec --json --ephemeral --ignore-user-config --skip-git-repo-check --sandbox read-only --disable shell_to
+===== 2026-11-23 22:40:38 =====
+(no matching processes)
