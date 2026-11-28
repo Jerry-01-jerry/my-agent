@@ -135,6 +135,20 @@ function owned(stat) {
   return typeof process.getuid !== 'function' || stat.uid === process.getuid();
 }
 
+function checkPrivateDirectory(dir, { requirePrivateMode = true } = {}) {
+  let stat;
+  try {
+    stat = fs.lstatSync(dir);
+  } catch (err) {
+    if (err.code === 'ENOENT') return false;
+    throw err;
+  }
+  if (!stat.isDirectory() || !owned(stat) || (requirePrivateMode && (stat.mode & 0o777) !== 0o700)) {
+    fail('UNSAFE_STORAGE');
+  }
+  return true;
+}
+
 function createPrivateDirectory(dir) {
   try {
     fs.mkdirSync(dir, { mode: 0o700 });
@@ -142,12 +156,17 @@ function createPrivateDirectory(dir) {
   } catch (err) {
     if (err.code !== 'EEXIST') throw err;
   }
-  const stat = fs.lstatSync(dir);
-  if (!stat.isDirectory() || !owned(stat) || (stat.mode & 0o777) !== 0o700) fail('UNSAFE_STORAGE');
+  if (!checkPrivateDirectory(dir)) fail('UNSAFE_STORAGE');
 }
 
 function openPrivateFile(file, flags) {
-  const fd = fs.openSync(file, flags | O_NOFOLLOW | O_NONBLOCK, 0o600);
+  let fd;
+  try {
+    fd = fs.openSync(file, flags | O_NOFOLLOW | O_NONBLOCK, 0o600);
+  } catch (err) {
+    if (err.code === 'ELOOP') fail('UNSAFE_STORAGE');
+    throw err;
+  }
   try {
     const stat = fs.fstatSync(fd);
     if (!stat.isFile() || !owned(stat) || stat.nlink !== 1 || (stat.mode & 0o777) !== 0o600) fail('UNSAFE_STORAGE');
@@ -484,4 +503,5 @@ function openEvidenceStore({ dataDir, spaceId, now = Date.now, secrets = collect
 
 module.exports = {
   SCHEMA_VERSION, REF_TYPES, SOURCE_TYPES, openEvidenceStore, UNAVAILABLE, INVALID, TOMBSTONES,
+  checkPrivateDirectory, createPrivateDirectory, openPrivateFile, readPrivateFile, persistReplace,
 };

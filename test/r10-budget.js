@@ -134,7 +134,8 @@ async function exerciseR10ChProjectPaths() {
       acceptance: [{ id: 'A1', text: '测试通过' }], testCommand: 'node -e "process.exit(1)"', maxRounds: 2,
       roundPlan: { title: '两轮计划', reviewer: { providerId: 'zhipu', selectionReason: '免费复核' }, tasks: [{
         id: 'T1', title: '只读分析', providerId: 'gemini', model: 'gemini-3.8-flash',
-        selectionReason: '分析', quotaSource: '免费层', capability: 'text', writeScope: [],
+        selectionReason: '分析', deviationReason: '本轮仅需读证据，Gemini 能完成文字分析且使用免费额度',
+        quotaSource: '免费层', capability: 'text', writeScope: [],
         acceptanceIds: ['A1'], instruction: '分析原因', dependsOn: [],
       }] },
     };
@@ -258,12 +259,12 @@ async function exerciseR10ChProjectPaths() {
     assert.deepEqual({ ...unapprovedPaidCalls, subscriptionRound2: nextRoundCodexCalls },
       { deepSeek: 0, kimi: 0, subscriptionRound2: 1 });
     assert.equal(readEvents().some(event => event.action === 'run.started' && event.scope.runId === freeRun.runId), false);
-    assert.match(npState.lastRun?.summary || '', /PAID_MODEL_UNAUTHORIZED|未经确认卡授权/);
+    assert.match(npState.lastRun?.summary || '', /CLI_NOT_FOUND/);
     assert.ok(notices.some(text => /Kimi 全库摘要已跳过（PAID_MODEL_UNAUTHORIZED）/.test(text)));
     freeDraft = false;
 
     throwKimiSummary = true;
-    const approvedDraft = await npPm.proposeProject({ text: '获准两轮排查', draftingApprovalRef: npApp.approvalRef, kimiSummaryEnabled: true });
+    const approvedDraft = await npPm.proposeProject({ text: '获准两轮排查', providerId: 'deepseek', draftingApprovalRef: npApp.approvalRef, kimiSummaryEnabled: true });
     assert.equal(approvedDraft.ok, true, JSON.stringify(approvedDraft));
     const approvedRun = await npPm.dispatchProject({ planId: approvedDraft.draft.planId, revision: approvedDraft.draft.revision });
     assert.equal(approvedRun.ok, true, JSON.stringify(approvedRun));
@@ -360,7 +361,7 @@ async function exerciseR10ChPlainPaths() {
     assert.match(deniedRun.summary, /RUN_BUDGET_REQUIRED/);
 
     const card = makeCard({
-      spaceId: 'casual', cardId: 'card-plain-paths', bindingEpoch: 0, maxCalls: 4,
+      spaceId: 'casual', cardId: 'card-plain-paths', bindingEpoch: 0, maxCalls: 5,
       acceptanceReserve: { calls: 0, spend: [] },
       paidGrants: ['drafting', 'review', 'summary'].map(purpose => ({
         provider: 'deepseek', model: 'deepseek-v4-pro', family: 'deepseek', strength: 'high', purpose, unit: 'cny_fen', maxSpend: 30,
@@ -375,8 +376,8 @@ async function exerciseR10ChPlainPaths() {
     assert.equal(hostDraft.ok, true, JSON.stringify(hostDraft));
     await dispatch(hostDraft.draft);
     assert.deepEqual(paidCalls, ['folder', 'drafting', 'review', 'summary']);
-    assert.deepEqual(records().map(rec => rec.purpose), ['drafting', 'drafting', 'review', 'summary']);
-    assert.ok(records().every(rec => rec.status === 'settled' && rec.settledAmount > 0));
+    assert.deepEqual(records().map(rec => rec.purpose), ['drafting', 'drafting', 'work', 'review', 'summary']);
+    assert.ok(records().every(rec => rec.status === 'settled' && (rec.purpose === 'work' ? rec.settledAmount === 0 : rec.settledAmount > 0)));
   } finally {
     leader.closeMemberStores();
     fs.rmSync(root, { recursive: true, force: true });
@@ -826,6 +827,7 @@ async function runR10BudgetTests(test) {
       assert.equal(approved.ok, true, JSON.stringify(approved));
       const authorized = await pmV2.proposeProject({
         text: '做个小功能',
+        providerId: 'deepseek',
         draftingApprovalRef: approved.approvalRef,
       });
       assert.equal(authorized.ok, true, JSON.stringify(authorized));
@@ -1137,7 +1139,7 @@ async function runR10BudgetTests(test) {
       const tightApp = pm.approveDraftingCard({ card: tightCard });
       assert.equal(tightApp.ok, true);
       const bigText = 'x'.repeat(20000);
-      const overPromptRes = await pm.proposeProject({ text: bigText, draftingApprovalRef: tightApp.approvalRef });
+      const overPromptRes = await pm.proposeProject({ text: bigText, providerId: 'deepseek', draftingApprovalRef: tightApp.approvalRef });
       assert.equal(overPromptRes.ok, false);
       assert.equal(overPromptRes.error, 'SPEND_BUDGET_EXCEEDED');
       assert.equal(dsCalls, 0);
@@ -1153,13 +1155,13 @@ async function runR10BudgetTests(test) {
       });
       const oneApp = pm.approveDraftingCard({ card: oneShotCard });
       assert.equal(oneApp.ok, true);
-      const failCall = await pm.proposeProject({ text: '正常目标', draftingApprovalRef: oneApp.approvalRef });
+      const failCall = await pm.proposeProject({ text: '正常目标', providerId: 'deepseek', draftingApprovalRef: oneApp.approvalRef });
       assert.equal(failCall.ok, false);
       assert.equal(dsCalls, 1);
       assert.ok(Number.isSafeInteger(seenMaxTokens[0]) && seenMaxTokens[0] > 0, '必须把 maxTokens 传给适配器');
 
       dsMode = 'ok';
-      const replayFail = await pm.proposeProject({ text: '正常目标', draftingApprovalRef: oneApp.approvalRef });
+      const replayFail = await pm.proposeProject({ text: '正常目标', providerId: 'deepseek', draftingApprovalRef: oneApp.approvalRef });
       assert.equal(replayFail.ok, false);
       assert.equal(replayFail.error, 'CALL_BUDGET_EXCEEDED');
       assert.equal(dsCalls, 1);
@@ -1175,7 +1177,7 @@ async function runR10BudgetTests(test) {
       });
       const rebindApp = pm.approveDraftingCard({ card: freshCard });
       assert.equal(pm.bindFolder(projDir2).ok, true);
-      const staleEpochRes = await pm.proposeProject({ text: '目标2', draftingApprovalRef: rebindApp.approvalRef });
+      const staleEpochRes = await pm.proposeProject({ text: '目标2', providerId: 'deepseek', draftingApprovalRef: rebindApp.approvalRef });
       assert.equal(staleEpochRes.ok, false);
       assert.equal(staleEpochRes.error, 'STALE_BINDING_EPOCH');
       pm.closeMemberStores();
@@ -1306,8 +1308,13 @@ async function runR10BudgetTests(test) {
       });
       const lApp = leaderInst.approveDraftingCard({ card: lCard });
       assert.equal(lApp.ok, true, JSON.stringify(lApp));
-      const lOk = await leaderInst.propose({
+      const autoWithApproval = await leaderInst.propose({
         text: '写个脚本', providerId: 'auto', skipFolderSearch: true, draftingApprovalRef: lApp.approvalRef,
+      });
+      assert.equal(autoWithApproval.error, 'PAID_DRAFTING_UNAUTHORIZED');
+      assert.equal(leaderDsCalls, 0);
+      const lOk = await leaderInst.propose({
+        text: '写个脚本', providerId: 'deepseek', skipFolderSearch: true, draftingApprovalRef: lApp.approvalRef,
       });
       assert.equal(lOk.ok, true, JSON.stringify(lOk));
       assert.equal(leaderDsCalls, 1);

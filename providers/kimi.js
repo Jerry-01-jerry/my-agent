@@ -113,6 +113,10 @@ function buildBody(body, options) {
   body.max_tokens = options.maxTokens || MIN_OUTPUT_TOKENS;
 }
 
+function getChatModel() {
+  return env.get(MODEL_ENV) || DEFAULT_MODEL;
+}
+
 async function chat(messages, options = {}) {
   if (options.signal && options.signal.aborted) {
     return { ok: false, error: ErrorCode.CANCELLED };
@@ -145,7 +149,7 @@ async function chat(messages, options = {}) {
       channel: ID,
       url: env.get('MOONSHOT_BASE_URL') || DEFAULT_URL,
       key,
-      model: env.get(MODEL_ENV) || DEFAULT_MODEL,
+      model: getChatModel(),
       buildBody,
     },
     messages,
@@ -171,6 +175,7 @@ module.exports = {
   RATE_LIMIT_MAX,
   chat,
   getApiKey,
+  getChatModel,
   getProjectConfig,
   getProjectAvailability,
   projectChat,

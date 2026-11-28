@@ -43,22 +43,27 @@ const {
   diffTestConfigFingerprint,
   runProjectTests,
 } = require('./test-runner');
-const { buildQoderDispatchCapability, createWorkerRegistry, UNINTEGRATED_WORKERS, WRITE_INTERCEPTION_MODE } = require('../workers');
-const { createMemberDispatch, createDispatchQuestions } = require('./member-dispatch');
-const { actionRoles, canonicalize, openMemberEventStore } = require('./member-events');
-const { autonomyActionRoles, openAutonomyEventStore, selectRunEventVersion } = require('./autonomy-events');
+const { buildQoderDispatchCapability, createWorkerRegistry, resolveModelVendorPolicy, UNINTEGRATED_WORKERS, WRITE_INTERCEPTION_MODE } = require('../workers');
+const { createMemberDispatch, createDispatchQuestions, planRecovery, revisePendingPlan } = require('./member-dispatch');
+const { actionRoles, canonicalize, openMemberEventStore, parseIJson } = require('./member-events');
+const { autonomyActionRoles, openAutonomyEventStore, readAutonomyEvents, selectRunEventVersion } = require('./autonomy-events');
 const {
   DEFAULT_DRAFTING_MAX_OUTPUT_TOKENS,
   authorizeDraftingCall,
   buildLeaderReferenceTable,
   computeActualSpend,
+  estimateCallCostBound,
+  lookupPricing,
+  validateSelectionDeviation,
   createDraftingApprovalStore,
   openBudgetLedger,
   openSpendHistoryStore,
   openTrackRecordStore,
 } = require('./leader-budget');
 const { openOwnerPreferencesStore } = require('./owner-preferences');
-const { openEvidenceStore, UNAVAILABLE } = require('./member-evidence');
+const {
+  openEvidenceStore, UNAVAILABLE, checkPrivateDirectory, createPrivateDirectory, readPrivateFile, persistReplace,
+} = require('./member-evidence');
 const { appendMissingBubbles: renderMissingBubbles, buildChatView, buildTaskView } = require('./member-views');
 const { CREDENTIAL_SIGNATURES, collectHostSecrets, diffTrees, redactText } = require('./candidate-gate');
 const { createMemberNotes } = require('./member-notes');
@@ -79,7 +84,7 @@ const {
   DEFAULT_MODEL: AUTOCLAW_DEFAULT_MODEL,
   DISABLED_STATUS_TEXT: AUTOCLAW_DISABLED_STATUS_TEXT,
 } = require('../workers/autoclaw');
-const { ErrorCode, sanitizeErrorDetail, getQuotaObserver } = require('../providers/chat-completions');
+const { ErrorCode, sanitizeErrorDetail, getQuotaObserver, measureChatRequestBytes, promptProtectedOverflow } = require('../providers/chat-completions');
 const { createNotionLogger } = require('./notion');
 const {
   PROXY_PRE_ESTABLISH_FIN_CONSTRAINT,
@@ -132,7 +137,7 @@ function parseSystemPromptParts(sysText) {
   const projReadyMarker = '【程序过滤后的当前已就绪成员（严禁指派此名单以外的任何人）】';
   if (s.includes(projSkillMarker) && s.includes(projReadyMarker)) {
     const skillStart = s.indexOf(projSkillMarker);
-    const readyStart = s.indexOf(projReadyMarker);
+    const readyStart = s.lastIndexOf(projReadyMarker);
     const header = s.slice(0, skillStart).trimEnd();
     const skillSection = s.slice(skillStart + projSkillMarker.length, readyStart).trim();
     const afterReady = s.slice(readyStart);
@@ -165,7 +170,7 @@ function parseSystemPromptParts(sysText) {
     };
   }
 
-  return { header: '', flex: s, protectedTail: '' };
+  return { header: s, flex: '', protectedTail: '' };
 }
 
 function composeSystemPrompt(parts, flexContent, marker) {
@@ -183,22 +188,6 @@ function splitProtectedUserTail(userText, explicitTail = null) {
     return {
       body: s.slice(0, s.length - explicitTail.length).replace(/\n+$/, ''),
       tail: explicitTail,
-    };
-  }
-  const markers = [
-    '\n仅当猜错会交付完全不同的产品',
-    '\n请只读理解当前项目目录',
-    '\n请制定本轮计划',
-  ];
-  let bestIdx = -1;
-  for (const m of markers) {
-    const idx = s.indexOf(m);
-    if (idx >= 0 && (bestIdx < 0 || idx < bestIdx)) bestIdx = idx;
-  }
-  if (bestIdx >= 0) {
-    return {
-      body: s.slice(0, bestIdx),
-      tail: s.slice(bestIdx + 1),
     };
   }
   return { body: s, tail: '' };
@@ -243,7 +232,7 @@ function enforceLeaderPromptBudget(messages, {
     ? splitProtectedUserTail(out[lastNonSysIdx].content, protectedUserTail)
     : { body: '', tail: '' };
   let userBody = userSplit.body;
-  let userTail = userSplit.tail;
+  const userTail = userSplit.tail;
   let userBodyTruncated = false;
 
   const applyParts = () => {
@@ -284,7 +273,7 @@ function enforceLeaderPromptBudget(messages, {
     }
   }
 
-  // 3) 收敛裁剪循环：优先缩减 userBody（保留 userTail），再缩减 sysFlex（保留硬规则与 ready 名单），最后兜底
+  // 3) 收敛裁剪循环：优先缩减 userBody（保留 userTail），再缩减 sysFlex（保留硬规则与 ready 名单）
   for (let pass = 0; pass < 24; pass++) {
     const cur = measure(out);
     if (cur <= limit) break;
@@ -309,30 +298,27 @@ function enforceLeaderPromptBudget(messages, {
       continue;
     }
 
-    if (sysIdx >= 0 && sysParts && (sysParts.header || sysParts.protectedTail)) {
-      if (sysParts.protectedTail) {
-        const curPt = Buffer.byteLength(sysParts.protectedTail, 'utf8');
-        sysParts.protectedTail = truncateUtf8ByBytes(sysParts.protectedTail, Math.max(0, curPt - step));
-      } else {
-        const curH = Buffer.byteLength(sysParts.header, 'utf8');
-        sysParts.header = truncateUtf8ByBytes(sysParts.header, Math.max(0, curH - step));
-      }
-      sysFlexTruncated = true;
-      applyParts();
-      continue;
-    }
-
-    if (lastNonSysIdx >= 0 && userTail.length > 0) {
-      const curTail = Buffer.byteLength(userTail, 'utf8');
-      userTail = truncateUtf8ByBytes(userTail, Math.max(0, curTail - step));
-      userBodyTruncated = true;
-      applyParts();
-      continue;
-    }
     break;
   }
 
-  return { messages: out, totalBytes: measure(out), truncated: true };
+  let boundedBytes = measure(out);
+  if (boundedBytes > limit) {
+    // 极小上限下，仅保留必保内容。有空间才加截断标记。
+    if (sysIdx >= 0) out[sysIdx].content = composeSystemPrompt(sysParts, '', '');
+    for (const idx of nonSysIndices) out[idx].content = idx === lastNonSysIdx ? userTail : '';
+    boundedBytes = measure(out);
+    if (boundedBytes > limit) return promptProtectedOverflow();
+    const markerIdx = lastNonSysIdx >= 0 ? lastNonSysIdx : sysIdx;
+    if (markerIdx >= 0) {
+      const fixed = out[markerIdx].content;
+      out[markerIdx].content = [marker.trim(), fixed].filter(Boolean).join('\n');
+      const markedBytes = measure(out);
+      if (markedBytes <= limit) boundedBytes = markedBytes;
+      else out[markerIdx].content = fixed;
+    }
+  }
+
+  return { messages: out, totalBytes: boundedBytes, truncated: true };
 }
 
 function formatLeaderReferenceSummary(refTable, { maxBytes = MAX_REFERENCE_SUMMARY_BYTES } = {}) {
@@ -679,7 +665,29 @@ function isOmittedReviewOrTestTask(t) {
   return false;
 }
 
-function validateRoundPlan(rawPlan, { workerRegistry, readyIds = [], experimentalQoderSandbox = false, memberCard = false } = {}) {
+function isWithinWriteScope(file, allowed) {
+  const root = path.posix.normalize(allowed).replace(/\/$/, '');
+  const candidate = path.posix.normalize(file).replace(/\/$/, '');
+  return root === '.' || candidate === root || candidate.startsWith(root + '/');
+}
+
+function assertLegacyWriteScope(scope, dataDir, spaceId) {
+  if (!scope || scope.spaceId !== spaceId || (scope.runId == null && scope.taskId == null)) return;
+  let events;
+  try {
+    ({ events } = readAutonomyEvents({ dataDir, spaceId }));
+  } catch (error) {
+    if (error.code === 'ENOENT') return;
+    throw error;
+  }
+  if (events.some(event => event.scope.bindingEpoch === scope.bindingEpoch &&
+      (scope.runId != null ? event.scope.runId === scope.runId
+        : event.scope.runId === null && event.scope.taskId === scope.taskId))) {
+    throw Object.assign(new Error('RUN_FORMAT_CONFLICT'), { code: 'RUN_FORMAT_CONFLICT' });
+  }
+}
+
+function validateRoundPlan(rawPlan, { workerRegistry, readyIds = [], experimentalQoderSandbox = false, memberCard = false, autonomyEventsV2 = false } = {}) {
   if (!isPlainObject(rawPlan)) {
     return { ok: false, error: 'INVALID_ROUND_PLAN', detail: '轮次计划必须是对象。' };
   }
@@ -687,7 +695,7 @@ function validateRoundPlan(rawPlan, { workerRegistry, readyIds = [], experimenta
   if (experimentalQoderSandbox && !memberCard && Array.isArray(tasks) && tasks.some(task => isQoderAssignment(task?.providerId))) {
     return { ok: false, error: 'QODER_MEMBER_CARD_REQUIRED', detail: '负责人指派 Qoder 请走二期卡。' };
   }
-  if (!Array.isArray(tasks) || tasks.length < 1 || tasks.length > MAX_ROUND_TASKS) {
+  if (!Array.isArray(tasks) || tasks.length < 1 || (!autonomyEventsV2 && tasks.length > MAX_ROUND_TASKS)) {
     return {
       ok: false,
       error: 'INVALID_TASK_COUNT',
@@ -810,6 +818,11 @@ function validateRoundPlan(rawPlan, { workerRegistry, readyIds = [], experimenta
       depSet.add(d);
     }
 
+    if (autonomyEventsV2 && Array.isArray(t.writeScope) && t.writeScope.some(file =>
+      typeof file !== 'string' || !file.trim() || file.includes('\\') || path.posix.isAbsolute(file)
+      || file.split('/').includes('..'))) {
+      return { ok: false, error: 'INVALID_WRITE_SCOPE', detail: `任务 ${id} 写范围必须位于已绑定目录。` };
+    }
     const meta = workerRegistry ? workerRegistry.getWorkerMeta(providerId) : null;
     const acceptanceIds = Array.isArray(t.acceptanceIds)
       ? t.acceptanceIds.map((x) => String(x).trim()).filter(Boolean)
@@ -820,13 +833,18 @@ function validateRoundPlan(rawPlan, { workerRegistry, readyIds = [], experimenta
       title,
       providerId,
       model: typeof t.model === 'string' && t.model.trim() ? t.model.trim() : (meta && meta.model) || providerId,
-      selectionReason: typeof t.selectionReason === 'string' && t.selectionReason.trim() ? t.selectionReason.trim() : '按能力与 Skill 优先级分配',
+      selectionReason: typeof t.selectionReason === 'string' && t.selectionReason.trim() ? t.selectionReason.trim() : (autonomyEventsV2 ? '' : '按能力与 Skill 优先级分配'),
       quotaSource: typeof t.quotaSource === 'string' && t.quotaSource.trim() ? t.quotaSource.trim() : (meta && meta.quotaSource) || '默认额度',
       capability,
       writeScope: Array.isArray(t.writeScope) ? t.writeScope.map(String) : [],
       acceptanceIds,
       instruction,
       dependsOn,
+      ...(autonomyEventsV2 ? {
+        requiresPaidApproval: t.requiresPaidApproval === true,
+        strength: typeof t.strength === 'string' ? t.strength.trim() : null,
+        deviationReason: typeof t.deviationReason === 'string' ? t.deviationReason.trim().slice(0, 1024) : null,
+      } : {}),
     });
   }
 
@@ -870,18 +888,22 @@ function validateRoundPlan(rawPlan, { workerRegistry, readyIds = [], experimenta
   // 记 reviewerPreferenceRejected 供确认卡提示，运行时回退默认顺序。
   let reviewerPreference = null;
   let reviewerPreferenceRejected = null;
-  if (rawPlan.reviewer !== undefined && rawPlan.reviewer !== null) {
-    const rv = isPlainObject(rawPlan.reviewer) ? rawPlan.reviewer : {};
+  const rawReviewer = rawPlan.reviewer ?? (autonomyEventsV2 ? rawPlan.reviewerPreference : null);
+  if (rawReviewer !== undefined && rawReviewer !== null) {
+    const rv = isPlainObject(rawReviewer) ? rawReviewer : {};
     const pid = typeof rv.providerId === 'string' ? rv.providerId.trim().toLowerCase() : '';
     const reason =
-      typeof rv.selectionReason === 'string' && rv.selectionReason.trim() ? rv.selectionReason.trim() : '负责人指定';
+      typeof rv.selectionReason === 'string' && rv.selectionReason.trim() ? rv.selectionReason.trim() : (autonomyEventsV2 ? '' : '负责人指定');
     if (!REVIEWER_POOL_IDS.has(pid)) {
       reviewerPreferenceRejected = {
         providerId: pid || '(空)',
         reason: '不在正式复核池（写手 GPT、AutoClaw 与未接入成员不可指定为复核员）',
       };
     } else {
-      reviewerPreference = { providerId: pid, selectionReason: reason };
+      reviewerPreference = { providerId: pid, selectionReason: reason,
+        ...(autonomyEventsV2 ? { model: rv.model || null, strength: rv.strength || null,
+          deviationReason: rv.deviationReason || null } : {}),
+      };
     }
   }
 
@@ -1203,6 +1225,8 @@ async function runIndependentReview({
   approvedReviewers = null,
   verifiedWriterFamily = null,
   reserveReviewCall = null,
+  invokeReview = null,
+  writerFamilies = null,
 }) {
   const writerMeta =
     (workerRegistry.getWorkerMeta && workerRegistry.getWorkerMeta(writerProviderId)) ||
@@ -1236,8 +1260,15 @@ async function runIndependentReview({
     { id: 'kiro', model: kiroModel || KIRO_DEFAULT_MODEL, isCliReviewer: true, extraOpts: { model: kiroModel || KIRO_DEFAULT_MODEL } },
     { id: 'copilot', model: 'auto', isCliReviewer: true, vendorUncertain: true, extraOpts: { model: 'auto' } },
   ];
-  const candidates = rawOrder.filter((c) => {
+  const candidates = rawOrder.map(c => {
+    if (!invokeReview || reviewerPreference?.providerId !== c.id || !reviewerPreference.model) return c;
+    return { ...c, model: reviewerPreference.model };
+  }).filter((c) => {
     if (approvedReviewers && !approvedReviewers.includes(c.id)) return false;
+    if (invokeReview) {
+      const policy = resolveModelVendorPolicy(c.model, resolveCandMeta(c.id)?.family || c.id);
+      if (!policy.reviewEligible || writerFamilies?.has(policy.vendor)) return false;
+    }
     if (c.id === 'codebuddy') {
       if (!isAllowedCodeBuddyModel(c.model)) return false;
       const cbFam = getCodeBuddyModelVendor(c.model);
@@ -1424,23 +1455,22 @@ async function runIndependentReview({
             res = { ok: false, error: 'MEMBER_CALL_BUDGET', detail: '已达到确认卡的复核调用或时间上限。' };
             break;
           }
-          totalCalls++;
-          totalSpentCalls++;
           try {
-            res = await callProjectTextProvider(
-              prov,
-              [
-                { role: 'system', content: sysPrompt },
-                { role: 'user', content: userPrompt },
-              ],
-              {
-                mode: 'chat',
-                signal,
-                hostConfig: hostConfigMap && hostConfigMap[cand.id],
-                ...cand.extraOpts,
-                timeoutMs: reviewTimeoutMs,
-              }
-            );
+            const messages = [{ role: 'system', content: sysPrompt }, { role: 'user', content: userPrompt }];
+            const strength = invokeReview && cand.id === reviewerPreference?.providerId
+              ? reviewerPreference.strength : null;
+            const options = {
+              mode: 'chat', signal, hostConfig: hostConfigMap && hostConfigMap[cand.id],
+              ...cand.extraOpts, timeoutMs: reviewTimeoutMs,
+              ...(invokeReview ? { model: cand.model, maxTokens: DEFAULT_DRAFTING_MAX_OUTPUT_TOKENS } : {}),
+              ...(strength && cand.id === 'deepseek' ? { reasoningEffort: strength } : {}),
+            };
+            const send = () => {
+              totalCalls++;
+              totalSpentCalls++;
+              return callProjectTextProvider(prov, messages, options);
+            };
+            res = invokeReview ? await invokeReview(cand, messages, strength, send) : await send();
           } catch (err) {
             res = { ok: false, error: ErrorCode.HTTP, detail: redactHostKeys((err && err.message) || err, hostConfigMap) };
           }
@@ -1501,6 +1531,12 @@ async function runIndependentReview({
         }
         if (typeof res.actualVendor === 'string' && res.actualVendor.trim()) {
           observedActualVendor = res.actualVendor.trim();
+        }
+        if (invokeReview && (observedActualModel !== cand.model ||
+          writerFamilies?.has(resolveModelVendorPolicy(observedActualModel, observedActualVendor || resolveCandMeta(cand.id)?.family).vendor))) {
+          allChunksOk = false;
+          lastErr = { error: 'REVIEWER_IDENTITY_MISMATCH', detail: '复核返回的模型身份与获准人选不符。' };
+          break;
         }
         if (cand.vendorUncertain) {
           if (
@@ -1703,16 +1739,23 @@ async function runKimiRepoSummary({
       content: `共采样 ${fileCount} 个文件：\n${truncateUtf8ByBytes(combined, maxSampleBytes)}`,
     },
   ];
-  const messages = enforceLeaderPromptBudget(rawMessages, {
+  const hostConfig = hostConfigMap && hostConfigMap.kimi;
+  const { model } = getKimiProjectConfig(hostConfig);
+  const options = {
+    mode: 'chat', model, enforceRateLimit: true, signal, hostConfig,
+    maxRequestBytes: effectiveLimit,
+    ...(autonomyEventsV2 ? { maxTokens: DEFAULT_DRAFTING_MAX_OUTPUT_TOKENS } : {}),
+  };
+  const bounded = enforceLeaderPromptBudget(rawMessages, {
     maxTotalBytes: effectiveLimit,
-    measureFinalBytes: (ms) => Buffer.byteLength(JSON.stringify(ms), 'utf8'),
-  }).messages;
-  const options = { mode: 'chat', enforceRateLimit: true, signal, hostConfig: hostConfigMap && hostConfigMap.kimi };
+    measureFinalBytes: (ms) => measureChatRequestBytes('kimi', ms, options),
+  });
+  if (!bounded.messages) return { ...bounded, skipped: true, reason: bounded.detail };
+  const { messages } = bounded;
   let reservation = null;
   let res = null;
   try {
     if (autonomyEventsV2) {
-      const { model } = getKimiProjectConfig(options.hostConfig);
       const reservationId = `leader-kimi-summary-${crypto.randomUUID()}`;
       const reserved = await budgetLedger.reserve({
         reservationId, purpose: 'summary', provider: 'kimi', model, messages,
@@ -1726,11 +1769,10 @@ async function runKimiRepoSummary({
       }
       reservation = reserved.reservation;
       options.maxTokens = reservation.maxOutputTokens;
-      options.hostConfig = { ...options.hostConfig, model };
     }
     res = await callProjectTextProvider(prov, messages, options);
     if (!res || !res.ok) {
-      return { ok: false, skipped: true, reason: `Kimi 全库摘要失败（${(res && res.error) || '错误'}），已跳过不阻塞` };
+      return { ok: false, skipped: true, error: res?.error, reason: `Kimi 全库摘要失败（${res?.error || '错误'}），已跳过不阻塞` };
     }
     return {
       ok: true,
@@ -2366,86 +2408,6 @@ function createProjectManager(deps = {}) {
 
   const SAFE_EVIDENCE_RUN_ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
   const SAFE_EVIDENCE_SPACE_ID = /^(?:casual|spc-[a-z0-9_-]{4,48})$/;
-  const EVIDENCE_O_NOFOLLOW = typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0;
-  const EVIDENCE_O_NONBLOCK = typeof fs.constants.O_NONBLOCK === 'number' ? fs.constants.O_NONBLOCK : 0;
-
-  function isOwnedByCurrentUid(stat) {
-    return typeof process.getuid !== 'function' || stat.uid === process.getuid();
-  }
-
-  function syncEvidenceDir(dir) {
-    const fd = fs.openSync(dir, fs.constants.O_RDONLY);
-    try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-  }
-
-  function ensurePrivateEvidenceDir(dir) {
-    try {
-      fs.mkdirSync(dir, { mode: 0o700 });
-      syncEvidenceDir(path.dirname(dir));
-    } catch (err) {
-      if (!err || err.code !== 'EEXIST') throw err;
-    }
-    const st = fs.lstatSync(dir);
-    if (st.isSymbolicLink() || !st.isDirectory() || !isOwnedByCurrentUid(st) || (st.mode & 0o777) !== 0o700) {
-      throw Object.assign(new Error('UNSAFE_STORAGE'), { code: 'UNSAFE_STORAGE' });
-    }
-    return dir;
-  }
-
-  function verifyExistingPrivateEvidenceDir(dir) {
-    let st;
-    try {
-      st = fs.lstatSync(dir);
-    } catch (err) {
-      if (err && err.code === 'ENOENT') return false;
-      throw err;
-    }
-    if (st.isSymbolicLink() || !st.isDirectory() || !isOwnedByCurrentUid(st) || (st.mode & 0o777) !== 0o700) {
-      throw Object.assign(new Error('UNSAFE_STORAGE'), { code: 'UNSAFE_STORAGE' });
-    }
-    return true;
-  }
-
-  function openPrivateEvidenceFile(file, flags) {
-    let fd;
-    try {
-      fd = fs.openSync(file, flags | EVIDENCE_O_NOFOLLOW | EVIDENCE_O_NONBLOCK, 0o600);
-    } catch (err) {
-      if (err && err.code === 'ELOOP') {
-        throw Object.assign(new Error('UNSAFE_STORAGE'), { code: 'UNSAFE_STORAGE' });
-      }
-      throw err;
-    }
-    try {
-      const st = fs.fstatSync(fd);
-      if (!st.isFile() || !isOwnedByCurrentUid(st) || st.nlink !== 1 || (st.mode & 0o777) !== 0o600) {
-        throw Object.assign(new Error('UNSAFE_STORAGE'), { code: 'UNSAFE_STORAGE' });
-      }
-      return fd;
-    } catch (err) {
-      fs.closeSync(fd);
-      throw err;
-    }
-  }
-
-  function persistPrivateEvidenceFile(file, bytes) {
-    const tmp = `${file}.tmp-${process.pid}-${crypto.randomUUID()}`;
-    const fd = openPrivateEvidenceFile(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL);
-    try {
-      try {
-        fs.writeFileSync(fd, bytes, 'utf8');
-        fs.fsyncSync(fd);
-      } finally {
-        fs.closeSync(fd);
-      }
-      fs.renameSync(tmp, file);
-      syncEvidenceDir(path.dirname(file));
-    } finally {
-      if (fs.existsSync(tmp)) {
-        try { fs.unlinkSync(tmp); } catch (_) {}
-      }
-    }
-  }
 
   function isValidEvidenceLocator(runId, round) {
     return SAFE_EVIDENCE_SPACE_ID.test(memberSpaceId)
@@ -2461,21 +2423,18 @@ function createProjectManager(deps = {}) {
     }
     const root = ensureAutonomyDataRoot();
     if (!root) return null;
-    const rootSt = fs.lstatSync(root);
-    if (rootSt.isSymbolicLink() || !rootSt.isDirectory() || !isOwnedByCurrentUid(rootSt)) {
-      throw Object.assign(new Error('UNSAFE_STORAGE'), { code: 'UNSAFE_STORAGE' });
-    }
+    if (!checkPrivateDirectory(root, { requirePrivateMode: false })) return null;
     const spacesDir = path.join(root, 'spaces');
     const spaceDir = path.join(spacesDir, memberSpaceId);
     const evidenceDir = path.join(spaceDir, 'round-evidence');
     if (createDirs) {
-      ensurePrivateEvidenceDir(spacesDir);
-      ensurePrivateEvidenceDir(spaceDir);
-      ensurePrivateEvidenceDir(evidenceDir);
+      createPrivateDirectory(spacesDir);
+      createPrivateDirectory(spaceDir);
+      createPrivateDirectory(evidenceDir);
     } else {
-      if (!verifyExistingPrivateEvidenceDir(spacesDir)
-        || !verifyExistingPrivateEvidenceDir(spaceDir)
-        || !verifyExistingPrivateEvidenceDir(evidenceDir)) {
+      if (!checkPrivateDirectory(spacesDir)
+        || !checkPrivateDirectory(spaceDir)
+        || !checkPrivateDirectory(evidenceDir)) {
         return { missing: true, filePath: path.join(evidenceDir, `${runId}-r${round}.json`) };
       }
     }
@@ -2502,6 +2461,7 @@ function createProjectManager(deps = {}) {
         ...(Array.isArray(t.writerTranscript) ? { transcript: t.writerTranscript.slice(0, 200) } : {}),
         ...(Array.isArray(t.toolCalls) ? { toolCalls: t.toolCalls.slice(0, 200) } : {}),
         ...(Array.isArray(t.rawEvents) ? { events: t.rawEvents.slice(0, 200) } : {}),
+        ...(t.writerSanitizedLogs ? { sanitizedLogs: t.writerSanitizedLogs } : {}),
       })),
       diffFiles: Array.isArray(roundRecord.diff?.files)
         ? roundRecord.diff.files.map((f) => ({
@@ -2529,7 +2489,7 @@ function createProjectManager(deps = {}) {
           }
         : null,
     };
-    persistPrivateEvidenceFile(loc.filePath, JSON.stringify(payload) + '\n');
+    persistReplace(loc.filePath, JSON.stringify(payload) + '\n');
     roundRecord.rawEvidenceRef = { runId: run.runId, round: roundRecord.round, file: path.basename(loc.filePath) };
     return roundRecord.rawEvidenceRef;
   }
@@ -2551,10 +2511,8 @@ function createProjectManager(deps = {}) {
     if (!loc || loc.missing) {
       return { ok: false, error: 'NOT_FOUND', detail: '未找到本轮原始过程证据。' };
     }
-    let fd;
     try {
-      fd = openPrivateEvidenceFile(loc.filePath, fs.constants.O_RDONLY);
-      const data = JSON.parse(fs.readFileSync(fd, 'utf8'));
+      const data = JSON.parse(readPrivateFile(loc.filePath).toString('utf8'));
       if (!isPlainObject(data)
         || data.schemaVersion !== 1
         || data.spaceId !== memberSpaceId
@@ -2571,10 +2529,6 @@ function createProjectManager(deps = {}) {
         return { ok: false, error: 'UNSAFE_STORAGE', detail: '原始证据文件权限、属主或链接状态不安全，已拒绝读取。' };
       }
       return { ok: false, error: 'IO_ERROR', detail: '读取本轮原始过程证据失败。' };
-    } finally {
-      if (fd !== undefined) {
-        try { fs.closeSync(fd); } catch (_) {}
-      }
     }
   }
 
@@ -2600,6 +2554,14 @@ function createProjectManager(deps = {}) {
     if (scope.spaceId !== memberSpaceId || scope.bindingEpoch !== binding.bindingEpoch) return false;
     const expectedRole = autonomyActionRoles[action];
     if (!expectedRole || who.role !== expectedRole) return false;
+    if (deps.memberDataDir && deps.memberDataDir !== autonomyDataDir && (scope.runId || scope.taskId)) {
+      const legacy = memberStores(binding)?.events.read();
+      if (legacy?.issue) memberHostError(legacy.issue.code);
+      if (legacy && selectRunEventVersion({
+        scope, v1Events: legacy.events, supportedVersions: [1, 2],
+        groupSettings: { spaceId: memberSpaceId, autonomyEventsV2: true },
+      }) === 1) memberHostError('RUN_FORMAT_CONFLICT');
+    }
     if (who.role === 'host') return who.id === 'host';
     if (who.role === 'tester') return who.id === 'project-tester';
     if (who.role === 'owner') return who.id === memberOwner.id;
@@ -2744,7 +2706,18 @@ function createProjectManager(deps = {}) {
       fs.mkdirSync(deps.memberDataDir, { recursive: true, mode: 0o700 });
       const options = { dataDir: deps.memberDataDir, spaceId: memberSpaceId, now: questionNow,
         secrets: [...collectHostSecrets(), ...resolveAllHostSecrets()] };
-      memberEventStore = openMemberEventStore({ ...options, authorize: authorizeMemberEvent });
+      const legacyStore = openMemberEventStore({ ...options, authorize: authorizeMemberEvent });
+      memberEventStore = {
+        ...legacyStore,
+        append(raw, ...args) {
+          assertLegacyWriteScope(parseIJson(raw)?.scope, autonomyDataDir, memberSpaceId);
+          return legacyStore.append(raw, ...args);
+        },
+        appendInternal(input) {
+          assertLegacyWriteScope(input?.scope, autonomyDataDir, memberSpaceId);
+          return legacyStore.appendInternal(input);
+        },
+      };
       try { memberEvidenceStore = openEvidenceStore(options); } catch (error) {
         releaseMemberStoreHandles();
         throw error;
@@ -3631,20 +3604,26 @@ function createProjectManager(deps = {}) {
 
   async function resolveReadyIds() {
     const hc = resolveHostConfig();
+    let readyIds;
     if (typeof getProjectProviderStatus === 'function') {
       const list = await getProjectProviderStatus(hc);
-      return (Array.isArray(list) ? list : []).filter((p) => p && p.availability === 'ready').map((p) => p.id);
-    }
-    if (typeof projectAvailabilityOf === 'function') {
-      const ids = workerRegistry.listRegisteredIds();
-      const out = [];
-      for (const id of ids) {
+      readyIds = (Array.isArray(list) ? list : []).filter((p) => p && p.availability === 'ready').map((p) => p.id);
+    } else if (typeof projectAvailabilityOf === 'function') {
+      readyIds = [];
+      for (const id of workerRegistry.listRegisteredIds()) {
         const a = await projectAvailabilityOf(id, hc);
-        if (a && a.available === true) out.push(id);
+        if (a && a.available === true) readyIds.push(id);
       }
-      return out;
+    } else {
+      readyIds = ['openai', 'deepseek'];
     }
-    return ['openai', 'deepseek'];
+    if (autonomyEventsV2 && typeof projectAvailabilityOf === 'function') {
+      for (const id of workerRegistry.listCliReviewerIds?.() || []) {
+        if (REVIEWER_POOL_IDS.has(id) && !readyIds.includes(id)
+          && (await checkAvail(id))?.available === true) readyIds.push(id);
+      }
+    }
+    return readyIds;
   }
 
   async function checkAvail(id) {
@@ -3653,6 +3632,46 @@ function createProjectManager(deps = {}) {
       return projectAvailabilityOf(id, hc);
     }
     return { authKind: id === 'openai' ? 'cli' : 'apiKey', available: true };
+  }
+
+  function checkAutonomySelections(plan, readyIds, approvedCard, { drafting = false, revising = false } = {}) {
+    const descriptors = workerRegistry.listMemberModelDescriptors({ includeMultiModels: true });
+    const paidGrants = approvedCard?.paidGrants || [];
+    const pendingPaidSelections = [];
+    const resolved = (task, role, options) => {
+      const { snapshot: referenceSnapshot } = getAutonomyReferenceTable({ descriptors, role, paidGrants, ...options });
+      const model = task.model || descriptors.find(item => item.memberId === task.providerId)?.model;
+      const checked = validateSelectionDeviation({ referenceSnapshot, selectionReason: task.selectionReason,
+        deviationReason: task.deviationReason, selected: { memberId: task.providerId, model, strength: task.strength },
+        allowPendingPaidApproval: role !== 'reviewer' && (drafting || revising) });
+      if (!checked.ok) return checked;
+      const descriptor = descriptors.find(item => item.memberId === task.providerId && item.model === model);
+      if (task.capability && !descriptor.capabilities.includes(task.capability)) {
+        return { ok: false, error: 'CAPABILITY_VIOLATION' };
+      }
+      Object.assign(task, { model, strength: checked.strength, quotaSource: descriptor.quotaSource });
+      if (checked.requiresPaidApproval) {
+        if (drafting) task.requiresPaidApproval = true;
+        if (revising) pendingPaidSelections.push({ providerId: task.providerId, model, strength: task.strength, capability: task.capability });
+      }
+      return { ok: true, family: resolveModelVendorPolicy(model, descriptor.vendor).vendor };
+    };
+    const writerFamilies = new Set();
+    for (const task of plan.tasks) {
+      const checked = resolved(task, task.capability === 'projectWrite' ? 'writer' : 'member', { readyMemberIds: readyIds });
+      if (!checked.ok) return checked;
+      if (task.capability === 'projectWrite') writerFamilies.add(checked.family);
+    }
+    if (plan.reviewerPreferenceRejected) return { ok: false, error: 'REVIEWER_NOT_ADMITTED' };
+    if (plan.reviewerPreference) {
+      const checked = resolved(plan.reviewerPreference, 'reviewer', {
+        descriptors: descriptors.filter(item => !writerFamilies.has(item.vendor)),
+        readyMemberIds: readyIds,
+      });
+      if (!checked.ok) return checked;
+      if (writerFamilies.has(checked.family)) return { ok: false, error: 'SAME_VENDOR_REVIEWER' };
+    }
+    return { ok: true, pendingPaidSelections };
   }
 
   async function computeReviewerStatus(reviewerPreference = null, { writerProviderId = null } = {}) {
@@ -3665,8 +3684,9 @@ function createProjectManager(deps = {}) {
     const kimiReady = Boolean(kimiAvail && kimiAvail.available === true);
     const doubaoReady = Boolean(doubaoAvail && doubaoAvail.available === true);
 
-    const cbModel = resolveCodeBuddyModel();
-    const zpModel = resolveZhipuModel();
+    const pickedModel = autonomyEventsV2 && reviewerPreference?.model;
+    const cbModel = (reviewerPreference?.providerId === 'codebuddy' && pickedModel) || resolveCodeBuddyModel();
+    const zpModel = (reviewerPreference?.providerId === 'zhipu' && pickedModel) || resolveZhipuModel();
     const hc = resolveHostConfig();
     const acModel =
       (hc && hc.autoclaw && typeof hc.autoclaw.model === 'string' && hc.autoclaw.model.trim()) ||
@@ -4056,6 +4076,9 @@ function createProjectManager(deps = {}) {
       newCommand: a.newCommand || null,
       diffs: Array.isArray(a.diffs) ? a.diffs.slice() : [],
       estimatedCost: a.estimatedCost || null,
+      ...(a.planDelta ? { planDelta: structuredClone(a.planDelta), collapsibleDetails: {
+        defaultCollapsed: true, reason: a.planReason,
+      } } : {}),
       stuckKeys: Array.isArray(a.stuckKeys) ? a.stuckKeys.slice() : [],
       expectedRecovery: a.expectedRecovery || null,
       affectedTasks: Array.isArray(a.affectedTasks) ? a.affectedTasks.slice() : [],
@@ -4067,7 +4090,8 @@ function createProjectManager(deps = {}) {
       tunStatusText: a.tunStatusText || null,
       sandboxSummary: a.sandboxSummary || null,
       detail: a.detail,
-      allowApprove: a.type !== 'outside_folder' && a.type !== 'no_independent_reviewer' && a.type !== 'rollback_conflict',
+      terminal: Boolean(a.terminal),
+      allowApprove: !a.terminal && a.type !== 'outside_folder' && a.type !== 'no_independent_reviewer' && a.type !== 'rollback_conflict',
       resolved: Boolean(a.resolved),
     };
   }
@@ -4097,6 +4121,9 @@ function createProjectManager(deps = {}) {
       isolation: r.isolation ? { ...r.isolation } : null,
       acceptance: (r.acceptance || []).map((a) => ({ ...a })),
       pendingAction: sanitizeAction(r.pendingAction),
+      ...(r.planChanges ? { planRevision: r.planRevision, roundLeader: { ...r.roundLeader },
+        pendingRoundLeader: r.pendingRoundLeader ? { ...r.pendingRoundLeader } : null,
+        collapsibleDetails: { defaultCollapsed: true, planChanges: structuredClone(r.planChanges) } } : {}),
       rounds: (r.rounds || []).map((rd) => ({
         round: rd.round,
         status: rd.status,
@@ -4108,6 +4135,7 @@ function createProjectManager(deps = {}) {
           providerId: t.providerId,
           model: t.model,
           selectionReason: t.selectionReason,
+          ...(t.strength ? { strength: t.strength } : {}),
           quotaSource: t.quotaSource,
           capability: t.capability,
           status: t.status,
@@ -4296,6 +4324,7 @@ function createProjectManager(deps = {}) {
     round = null,
     includeReferenceSummary = true,
     protectedUserTail = null,
+    selectedLeader = null,
   }) {
     const skill = loadLeaderSkill(skillPath, { autonomyEventsV2 });
     if (!skill.ok) {
@@ -4340,7 +4369,7 @@ function createProjectManager(deps = {}) {
     const openaiAvail = await checkAvail('openai');
     const codexExec = workerRegistry.getExecutor('openai');
 
-    if (codexExec && openaiAvail && openaiAvail.available !== false) {
+    if ((!selectedLeader || selectedLeader.providerId === 'openai') && codexExec && openaiAvail && openaiAvail.available !== false) {
       const boundedCodex = enforceLeaderPromptBudget([
         { role: 'system', content: fullSystem },
         { role: 'user', content: promptText },
@@ -4360,6 +4389,7 @@ function createProjectManager(deps = {}) {
           'utf8'
         ),
       });
+      if (!boundedCodex.messages) return boundedCodex;
       const codexSys = boundedCodex.messages[0].content;
       const codexInst = boundedCodex.messages[1].content;
       const finalCodexStdin = buildTaskPrompt(
@@ -4439,6 +4469,9 @@ function createProjectManager(deps = {}) {
       if (exitEv && exitEv.error === ErrorCode.CANCELLED) {
         return { ok: false, error: ErrorCode.CANCELLED, detail: '已取消' };
       }
+      if (autonomyEventsV2 && exitEv) {
+        return { ok: false, error: exitEv.error || ErrorCode.CLI_FAILED, detail: exitEv.detail || '所选负责人不可用' };
+      }
       // 仅在 GPT CLI 不可用时回退 DeepSeek Pro（不吞其他错误）
       if (exitEv && exitEv.error !== ErrorCode.AUTH && exitEv.error !== ErrorCode.CLI_NOT_FOUND) {
         return { ok: false, error: exitEv.error || ErrorCode.CLI_FAILED, detail: exitEv.detail || '负责人执行失败', ...formatCodexServiceError(exitEv.error, exitEv.detail) };
@@ -4448,7 +4481,12 @@ function createProjectManager(deps = {}) {
     // 备选：DeepSeek Pro（附只读文件清单摘要）
     const dsAvail = await checkAvail('deepseek');
     const dsProv = typeof getProvider === 'function' ? getProvider('deepseek') : null;
-    if (dsAvail && dsAvail.available === true && dsProv) {
+    if (autonomyEventsV2 && !selectedLeader && dsAvail?.available && dsProv) {
+      return mapReserveFailure({ ok: false, error: 'PAID_MODEL_UNAUTHORIZED',
+        detail: '自动模式不会切换为付费负责人，请显式选择模型并确认额度。' });
+    }
+    if (dsAvail && dsAvail.available === true && dsProv
+      && (!selectedLeader || selectedLeader.providerId === 'deepseek')) {
       const started = Date.now();
       const listed = enumerateProjectFiles(binding, { includeProjectMd: true });
       const fileNames = listed.ok
@@ -4464,15 +4502,23 @@ function createProjectManager(deps = {}) {
         .filter(Boolean)
         .join('\n\n');
 
-      const dsMessages = enforceLeaderPromptBudget([
+      const maxTokens = DEFAULT_DRAFTING_MAX_OUTPUT_TOKENS;
+      const hc = resolveHostConfig();
+      const options = {
+        mode: 'chat', model: deepseekModel, leaderMode: true,
+        ...(autonomyEventsV2 ? { maxTokens } : {}),
+        signal, hostConfig: hc && hc.deepseek, maxRequestBytes: leaderPromptMaxBytes,
+      };
+      const bounded = enforceLeaderPromptBudget([
         { role: 'system', content: fullSystem },
         { role: 'user', content: `${contextBlock}\n\n${promptText}` },
       ], {
         maxTotalBytes: leaderPromptMaxBytes,
         protectedUserTail,
-        measureFinalBytes: (ms) => Buffer.byteLength(JSON.stringify(ms), 'utf8'),
-      }).messages;
-      const maxTokens = DEFAULT_DRAFTING_MAX_OUTPUT_TOKENS;
+        measureFinalBytes: (ms) => measureChatRequestBytes('deepseek', ms, options),
+      });
+      if (!bounded.messages) return bounded;
+      const dsMessages = bounded.messages;
 
       let dsResId = null;
       let reservedBound = null;
@@ -4497,22 +4543,10 @@ function createProjectManager(deps = {}) {
         }
       }
 
-      const hc = resolveHostConfig();
       let res = null;
       let thrown = null;
       try {
-        res = await callProjectTextProvider(
-          dsProv,
-          dsMessages,
-          {
-            mode: 'chat',
-            model: deepseekModel,
-            leaderMode: true,
-            ...(autonomyEventsV2 ? { maxTokens } : {}),
-            signal,
-            hostConfig: hc && hc.deepseek,
-          }
-        );
+        res = await callProjectTextProvider(dsProv, dsMessages, options);
       } catch (err) {
         thrown = err;
         res = { ok: false, error: ErrorCode.HTTP, detail: (err && err.message) || 'DeepSeek 调用异常' };
@@ -4761,7 +4795,10 @@ function createProjectManager(deps = {}) {
 
       const contractTailParts = [
         ...(clarifyInstruction ? [clarifyInstruction] : []),
-        '请只读理解当前项目目录（目录结构、README、tasks/、package.json），只输出一个严格 JSON 对象（不要额外文字；程序测试与独立复核由主进程自动执行，不要拆出独立的 review/test 子任务）：',
+        ...(autonomyEventsV2 ? [
+        '写手和独立复核员各给 model、strength、selectionReason。参考表只供排序建议，偏离首选另写 deviationReason（证据及代价）。只使用获准模型和档位。',
+      ] : []),
+      '请只读理解当前项目目录（目录结构、README、tasks/、package.json），只输出一个严格 JSON 对象（不要额外文字；程序测试与独立复核由主进程自动执行，不要拆出独立的 review/test 子任务）：',
         JSON.stringify({
           goal: '一句话项目目标',
           statusSummary: '项目当前现状简述',
@@ -4769,7 +4806,9 @@ function createProjectManager(deps = {}) {
           testCommand: candidates[0] ? candidates[0].command : '',
           roundPlan: {
             title: '第 1 轮执行计划',
-            reviewer: { providerId: 'kimi', selectionReason: '可选：指定本轮复核员（正式复核池内），程序校验就绪/异厂/额度，不通过则回退默认顺序' },
+            reviewer: autonomyEventsV2 ? { providerId: 'zhipu', model: 'glm-4.7-flash', strength: 'default',
+              selectionReason: '按验收条件复核', deviationReason: '如偏离推荐，说明证据和代价' }
+              : { providerId: 'kimi', selectionReason: '可选：指定本轮复核员（正式复核池内），程序校验就绪/异厂/额度，不通过则回退默认顺序' },
             tasks: [
               {
                 id: 'T1',
@@ -4777,6 +4816,7 @@ function createProjectManager(deps = {}) {
                 providerId: 'openai',
                 model: 'codex-cli',
                 selectionReason: '需要修改项目代码',
+                ...(autonomyEventsV2 ? { strength: 'default', deviationReason: '如偏离推荐，说明证据和代价' } : {}),
                 quotaSource: 'ChatGPT Plus 订阅',
                 capability: 'projectWrite',
                 writeScope: ['src/'],
@@ -4806,6 +4846,7 @@ function createProjectManager(deps = {}) {
 
       let draftingLedger = null;
       let draftingApprovalRef = null;
+      let approvedDraftingCard = null;
       if (autonomyEventsV2) {
         const approvalStore = getDraftingApprovalStore();
         const curEpoch = currentMemberBinding()?.bindingEpoch ?? 0;
@@ -4819,16 +4860,23 @@ function createProjectManager(deps = {}) {
           }
           draftingLedger = resolvedApproval.ledger;
           draftingApprovalRef = resolvedApproval.approvalRef;
+          approvedDraftingCard = resolvedApproval.card;
         } else if (approvalStore) {
           draftingLedger = approvalStore.buildFreeDefaultLedger(`draft-free-${curEpoch}-${draftRun.draftId}`, curEpoch);
         }
       }
 
+      const selectedLeader = autonomyEventsV2 && payload.providerId && payload.providerId !== 'auto'
+        ? { providerId: payload.providerId } : null;
+      if (selectedLeader && !['openai', 'deepseek'].includes(selectedLeader.providerId)) {
+        return { ok: false, error: 'UNSUPPORTED_LEADER_MODEL', detail: '项目负责人只支持已接入的只读模型。' };
+      }
       const leaderRes = await invokeProjectLeader({
         binding,
         promptText,
         readyIds,
         signal: controller.signal,
+        selectedLeader,
         memberWriterReady,
         budgetLedger: draftingLedger,
         budgetPurpose: 'drafting',
@@ -4947,6 +4995,7 @@ function createProjectManager(deps = {}) {
         workerRegistry,
         readyIds,
         experimentalQoderSandbox: useQoderSandbox,
+        autonomyEventsV2,
       });
       if (!planCheck.ok) {
         // O-A（R7C-I）：已完成的项目再发同一目标，负责人常返回 0 子任务——给专门提示而非通用校验错误
@@ -4970,10 +5019,18 @@ function createProjectManager(deps = {}) {
         return planCheck;
       }
 
+      if (autonomyEventsV2 && !useQoderSandbox) {
+        const selections = checkAutonomySelections(planCheck.plan, readyIds, approvedDraftingCard, { drafting: true });
+        if (!selections.ok) return selections;
+      }
+
       // R8-A4 ⑤：复核可用性在计划校验后实算，负责人指定的复核员在此过就绪/异厂/额度门禁
       const reviewerStatus = await computeReviewerStatus(planCheck.plan.reviewerPreference, {
         writerProviderId: useQoderSandbox ? 'qoder' : 'openai',
       });
+      if (autonomyEventsV2 && !useQoderSandbox && obj.roundPlan.reviewer?.model && reviewerStatus.preference?.accepted === false) {
+        return { ok: false, error: 'REVIEWER_NOT_ADMITTED', detail: reviewerStatus.preference.reason };
+      }
       if (planCheck.plan.reviewerPreferenceRejected) {
         appendLog({
           kind: 'notice',
@@ -5091,6 +5148,7 @@ function createProjectManager(deps = {}) {
 
   // 用户在确认卡修改目标、测试命令或预算：revision 递增，旧版本失效
   function updateDraft(payload = {}) {
+    if (isPlainObject(payload.scheduleLeader)) return scheduleRoundLeader(payload.scheduleLeader);
     if (!draft || draft.dispatched) {
       return { ok: false, error: 'NO_DRAFT', detail: '当前没有可修改的项目草稿。' };
     }
@@ -5566,6 +5624,8 @@ function createProjectManager(deps = {}) {
       currentHandle: null,
       pendingAction: null,
       issueStreaks: {},
+      ...(autonomyEventsV2 && !targetDraft.memberCard && !useQoderSandbox ? { planRevision: 1, planChanges: [], revisedIssues: new Set(),
+        roundLeader: targetDraft.leaderRuntime || { providerId: 'openai', model: 'codex-cli' } } : {}),
       rounds: [],
       undoneRounds: [],
       kimiSummary: null,
@@ -5602,6 +5662,7 @@ function createProjectManager(deps = {}) {
       readyIds,
       experimentalQoderSandbox: run.experimentalQoderSandbox,
       memberCard: Boolean(run.memberCard),
+      autonomyEventsV2,
     });
     if (!eligCheck.ok || (memberAuthorization && (!isRunAlive(run) || !memberAuthorization.isCurrent()
       || Date.now() >= run.memberDeadline))) {
@@ -5620,7 +5681,7 @@ function createProjectManager(deps = {}) {
         if (!binding) memberHostError('INVALID_BINDING');
         const approvalStore = getDraftingApprovalStore();
         if (!approvalStore) memberHostError('RUN_BUDGET_REQUIRED');
-        if (targetDraft.draftingApprovalRef) {
+        if (targetDraft.draftingApprovalRef && !run.memberCard) {
           const approved = approvalStore.resolveApprovedDrafting({ approvalRef: targetDraft.draftingApprovalRef });
           if (!approved.ok) throw Object.assign(new Error(approved.detail || approved.error), { code: approved.error });
           const ledger = openRunBudgetLedger({ runId: run.runId, card: approved.card }, approved);
@@ -5632,9 +5693,12 @@ function createProjectManager(deps = {}) {
             host: { approvalRef: approved.approvalRef, deadline: approved.card.deadline },
           });
           run.autonomyBudgetLedger = ledger;
+          run.approvedAutonomyCard = approved.card;
+          run.autonomyApprovalRef = approved.approvalRef;
+          run.planRevision = approved.card.planRevision;
         } else {
           run.autonomyBudgetLedger = approvalStore.buildFreeDefaultLedger(
-            run.runId, binding.bindingEpoch, Math.max(1, run.maxRounds - 1)
+            run.runId, binding.bindingEpoch, run.maxRounds * (run.initialRoundPlan.tasks.length + 2)
           );
         }
       } catch (error) {
@@ -5643,6 +5707,17 @@ function createProjectManager(deps = {}) {
         lock.release();
         groupChat.releaseExternalRun(run.runId, 'rejected');
         return { ok: false, error: error.code || 'RUN_BUDGET_REQUIRED', detail: error.message };
+      }
+    }
+
+    if (run.planChanges && !run.experimentalQoderSandbox && !run.memberCard) {
+      const preview = previewProjectWork(run, run.initialRoundPlan.tasks);
+      if (!preview.ok) {
+        targetDraft.dispatched = false;
+        activeRun = null;
+        lock.release();
+        groupChat.releaseExternalRun(run.runId, 'rejected');
+        return { ...preview, error: 'PLAN_DELTA_APPROVAL_REQUIRED', budgetError: preview.error };
       }
     }
 
@@ -5759,6 +5834,224 @@ function createProjectManager(deps = {}) {
     });
   }
 
+  function scheduleRoundLeader({ runId, providerId, model, expectedRevision } = {}) {
+    const run = activeRun;
+    if (!run?.planChanges || !currentMemberBinding()) return { ok: false, error: 'AUTONOMY_DISABLED' };
+    const revision = run.pendingRoundLeader?.settingsRevision ?? run.roundLeader.settingsRevision ?? 0;
+    if (runId !== run.runId || revision !== expectedRevision || !isRunAlive(run)) return { ok: false, error: 'STALE_REVISION' };
+    if (run.round >= run.maxRounds) return { ok: false, error: 'NO_NEXT_ROUND' };
+    const current = run.roundLeader;
+    const admitted = run.approvedAutonomyCard?.selections.filter(selection => selection.role === 'leader')
+      .flatMap(selection => [selection.selected, ...selection.alternatives])
+      .find(candidate => candidate.memberId === providerId && candidate.model === model);
+    if (!admitted && (current.providerId !== providerId || current.model !== model)) {
+      return { ok: false, error: 'PLAN_DELTA_APPROVAL_REQUIRED', delta: { leader: { providerId, model } } };
+    }
+    if (!((providerId === 'openai' && model === 'codex-cli') || (providerId === 'deepseek' && model === deepseekModel))) {
+      return { ok: false, error: 'UNSUPPORTED_LEADER_MODEL' };
+    }
+    run.pendingRoundLeader = { providerId, model, settingsRevision: revision + 1, effectiveRound: run.round + 1 };
+    onEvent({ type: 'project-update', projectRun: sanitizeRun(run) });
+    return { ok: true, ...run.pendingRoundLeader };
+  }
+
+  function sameSelection(left, right) {
+    return left.providerId === right.providerId && left.model === right.model
+      && left.strength === right.strength && left.capability === right.capability;
+  }
+
+  function planLimits(run, remainingCalls) {
+    const approvedCard = run.approvedAutonomyCard;
+    return {
+      allowedPaths: run.initialRoundPlan.tasks.flatMap(task => task.writeScope),
+      isWithinWriteScope,
+      acceptanceIds: run.acceptance.map(item => item.id),
+      remainingCalls,
+      allowsSelection: task => run.initialRoundPlan.tasks.some(original => sameSelection(task, original))
+        || approvedCard?.selections.some(selection =>
+          [selection.selected, ...selection.alternatives].some(candidate => candidate.memberId === task.providerId
+            && candidate.model === task.model && candidate.strength === task.strength)
+          // The v2 card uses 'writer' for execution candidates. The approved capability
+          // scope distinguishes writing assignments from non-writing member assignments.
+          && (task.capability === 'projectWrite' ? selection.role === 'writer'
+            : (selection.role === 'member' || selection.role === 'writer')
+              && approvedCard.scopePolicy.capabilities.includes(task.capability))),
+    };
+  }
+
+  function amendmentSpendDelta(previous, proposed) {
+    const amounts = new Map();
+    const add = (tasks, sign) => {
+      for (const task of tasks) {
+        const cost = estimateCallCostBound({ provider: task.providerId, model: task.model,
+          promptText: task.instruction, maxOutputTokens: DEFAULT_DRAFTING_MAX_OUTPUT_TOKENS,
+          pricingTable: deps.autonomyPricingTable });
+        if (cost.ok && cost.paid) amounts.set(cost.unit, (amounts.get(cost.unit) || 0) + sign * cost.upperBoundAmount);
+      }
+    };
+    add(previous, -1);
+    add(proposed, 1);
+    return [...amounts].filter(([, amount]) => amount > 0).map(([unit, amount]) => ({ unit, amount }));
+  }
+
+  function previewProjectWork(run, tasks) {
+    return run.autonomyBudgetLedger.previewWork(tasks.map(task => ({
+      provider: task.providerId, model: task.model, strength: task.strength, purpose: 'work',
+      promptText: task.instruction, maxOutputTokens: DEFAULT_DRAFTING_MAX_OUTPUT_TOKENS,
+    })), { requiredReviewCalls: 1 });
+  }
+
+  function reviewSelectionAllowed(run, providerId, model, strength) {
+    const pref = run.initialRoundPlan.reviewerPreference;
+    if (pref?.providerId === providerId && pref.model === model && pref.strength === strength) return true;
+    return Boolean(run.approvedAutonomyCard?.selections.some(selection => selection.role === 'reviewer'
+      && [selection.selected, ...selection.alternatives].some(candidate =>
+        candidate.memberId === providerId && candidate.model === model && candidate.strength === strength)));
+  }
+
+  async function invokeRunMember(run, selection, send) {
+    const ledger = run.autonomyBudgetLedger;
+    if (!ledger) return { ok: false, error: 'RUN_BUDGET_REQUIRED' };
+    const reservationId = crypto.randomUUID();
+    const { provider, model } = selection;
+    const reserved = await ledger.reserve({ ...selection, reservationId, round: run.round });
+    if (!reserved.ok) return reserved;
+    if (!isRunAlive(run)) {
+      await ledger.abortUnsent(reservationId);
+      return { ok: false, error: ErrorCode.CANCELLED };
+    }
+    const intended = await ledger.markIntended(reservationId, { round: run.round });
+    if (!intended.ok) {
+      await ledger.abortUnsent(reservationId);
+      return intended;
+    }
+    let result;
+    try {
+      result = await send();
+      return result;
+    } finally {
+      const actual = computeActualSpend({ provider, model, inputTokens: result?.usage?.inputTokens,
+        outputTokens: result?.usage?.outputTokens, pricingTable: deps.autonomyPricingTable });
+      try {
+        await ledger.settle(reservationId, { unit: actual.unit, amount: actual.amount, quality: actual.quality,
+          outcome: result?.ok ? 'ok' : (result?.error || 'error') });
+      } catch (_) {
+        // An unsettled send keeps its reservation.
+      }
+    }
+  }
+
+  function recordPlanChange(run, change, tasks) {
+    if (run.approvedAutonomyCard) {
+      const { bindingEpoch, spaceId } = currentMemberBinding();
+      const scope = { spaceId, bindingEpoch, runId: run.runId, round: run.round, taskId: null, attempt: null };
+      const journal = getAutonomyStore();
+      const ref = (kind, value) => ({ kind, sha256: crypto.createHash('sha256').update(canonicalize(value)).digest('hex') });
+      const proposed = journal.append(JSON.stringify({
+        schemaVersion: 2, requestId: `amend-${run.runId}-${change.revision}`, scope, to: null,
+        action: 'plan.amendmentProposed', causationId: null,
+        result: { basePlanRevision: run.planRevision, deltaRef: ref('plan-delta', tasks),
+          reason: change.reason, requiresApproval: false },
+      }), memberLeader);
+      journal.appendInternal({ action: 'plan.amendmentApplied', scope, causationId: proposed.eventId,
+        host: { planRevision: change.revision, approvalRef: run.autonomyApprovalRef,
+          remainingBudgetRef: ref('remaining-budget', run.autonomyBudgetLedger.getSnapshot()) } });
+    }
+    run.planRevision = change.revision;
+    run.planChanges.push({ round: run.round, ...change });
+  }
+
+  async function amendAfterTaskFailure(run, roundRecord, task, readyIds) {
+    if (!run.planChanges || !run.lock || roundRecord.amendmentConsidered || !isRunAlive(run)) return null;
+    const pending = roundRecord.tasks.filter(item => item.status === 'pending');
+    if (!pending.length || run.autonomyBudgetLedger.getSnapshot().callsRemainingForWork <= pending.length) return null;
+    roundRecord.amendmentConsidered = true;
+    const baseRevision = run.planRevision;
+    const cause = isQuotaOrRateError(task.errorCode, false) ? '限频'
+      : task.errorCode === ErrorCode.TIMEOUT ? '活太大'
+        : [ErrorCode.CLI_NOT_FOUND, ErrorCode.AUTH, 'UNAVAILABLE'].includes(task.errorCode) ? '环境坏' : '成员不行';
+    const safeTasks = pending.map(({ id, title, instruction, providerId, model, strength, selectionReason, deviationReason,
+      writeScope, acceptanceIds, capability, dependsOn }) => ({ id, title, instruction, providerId, model, strength,
+      selectionReason, deviationReason, writeScope, acceptanceIds, capability, dependsOn }));
+    const contract = '仅输出 JSON。可返回 {"keep":true}。改未开始项时返回 {"baseRevision":1,"reason":"理由","tasks":[]}，tasks 是更新后的全部待办，沿用提供的字段。保留未达成验收 ID。每项给 selectionReason，偏离推荐首位时另写 deviationReason。';
+    const result = await invokeProjectLeader({
+      binding: run.binding, readyIds, signal: run.signal, selectedLeader: run.roundLeader,
+      budgetLedger: run.autonomyBudgetLedger, budgetPurpose: 'planning', round: run.round,
+      promptText: `目标：${run.goal}\n第 ${run.round} 轮计划 v${baseRevision}。任务 ${task.id} 失败（${cause}，${task.errorCode}）。\n待办：${JSON.stringify(safeTasks)}\n${contract}`,
+      protectedUserTail: contract,
+    });
+    if (!isRunAlive(run) || run.planRevision !== baseRevision || !result.ok) return null;
+    const parsed = parseStrictJsonObject(result.text);
+    if (!parsed.ok || parsed.value.keep === true) return null;
+    const amendment = parsed.value;
+    if (amendment.baseRevision !== baseRevision || typeof amendment.reason !== 'string'
+      || !amendment.reason.trim() || amendment.reason.length > 500 || !Array.isArray(amendment.tasks)
+      || amendment.tasks.some(item => (item?.writeScope != null && !Array.isArray(item.writeScope))
+        || (item?.acceptanceIds != null && !Array.isArray(item.acceptanceIds)))) return null;
+    const started = roundRecord.tasks.filter(item => item.status !== 'pending');
+    const normalized = validateRoundPlan({ tasks: [...started, ...amendment.tasks] }, {
+      workerRegistry, autonomyEventsV2: true,
+    });
+    if (!normalized.ok) return null;
+    const startedIds = new Set(started.map(item => item.id));
+    const pendingRevision = normalized.plan.tasks.filter(item => !startedIds.has(item.id));
+    const selections = checkAutonomySelections({ tasks: pendingRevision }, readyIds, run.approvedAutonomyCard, { revising: true });
+    if (!selections.ok) return null;
+    const limits = planLimits(run, run.autonomyBudgetLedger.getSnapshot().callsRemainingForWork);
+    const revised = revisePendingPlan({ revision: baseRevision, tasks: roundRecord.tasks },
+      { ...amendment, tasks: pendingRevision }, limits);
+    if (!revised.ok && revised.error !== 'PLAN_DELTA_APPROVAL_REQUIRED') return null;
+    const spend = amendmentSpendDelta(pending, pendingRevision);
+    const preview = revised.ok ? previewProjectWork(run, pendingRevision) : null;
+    if (!revised.ok || selections.pendingPaidSelections.length || (preview && !preview.ok) || spend.length) {
+      const delta = revised.delta || {};
+      await waitForUserAction(run, { type: 'plan_delta', terminal: true, planReason: amendment.reason,
+        planDelta: { ...delta, selections: [...(delta.selections || []), ...selections.pendingPaidSelections.filter(
+          paid => !delta.selections?.some(selection => sameSelection(paid, selection)))],
+          budget: preview && !preview.ok ? preview : null, spend },
+        detail: '轮内计划差额需老板重新确认。' });
+      run.cancelled = true;
+      return null;
+    }
+    const known = new Map(revised.plan.tasks.map(item => [item.id, item]));
+    const tasks = normalized.plan.tasks.map(item => {
+      const prior = known.get(item.id);
+      return prior.status === 'pending' ? { ...item, status: 'pending', attempts: 0, tried: [] } : prior;
+    });
+    recordPlanChange(run, { revision: revised.plan.revision, reason: revised.plan.reason }, normalized.plan.tasks);
+    return { tasks, order: normalized.topoOrder.filter(id => known.get(id).status === 'pending') };
+  }
+
+  async function stopForStuck(run, keys) {
+    await waitForUserAction(run, {
+      type: 'stuck', stuckKeys: keys, terminal: true,
+      detail: '同一问题的自主尝试已用尽。请停止本次运行，重新确认后再派工。',
+    });
+    run.cancelled = true;
+    return true;
+  }
+
+  async function handleAutonomyIssues(run, roundRecord, unmetIds) {
+    const curKeys = extractRoundIssueKeys({ unmetAcceptanceIds: unmetIds, testResult: roundRecord.testResult });
+    const { nextStreaks, stuckKeys } = updateIssueStreaks(run.issueStreaks, curKeys);
+    run.issueStreaks = nextStreaks;
+    // Preserve a failed recovery even if intervening rounds clear the consecutive streak.
+    const repeat = curKeys.filter(key => run.revisedIssues.has(key));
+    if (repeat.length) return stopForStuck(run, repeat.map(key => ({ key, streak: nextStreaks[key] })));
+    const budget = run.autonomyBudgetLedger?.getSnapshot();
+    // Planning and execution need two work calls, plus one independent review.
+    const canRetry = run.round < run.maxRounds && budget?.callsRemainingForWork >= 2 && budget.callsRemainingTotal >= 3;
+    switch (planRecovery(stuckKeys, run.revisedIssues, canRetry)) {
+      case 'stop':
+        return stopForStuck(run, stuckKeys);
+      case 'revise':
+        run.recoveryKeys = stuckKeys.map(({ key }) => key);
+        for (const key of run.recoveryKeys) run.revisedIssues.add(key);
+        break;
+    }
+    return false;
+  }
+
   async function planNextRound(run, readyIds) {
     const prevRound = run.rounds[run.rounds.length - 1];
     const unmet =
@@ -5798,7 +6091,12 @@ function createProjectManager(deps = {}) {
     }
 
     const nextRoundContractTail = [
-      '请制定本轮计划（1-6 个子任务，可拆细、补测试或调整方案；程序测试与独立复核由主进程自动执行，不要拆出独立的 review/test 子任务），只输出严格 JSON。可在顶层加可选 "reviewer":{"providerId":"kimi","selectionReason":"原因"} 指定本轮复核员（限正式复核池 kimi/qoder/doubao/deepseek/codebuddy/zhipu/kiro/copilot；程序校验就绪/异厂/额度，不通过则回退默认顺序）：',
+      ...(run.planChanges ? [`带上 baseRevision=${run.planRevision} 和 reason（为何调整）。`,
+        '任务与指定复核员都给 model、strength、selectionReason。偏离参考表首位时另写 deviationReason。指定复核员必须已就绪、异厂且获准。',
+        ...(run.recoveryKeys ? [`以下问题已失败两轮：${run.recoveryKeys.join('、')}。另给 recovery 对象（whereWrong 和 newPlan 两个字段），写清哪里错了、新计划是什么。`] : [])] : []),
+      `请制定本轮计划（${run.planChanges ? '按剩余预算确定子任务数量' : '1-6 个子任务'}，可拆细、补测试或调整方案；程序测试与独立复核由主进程自动执行，不要拆出独立的 review/test 子任务），只输出严格 JSON。${run.planChanges
+        ? '可在顶层加 reviewer 指定本轮复核员。'
+        : '可在顶层加可选 "reviewer":{"providerId":"kimi","selectionReason":"原因"} 指定本轮复核员（限正式复核池 kimi/qoder/doubao/deepseek/codebuddy/zhipu/kiro/copilot；程序校验就绪/异厂/额度，不通过则回退默认顺序）：'}`,
       '{"title":"本轮计划标题","tasks":[{"id":"T1","title":"标题","providerId":"openai","model":"codex-cli","selectionReason":"原因","quotaSource":"ChatGPT Plus 订阅","capability":"projectWrite","writeScope":[],"acceptanceIds":["A1"],"instruction":"指令","dependsOn":[]}]}',
     ].join('\n\n');
 
@@ -5824,6 +6122,7 @@ function createProjectManager(deps = {}) {
       budgetPurpose: 'planning',
       round: run.round,
       protectedUserTail: nextRoundContractTail,
+      selectedLeader: run.roundLeader,
     });
     if (!res.ok) return res;
 
@@ -5834,8 +6133,44 @@ function createProjectManager(deps = {}) {
       readyIds,
       experimentalQoderSandbox: Boolean(run.experimentalQoderSandbox),
       memberCard: Boolean(run.memberCard),
+      autonomyEventsV2,
     });
     if (!checked.ok) return checked;
+    if (run.planChanges && !run.experimentalQoderSandbox) {
+      const raw = parsed.value;
+      const recovery = raw.recovery;
+      const boundedReason = value => typeof value === 'string' && value.trim() && value.length <= 1024;
+      if (run.recoveryKeys && (!boundedReason(recovery?.whereWrong) || !boundedReason(recovery?.newPlan))) {
+        return { ok: false, error: 'RECOVERY_EXPLANATION_REQUIRED', detail: '改计划需要写清哪里错了和新计划。' };
+      }
+      const selections = checkAutonomySelections(checked.plan, readyIds, run.approvedAutonomyCard, { revising: true });
+      if (!selections.ok && selections.error !== 'INELIGIBLE_SELECTION') return selections;
+      if (selections.reasons?.includes('NOT_READY')) return selections;
+      const reviewer = checked.plan.reviewerPreference;
+      if (reviewer && !reviewSelectionAllowed(run, reviewer.providerId, reviewer.model, reviewer.strength)) {
+        return { ok: false, error: 'PLAN_DELTA_APPROVAL_REQUIRED', planReason: raw.reason,
+          delta: { selections: [reviewer] } };
+      }
+      if (!selections.ok) return selections;
+      if (selections.pendingPaidSelections.length) {
+        return { ok: false, error: 'PLAN_DELTA_APPROVAL_REQUIRED', planReason: raw.reason,
+          delta: { selections: selections.pendingPaidSelections } };
+      }
+      const remainingCalls = run.autonomyBudgetLedger.getSnapshot().callsRemainingForWork;
+      const revised = revisePendingPlan({ revision: run.planRevision, tasks: [] }, {
+        baseRevision: raw.baseRevision ?? (run.recoveryKeys ? null : run.planRevision),
+        reason: raw.reason || (run.recoveryKeys ? recovery.newPlan : '按上一轮验收和测试结果继续'),
+        tasks: checked.plan.tasks,
+      }, planLimits(run, remainingCalls));
+      if (!revised.ok) return { ...revised, planReason: raw.reason || recovery?.newPlan };
+      const preview = previewProjectWork(run, checked.plan.tasks);
+      if (!preview.ok) return { ok: false, error: 'PLAN_DELTA_APPROVAL_REQUIRED',
+        delta: { budget: preview }, planReason: revised.plan.reason };
+      recordPlanChange(run, { revision: revised.plan.revision, reason: revised.plan.reason.slice(0, 500),
+        ...(run.recoveryKeys ? { issueKeys: run.recoveryKeys, whereWrong: recovery.whereWrong, newPlan: recovery.newPlan } : {}) },
+      checked.plan.tasks);
+      run.recoveryKeys = null;
+    }
     return { ok: true, plan: checked.plan, topoOrder: checked.topoOrder, usage: res.usage, durationMs: res.durationMs, providerId: res.providerId };
   }
 
@@ -5884,6 +6219,10 @@ function createProjectManager(deps = {}) {
         // 原子递增轮号（先检预算）
         run.round += 1;
         const roundNum = run.round;
+        if (run.pendingRoundLeader?.effectiveRound === roundNum) {
+          run.roundLeader = run.pendingRoundLeader;
+          run.pendingRoundLeader = null;
+        }
         const roundStart = Date.now();
         currentRoundStart = roundStart;
         currentRoundRecord = null;
@@ -5925,8 +6264,18 @@ function createProjectManager(deps = {}) {
           const nextPlan = await planNextRound(run, readyIds);
           if (!isRunAlive(run)) break;
           if (!nextPlan.ok) {
+            if (nextPlan.error === 'PLAN_DELTA_APPROVAL_REQUIRED') {
+              await waitForUserAction(run, { type: 'plan_delta', terminal: true, planDelta: nextPlan.delta,
+                planReason: nextPlan.planReason, detail: '计划差额需要重新出卡确认。' });
+              run.cancelled = true;
+              break;
+            }
+            if (run.recoveryKeys) {
+              await stopForStuck(run, run.recoveryKeys.map(key => ({ key, streak: 2 })));
+              break;
+            }
             run.status = 'failed';
-            run.failReason = `第 ${roundNum} 轮规划失败：${nextPlan.detail || nextPlan.error}`;
+            run.failReason = `第 ${roundNum} 轮规划失败：${nextPlan.error} ${nextPlan.detail || ''}`;
             if (nextPlan.technicalDetail) appendLog({ kind: 'error', text: run.failReason, technicalDetail: nextPlan.technicalDetail });
             break;
           }
@@ -6123,6 +6472,7 @@ function createProjectManager(deps = {}) {
               if (writeTranscript) t.writerTranscript = writeTranscript;
               if (writeToolCalls) t.toolCalls = writeToolCalls;
               if (writeRawEvents) t.rawEvents = writeRawEvents;
+              if (writeRun.sanitizedLogs) t.writerSanitizedLogs = writeRun.sanitizedLogs;
             }
             run.phase = 'freezing';
             recordMemberRun(run, memberBinding => {
@@ -6551,11 +6901,13 @@ function createProjectManager(deps = {}) {
             }
             onEvent({ type: 'project-update', projectRun: sanitizeRun(run) });
 
+            if (run.planChanges && await handleAutonomyIssues(run, roundRecord, unmetIds)) break;
             if (roundNum >= run.maxRounds) {
               run.status = 'round_limit';
               run.phase = 'round_limit';
               break;
             }
+            if (run.planChanges) continue;
             const curKeys = extractRoundIssueKeys({
               unmetAcceptanceIds: unmetIds,
               testResult: roundRecord.testResult,
@@ -6587,6 +6939,7 @@ function createProjectManager(deps = {}) {
 
         // 查找合法的备用写手候选（与 workerRegistry、readyIds、群成员、冷却状态、已试集合求交）
         const findBackupWriter = async (excludeSet) => {
+          if (run.planChanges) return null;
           const curReady = await resolveReadyIds();
           const memberList = getSpaceMembers ? getSpaceMembers() : null;
           const memberSet = Array.isArray(memberList) && memberList.length ? new Set(memberList) : null;
@@ -6618,7 +6971,9 @@ function createProjectManager(deps = {}) {
           restartRoundTasks = false;
           let writerQuotaTriggered = null;
 
-          for (const taskId of topoOrder) {
+          const queue = topoOrder.slice();
+          while (queue.length) {
+            const taskId = queue.shift();
             if (!isRunAlive(run)) break;
             const task = taskMap.get(taskId);
 
@@ -6689,6 +7044,14 @@ function createProjectManager(deps = {}) {
               confirmedWritesMap = null;
             }
 
+            if (run.planChanges && task.capability === 'projectWrite' && (!preTaskSnap.ok || externalEditBeforeTask)) {
+              if (writerProbeTicket) writerProbeTicket.release();
+              run.status = 'failed';
+              run.failReason = '写入前基线无法确认，已停止。';
+              task.status = 'failed';
+              break;
+            }
+
             task.status = 'running';
             task.attempts = usedAttempts + 1;
             taskAttempts.set(task.id, task.attempts);
@@ -6718,36 +7081,53 @@ function createProjectManager(deps = {}) {
                 if (!executor) {
                   execRes = { ok: false, error: 'UNAVAILABLE', detail: `执行型工人 ${task.providerId} 未接入。` };
                 } else {
-                  const handle = executor.start(
-                    {
-                      id: task.id,
-                      mode: task.capability === 'projectWrite' ? 'workspace-write' : 'read-only',
-                      capability: task.capability,
-                      instruction: task.instruction,
-                      acceptanceIds: task.acceptanceIds,
-                      depConclusions,
-                      testCommand: run.testCommand,
-                    },
-                    run.binding,
-                    { signal: run.signal, timeoutMs: taskTimeoutMs }
-                  );
-                  run.currentHandle = handle;
-                  execRes = await handle.result;
-                  if (run.currentHandle === handle) run.currentHandle = null;
+                  const send = async () => {
+                    const handle = executor.start(
+                      {
+                        id: task.id,
+                        mode: task.capability === 'projectWrite' ? 'workspace-write' : 'read-only',
+                        capability: task.capability,
+                        instruction: task.instruction,
+                        acceptanceIds: task.acceptanceIds,
+                        depConclusions,
+                        testCommand: run.testCommand,
+                        ...(run.planChanges ? { model: task.model, strength: task.strength } : {}),
+                      },
+                      run.binding,
+                      { signal: run.signal, timeoutMs: taskTimeoutMs }
+                    );
+                    run.currentHandle = handle;
+                    try { return await handle.result; }
+                    finally { if (run.currentHandle === handle) run.currentHandle = null; }
+                  };
+                  execRes = run.planChanges ? await invokeRunMember(run, {
+                    provider: task.providerId, model: task.model, strength: task.strength,
+                    promptText: task.instruction,
+                  }, send) : await send();
                   addProviderUsage(task.providerId, execRes.usage);
                 }
               } else {
                 // 文字型子任务（不碰文件）
                 const hc = resolveHostConfig();
                 const prov = typeof getProvider === 'function' ? getProvider(task.providerId) : null;
-                const textRes = await callProjectTextProvider(
-                  prov,
-                  [
-                    { role: 'system', content: '你是项目团队成员，请直接用简短中文完成文字任务，不调用工具。' },
-                    { role: 'user', content: task.instruction },
-                  ],
-                  { mode: 'chat', signal: run.signal, hostConfig: hc && hc[task.providerId] }
-                );
+                const messages = [
+                  { role: 'system', content: '你是项目团队成员，请直接用简短中文完成文字任务，不调用工具。' },
+                  { role: 'user', content: task.instruction },
+                ];
+                const options = { mode: 'chat', signal: run.signal, hostConfig: hc && hc[task.providerId] };
+                if (run.planChanges) {
+                  options.model = task.model;
+                  options.maxTokens = DEFAULT_DRAFTING_MAX_OUTPUT_TOKENS;
+                  if (task.providerId === 'deepseek') {
+                    options.leaderMode = true;
+                    options.reasoningEffort = task.strength;
+                  }
+                }
+                const send = () => callProjectTextProvider(prov, messages, options);
+                const textRes = run.planChanges ? await invokeRunMember(run, {
+                  provider: task.providerId, model: task.model, strength: task.strength, messages,
+                  maxOutputTokens: options.maxTokens,
+                }, send) : await send();
                 addProviderUsage(task.providerId, null);
                 execRes = {
                   ok: Boolean(textRes && textRes.ok),
@@ -6807,7 +7187,24 @@ function createProjectManager(deps = {}) {
 
               // 记录本任务已确认的工人写入路径、事后哈希与权限位（changedHints 只作线索，未申报的路径不纳入已确认归属）
               const postTaskDiff = computeDiff(run.binding, guardSnapshot);
+              if (run.planChanges && !postTaskDiff.ok) {
+                run.status = 'failed';
+                run.failReason = '无法验证写手的文件范围，已停止。';
+                task.status = 'failed';
+                break;
+              }
               if (postTaskDiff.ok) {
+                const outOfScope = run.planChanges
+                  ? postTaskDiff.files.filter(file => !task.writeScope.some(allowed => isWithinWriteScope(file.path, allowed)))
+                  : [];
+                if (outOfScope.length) {
+                  const rollback = snapshotUndoRound(run.binding, guardSnapshot, postTaskDiff);
+                  await waitForUserAction(run, { type: 'plan_delta', terminal: true,
+                    planDelta: { paths: outOfScope.map(file => file.path), restored: rollback.ok },
+                    planReason: task.selectionReason, detail: '写手触及卡外路径，已停止。' });
+                  run.cancelled = true;
+                  break;
+                }
                 expectedTreeHash = postTaskDiff.treeHash;
                 if (confirmedWritesMap instanceof Map) {
                   const hintedPaths = new Set(
@@ -6878,7 +7275,7 @@ function createProjectManager(deps = {}) {
               task.errorCode = execRes.error || ErrorCode.CLI_FAILED;
               if (Array.isArray(execRes.transcript)) task.writerTranscript = execRes.transcript;
               if (Array.isArray(execRes.toolCalls)) task.toolCalls = execRes.toolCalls;
-              if (isQuotaOrRateError(task.errorCode, Boolean(execRes.localRateLimited)) && task.capability === 'text') {
+              if (!run.planChanges && isQuotaOrRateError(task.errorCode, Boolean(execRes.localRateLimited)) && task.capability === 'text') {
                 const triedSet = new Set([...(task.tried || []), task.providerId]);
                 const alt = readyIds.find(
                   (id) =>
@@ -6907,6 +7304,16 @@ function createProjectManager(deps = {}) {
               }
             }
             onEvent({ type: 'project-update', projectRun: sanitizeRun(run) });
+            if (task.status === 'failed') {
+              const amended = await amendAfterTaskFailure(run, roundRecord, task, readyIds);
+              if (amended) {
+                roundRecord.tasks = amended.tasks;
+                taskMap.clear();
+                for (const entry of amended.tasks) taskMap.set(entry.id, entry);
+                queue.splice(0, queue.length, ...amended.order);
+                onEvent({ type: 'project-update', projectRun: sanitizeRun(run) });
+              }
+            }
           }
 
           // ── 写手额度耗尽状态机：quiescing → rolling_back → rolled_back → 换写手或 paused_quota ──
@@ -7184,7 +7591,7 @@ function createProjectManager(deps = {}) {
           break;
         }
 
-        if (!isRunAlive(run)) {
+        if (!isRunAlive(run) || run.status === 'failed') {
           finalizeCancelledRound(roundRecord, roundStart);
           break;
         }
@@ -7239,7 +7646,7 @@ function createProjectManager(deps = {}) {
             signal: run.signal,
             forceUnsandboxed: forceUnsandboxedTests,
           });
-          if (!isRunAlive(run)) {
+          if (!isRunAlive(run) || run.status === 'failed') {
             finalizeCancelledRound(roundRecord, roundStart);
             break;
           }
@@ -7272,6 +7679,22 @@ function createProjectManager(deps = {}) {
             zhipuModel: resolveZhipuModel(),
             signal: run.signal,
             reviewerPreference: roundPlan && roundPlan.reviewerPreference,
+            ...(run.planChanges ? {
+              writerFamilies: new Set(roundRecord.tasks.filter(task => task.capability === 'projectWrite')
+                .map(task => resolveModelVendorPolicy(task.model, task.providerId).vendor)),
+              invokeReview: (candidate, messages, chosenStrength, send) => {
+                const { id, model } = candidate;
+                const strength = chosenStrength || (id === 'kimi' ? 'low' : id === 'deepseek' ? 'high' : 'default');
+                const paid = lookupPricing(id, model, deps.autonomyPricingTable).paid;
+                const preference = roundPlan.reviewerPreference;
+                if ((preference && !reviewSelectionAllowed(run, id, model, strength))
+                  || (paid && (preference?.providerId !== id || preference.model !== model))) {
+                  return { ok: false, error: 'REVIEWER_OUTSIDE_APPROVED_POOL' };
+                }
+                return invokeRunMember(run, { provider: id, model, strength, purpose: 'review', isAcceptance: true,
+                  messages, maxOutputTokens: DEFAULT_DRAFTING_MAX_OUTPUT_TOKENS }, send);
+              },
+            } : {}),
           });
           roundRecord.reviewResult = revRes;
           // 保留所有已尝试复核调用的用量记录（含中途失败后改派的调用）
@@ -7320,6 +7743,7 @@ function createProjectManager(deps = {}) {
           roundRecord.testResult &&
           roundRecord.testResult.ran &&
           roundRecord.testResult.passed &&
+          (!run.planChanges || roundRecord.testResult.exitCode === 0) &&
           !roundRecord.testResult.treeChangedDuringTest
         );
         const reviewPassed = Boolean(revRes && revRes.ok && revRes.verdict === 'pass');
@@ -7388,12 +7812,14 @@ function createProjectManager(deps = {}) {
           break;
         }
 
+        if (run.planChanges && await handleAutonomyIssues(run, roundRecord, unmetIds)) break;
         if (roundNum >= run.maxRounds) {
           run.status = 'round_limit';
           run.phase = 'round_limit';
           break;
         }
 
+        if (run.planChanges) continue;
         // ── 同一问题连续 2 轮未解决 → 暂停问用户 ──────────────────────────
         const curKeys = extractRoundIssueKeys({
           unmetAcceptanceIds: unmetIds,
@@ -7528,6 +7954,9 @@ function createProjectManager(deps = {}) {
     }
     if (act.runId !== runId || act.round !== round || act.requestId !== requestId || act.revision !== revision) {
       return { ok: false, error: 'ACTION_MISMATCH', detail: '审批请求标识、轮次或版本不匹配，已拒绝。' };
+    }
+    if (act.terminal && decision === 'approve') {
+      return { ok: false, error: 'NEW_CARD_REQUIRED', detail: '本次运行不能自行增加授权，请停止后重新出卡。' };
     }
     if (act.type === 'outside_folder' && decision === 'approve') {
       return {
@@ -7731,6 +8160,7 @@ function createProjectManager(deps = {}) {
     grantTunTrust,
     revokeTunTrust,
     dispatchProject,
+    scheduleRoundLeader,
     proposeMemberTask,
     confirmMemberTask,
     setMemberMode: (payload) => memberResult(() => memberDispatch.setMode(payload, memberOwner)),
@@ -7797,6 +8227,7 @@ module.exports = {
   loadLeaderSkill,
   checkProjectSensitiveFiles,
   validateRoundPlan,
+  assertLegacyWriteScope,
   reserveMemberCall,
   memberWriterInstruction,
   normalizeTestFailureKey,

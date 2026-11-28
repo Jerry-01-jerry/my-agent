@@ -20,6 +20,7 @@ const ErrorCode = {
   CLI_FAILED: 'CLI_FAILED',
   TOOLS_UNSUPPORTED: 'TOOLS_UNSUPPORTED',
   CANCELLED: 'CANCELLED',
+  PROMPT_PROTECTED_OVERFLOW: 'PROMPT_PROTECTED_OVERFLOW',
 };
 
 // 全局推理调用观察器（由主进程额度服务注册，避免循环依赖）
@@ -275,28 +276,7 @@ function normalizeHttpError(status, data) {
   return { ok: false, error: ErrorCode.HTTP, status: codeStatus, detail: text };
 }
 
-// cfg 各字段：
-//   url        string            请求地址
-//   key        string            已读出的密钥
-//   model      string            默认模型（options.model 可覆盖）
-//   headers?   object            额外请求头
-//   auth?      (key) => object   自定义认证头（默认 Authorization: Bearer）
-//   buildBody? (body, options)   各家往 body 上补字段（kimi reasoning_effort 等）
-async function chatCompletions(cfg, messages, options = {}) {
-  if (!cfg.key) return { ok: false, error: ErrorCode.NO_KEY };
-
-  const timeoutMs = options.timeoutMs || (options.mode === 'route' ? ROUTE_TIMEOUT_MS : CHAT_TIMEOUT_MS);
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  if (options.signal) {
-    if (options.signal.aborted) {
-      clearTimeout(timer);
-      return { ok: false, error: ErrorCode.CANCELLED };
-    }
-    options.signal.addEventListener('abort', () => controller.abort(), { once: true });
-  }
-
+function serializeChatRequest(cfg, messages, options) {
   const body = {
     model: options.model || cfg.model,
     messages,
@@ -311,6 +291,63 @@ async function chatCompletions(cfg, messages, options = {}) {
     body.response_format = { type: 'json_object' };
   }
   if (cfg.buildBody) cfg.buildBody(body, options);
+
+  return JSON.stringify(body);
+}
+
+// 负责人在预留前使用已确定的模型及渠道选项。发送层仍对适配器构造的最终正文执行同一上限。
+function measureChatRequestBytes(channel, messages, options) {
+  const buildBody = (body) => {
+    if (channel === 'kimi') {
+      body.reasoning_effort = 'low';
+      body.max_tokens = options.maxTokens || 16000;
+    } else if (channel === 'deepseek') {
+      if (options.thinking === undefined) {
+        body.thinking = { type: options.leaderMode ? 'enabled' : 'disabled' };
+      } else if (options.thinking !== null) {
+        body.thinking = options.thinking;
+      }
+      if (options.reasoningEffort) body.reasoning_effort = options.reasoningEffort;
+      if (Number.isSafeInteger(options.maxTokens) && options.maxTokens > 0) body.max_tokens = options.maxTokens;
+    }
+  };
+  return Buffer.byteLength(serializeChatRequest({ buildBody }, messages, options), 'utf8');
+}
+
+function promptProtectedOverflow() {
+  return {
+    ok: false,
+    error: ErrorCode.PROMPT_PROTECTED_OVERFLOW,
+    detail: '必保提示内容或固定请求结构超出字节上限。',
+  };
+}
+
+// cfg 各字段：
+//   url        string            请求地址
+//   key        string            已读出的密钥
+//   model      string            默认模型（options.model 可覆盖）
+//   headers?   object            额外请求头
+//   auth?      (key) => object   自定义认证头（默认 Authorization: Bearer）
+//   buildBody? (body, options)   各家往 body 上补字段（kimi reasoning_effort 等）
+async function chatCompletions(cfg, messages, options = {}) {
+  if (!cfg.key) return { ok: false, error: ErrorCode.NO_KEY };
+
+  const payload = serializeChatRequest(cfg, messages, options);
+  if (options.maxRequestBytes > 0 && Buffer.byteLength(payload, 'utf8') > options.maxRequestBytes) {
+    return promptProtectedOverflow();
+  }
+
+  const timeoutMs = options.timeoutMs || (options.mode === 'route' ? ROUTE_TIMEOUT_MS : CHAT_TIMEOUT_MS);
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  if (options.signal) {
+    if (options.signal.aborted) {
+      clearTimeout(timer);
+      return { ok: false, error: ErrorCode.CANCELLED };
+    }
+    options.signal.addEventListener('abort', () => controller.abort(), { once: true });
+  }
 
   const headers = {
     'Content-Type': 'application/json',
@@ -344,7 +381,7 @@ async function chatCompletions(cfg, messages, options = {}) {
     const res = await fetch(cfg.url, {
       method: 'POST',
       headers,
-      body: JSON.stringify(body),
+      body: payload,
       signal: controller.signal,
     });
 
@@ -441,6 +478,8 @@ async function chatCompletions(cfg, messages, options = {}) {
 
 module.exports = {
   chatCompletions,
+  measureChatRequestBytes,
+  promptProtectedOverflow,
   makeChatAccumulator,
   normalizeHttpError,
   sanitizeErrorDetail,

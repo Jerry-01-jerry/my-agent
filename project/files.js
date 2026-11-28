@@ -180,6 +180,7 @@ function classifyEventLogRelPath(relPath) {
   }
   const base = segs[segs.length - 1].toLowerCase();
   if (
+    (base === 'audit.jsonl' && segs[segs.length - 2]?.toLowerCase() === 'logs') ||
     base === 'events.jsonl' ||
     base.startsWith('events.jsonl.torn-') ||
     /^events(?:[-_.]v?\d+)?\.jsonl$/.test(base) ||

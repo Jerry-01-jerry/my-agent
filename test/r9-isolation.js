@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const entries = [
-  'r9-l9rf', 'r10-contract', 'r10-budget', 'r10-intent', 'project', 'leader',
+  'r9-l9rf', 'r10-contract', 'r10-budget', 'r10-intent', 'r10-select', 'project', 'leader',
   'round7a', 'round7b', 'round7c', 'round7d', 'round7e', 'round7g', 'round7i',
   'round8a', 'round8a4', 'round8e2', 'round9k',
 ];
@@ -69,7 +69,7 @@ function checkDirectEntries() {
       });
       const probe = child.stdout?.match(/^R9 isolation probe (.+)$/m);
       const observed = probe && JSON.parse(probe[1]);
-      const contractSummary = entry !== 'r10-contract' || /^[1-9]\d* passed, 0 failed$/m.test(child.stdout);
+      const contractSummary = !entry.startsWith('r10-') || /^[1-9]\d* passed, 0 failed$/m.test(child.stdout);
       if (child.status !== 0 || !observed || observed.fallbackReads !== 0 ||
           observed.fixtureVisible || observed.inheritedVisible || !contractSummary) {
         const testOutput = child.status !== 0 || !contractSummary ? child.stdout : '';

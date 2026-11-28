@@ -554,6 +554,10 @@ async function runR10IntentTests(test) {
     fs.writeFileSync(path.join(projDir, 'package.json'), JSON.stringify({ name: 'sum', scripts: { test: 'node test.js' } }));
     fs.writeFileSync(path.join(projDir, 'src', 'app.js'), Array.from({ length: 40 }, (_, i) => `const line${i + 1} = ${i + 1};`).join('\n'), 'utf8');
     fs.writeFileSync(path.join(projDir, 'test.js'), 'process.exit(0);\n', 'utf8');
+    const largeSkill = path.join(root, 'SKILL.md');
+    fs.writeFileSync(largeSkill,
+      fs.readFileSync(path.join(__dirname, '../skills/leader/SKILL.md'), 'utf8') +
+      '\n\n## 7. 参考附录\n' + '参考'.repeat(4500));
 
     const RAW_LOG_SENTINEL = 'RAW_WRITER_TRANSCRIPT_DO_NOT_INJECT_INTO_LEADER';
     const RAW_DIFF_SENTINEL = 'RAW_HUGE_DIFF_PAYLOAD_DO_NOT_INJECT_INTO_LEADER';
@@ -587,6 +591,8 @@ async function runR10IntentTests(test) {
 
     const pm = createProjectManager({
       spaceId: SPACE_ID,
+      skillPath: largeSkill,
+      leaderPromptMaxBytes: 16 * 1024,
       groupChat: createGroupChat({ spaceId: SPACE_ID, getProvider: prov, availabilityOf: async (id) => id === 'gemini' }),
       getProvider: prov,
       getReviewerProvider: revProv,
@@ -663,6 +669,10 @@ async function runR10IntentTests(test) {
       assert.match(round2Prompt, /exitCode=1|退出码[：:]?\s*1/);
       assert.match(round2Prompt, /1 passed, 2 failed|通过 1.*失败 2/);
       assert.match(round2Prompt, /A1/);
+      assert.match(round2Prompt, /已截断/);
+      const nextRoundExample = round2Prompt.split('\n').find(line => line.startsWith('{"title":'));
+      assert.ok(nextRoundExample, '第 2 轮裁剪后仍有 JSON 样例');
+      assert.equal(JSON.parse(nextRoundExample).tasks[0].id, 'T1');
       assert.ok(Buffer.byteLength(round2Prompt, 'utf8') <= 64 * 1024);
 
       // 老板可在本机证据库查看完整原始过程
@@ -901,7 +911,16 @@ async function runR10IntentTests(test) {
 
   await test('R10-DF ① P1-1：修订摘要回调与账本同源、关开关旧 Flash 上限、Kimi 字节上限、Codex 最终包装字节上限', async () => {
     const root = makeTempDir('r10df-p11-');
+    const originalFetch = global.fetch;
     try {
+      const deepseek = require('../providers/deepseek');
+      const kimi = require('../providers/kimi');
+      const { measureChatRequestBytes } = require('../providers/chat-completions');
+      const mockSse = (content) => new Response(
+        `data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\ndata: [DONE]\n\n`,
+        { headers: { 'Content-Type': 'text/event-stream' } }
+      );
+      const hostConfig = { apiKey: 'fixture', baseUrl: 'https://fixture.invalid' };
       const { createContextManager } = require('../context');
       const { buildTaskPrompt } = require('../workers/codex');
       const openaiMod = require('../providers/openai');
@@ -912,6 +931,12 @@ async function runR10IntentTests(test) {
         const caseDir = path.join(root, v2Enabled ? 'flash-v2' : 'flash-v1');
         fs.mkdirSync(caseDir, { recursive: true });
         let capturedFlashMsgs = null;
+        let flashWireBody;
+        let codexReservation;
+        global.fetch = async (_url, opts) => {
+          flashWireBody = opts.body;
+          return mockSse('压缩短摘要');
+        };
         let reservedInputTokens = null;
         const planText = makePlanJson();
 
@@ -919,12 +944,22 @@ async function runR10IntentTests(test) {
           if (id === 'openai') {
             return {
               getCliAvailability: async () => ({ available: true }),
-              chatCli: async () => ({ ok: true, message: { content: planText } }),
+              chatCli: async (messages, opts) => {
+                if (v2Enabled) {
+                  const budgetDir = path.join(caseDir, 'spaces', SPACE_ID, 'budgets');
+                  for (const name of fs.readdirSync(budgetDir).filter(name => name.endsWith('.json'))) {
+                    const snap = JSON.parse(fs.readFileSync(path.join(budgetDir, name), 'utf8'));
+                    const record = Object.values(snap.reservations).find(r => r.model === 'codex-cli' && r.status === 'intended');
+                    if (record) codexReservation = { record, stdin: openaiMod.formatCliStdinPayload(messages, opts) };
+                  }
+                }
+                return { ok: true, message: { content: planText } };
+              },
             };
           }
           if (id === 'deepseek') {
             return {
-              chat: async (messages) => {
+              chat: async (messages, opts) => {
                 capturedFlashMsgs = messages;
                 if (v2Enabled) {
                   const budgetDir = path.join(caseDir, 'spaces', SPACE_ID, 'budgets');
@@ -934,7 +969,9 @@ async function runR10IntentTests(test) {
                     if (rec) reservedInputTokens = rec.maxInputTokens;
                   }
                 }
-                return { ok: true, usage: { inputTokens: 80, outputTokens: 12 }, message: { content: '压缩短摘要' } };
+                const result = await deepseek.projectChat(messages, { ...opts, hostConfig });
+                assert.equal(Buffer.byteLength(flashWireBody), measureChatRequestBytes('deepseek', messages, opts));
+                return { ...result, usage: { inputTokens: 80, outputTokens: 12 } };
               },
             };
           }
@@ -946,7 +983,7 @@ async function runR10IntentTests(test) {
           spaceId: SPACE_ID,
           autonomyEventsV2: v2Enabled,
           autonomyDataDir: caseDir,
-          leaderPromptMaxBytes: 4096,
+          leaderPromptMaxBytes: 8192,
           getProvider,
           groupChat: createGroupChat({ spaceId: SPACE_ID, getProvider, availabilityOf: async () => true }),
           availabilityOf: async (id) => ({ available: id === 'openai' || id === 'deepseek' }),
@@ -957,7 +994,7 @@ async function runR10IntentTests(test) {
               existingSummary: null,
               maxInputBytes: Buffer.byteLength(opts.systemPrompt, 'utf8') + 10000,
               history: [
-                { role: 'user', seq: 1, content: '历史旧消息_' + '甲'.repeat(2500) },
+                { role: 'user', seq: 1, content: '历史旧消息_' + '甲'.repeat(6000) },
                 { role: 'user', seq: 2, content: 'recent' },
               ],
             }),
@@ -966,7 +1003,8 @@ async function runR10IntentTests(test) {
 
         try {
           const opts = { providerId: 'openai', skipFolderSearch: true };
-          assert.equal((await leader.propose({ ...opts, text: '起草第一版' })).ok, true);
+          const initial = await leader.propose({ ...opts, text: '起草第一版' });
+          assert.equal(initial.ok, true, JSON.stringify(initial));
           let reviseRes;
           if (v2Enabled) {
             const card = freezeAutonomyCard({
@@ -1019,10 +1057,12 @@ async function runR10IntentTests(test) {
           }
           assert.equal(reviseRes.ok, true, JSON.stringify(reviseRes));
           assert.ok(Array.isArray(capturedFlashMsgs), `v2=${v2Enabled} 应触发 Flash 摘要`);
-          const flashWireBytes = Buffer.byteLength(JSON.stringify(capturedFlashMsgs), 'utf8');
-          assert.ok(flashWireBytes <= 4096, `v2=${v2Enabled} Flash 实际发送字节 ${flashWireBytes} 超过 4096 上限`);
+          const flashWireBytes = Buffer.byteLength(flashWireBody, 'utf8');
+          assert.ok(flashWireBytes <= 8192, `v2=${v2Enabled} Flash 实际发送字节 ${flashWireBytes} 超过 8192 上限`);
           if (v2Enabled) {
             const { estimatePromptInputTokens } = require('../project/leader-budget');
+            assert.ok(codexReservation);
+            assert.equal(codexReservation.record.maxInputTokens, estimatePromptInputTokens(codexReservation.stdin));
             assert.equal(reservedInputTokens, estimatePromptInputTokens(capturedFlashMsgs), '预留估算必须与实际发送 Flash 消息一致');
           }
         } finally {
@@ -1057,6 +1097,19 @@ async function runR10IntentTests(test) {
       assert.ok(Array.isArray(directSentMsgs));
       assert.ok(Buffer.byteLength(JSON.stringify(directSentMsgs), 'utf8') <= 64 * 1024, 'context.js 直接路径也必须不超 64KB');
 
+      directSentMsgs = null;
+      const rejectedFlash = await directCtx.prepareContext({
+        spaceId: SPACE_ID, channel: 'leader', sessionId: 'overflow-flash', providerId: 'deepseek',
+        systemPrompt: 'sys', maxInputBytes: 100 * 1024, maxSummaryInputBytes: 1,
+        history: [
+          { role: 'user', seq: 1, content: '中'.repeat(30000) },
+          { role: 'user', seq: 2, content: '最新一轮' },
+        ],
+        currentMessages: [{ role: 'user', content: '当前输入' }],
+      });
+      assert.equal(rejectedFlash.error, 'PROMPT_PROTECTED_OVERFLOW');
+      assert.equal(directSentMsgs, null, 'Flash 拒发必须零调用');
+
       // 3) Kimi 全库摘要：中文多文件在 JS 字符 <40k 但 UTF-8 >64KB 时，v2 开/关均按字节上限裁剪且预留==发送
       const kimiProj = path.join(root, 'kimi-proj');
       fs.mkdirSync(kimiProj);
@@ -1066,6 +1119,11 @@ async function runR10IntentTests(test) {
       const kimiBinding = filesMod.createFolderRegistry().bind(kimiProj).binding;
       for (const v2Enabled of [false, true]) {
         let kimiSentMsgs = null;
+        let kimiWireBody;
+        global.fetch = async (_url, opts) => {
+          kimiWireBody = opts.body;
+          return mockSse('项目摘要');
+        };
         let kimiReservedMsgs = null;
         const fakeLedger = {
           reserve: async ({ messages }) => {
@@ -1081,20 +1139,30 @@ async function runR10IntentTests(test) {
           autonomyEventsV2: v2Enabled,
           budgetLedger: v2Enabled ? fakeLedger : null,
           availabilityFn: async () => ({ available: true }),
-          hostConfigMap: { kimi: { model: 'kimi-k3.1-pro' } },
+          hostConfigMap: { kimi: { ...hostConfig, model: 'kimi-k3.1-pro' } },
           getProvider: () => ({
-            projectChat: async (msgs) => {
+            projectChat: async (msgs, opts) => {
               kimiSentMsgs = msgs;
-              return { ok: true, usage: { inputTokens: 10, outputTokens: 5 }, message: { content: '项目摘要' } };
+              const result = await kimi.projectChat(msgs, opts);
+              assert.equal(Buffer.byteLength(kimiWireBody), measureChatRequestBytes('kimi', msgs, opts));
+              return { ...result, usage: { inputTokens: 10, outputTokens: 5 } };
             },
           }),
         });
         assert.equal(kr.ok, true, JSON.stringify(kr));
-        assert.ok(Buffer.byteLength(JSON.stringify(kimiSentMsgs), 'utf8') <= LEADER_PROMPT_TOTAL_MAX_BYTES, 'Kimi 全库摘要不得超 64 KiB');
+        assert.ok(Buffer.byteLength(kimiWireBody, 'utf8') <= LEADER_PROMPT_TOTAL_MAX_BYTES, 'Kimi 全库摘要不得超 64 KiB');
         if (v2Enabled) {
           assert.deepEqual(kimiReservedMsgs, kimiSentMsgs, 'Kimi v2 预留与实际发送必须同源');
         }
       }
+
+      let refusedKimiCalls = 0;
+      const refusedKimi = await runKimiRepoSummary({
+        binding: kimiBinding, maxTotalBytes: 1, availabilityFn: async () => ({ available: true }),
+        getProvider: () => ({ projectChat: async () => { refusedKimiCalls++; } }),
+      });
+      assert.equal(refusedKimi.error, 'PROMPT_PROTECTED_OVERFLOW');
+      assert.equal(refusedKimiCalls, 0);
 
       // 4) Codex 最终包装字节上限（项目 Codex read-only + 普通 Codex chatCli）
       assert.equal(typeof openaiMod.formatCliStdinPayload, 'function', 'providers/openai.js 必须导出 formatCliStdinPayload');
@@ -1164,7 +1232,111 @@ async function runR10IntentTests(test) {
       } finally {
         plainLeader.closeMemberStores();
       }
+      capturedPlainMsgs = null;
+      const tinyLeader = createLeader({
+        spaceId: 'casual', leaderPromptMaxBytes: 1, getProvider: plainGetProvider,
+        groupChat: createGroupChat({ spaceId: 'casual', getProvider: plainGetProvider, availabilityOf: async () => true }),
+        availabilityOf: async (id) => ({ available: id === 'openai' }),
+      });
+      try {
+        const refused = await tinyLeader.propose({ providerId: 'openai', skipFolderSearch: true, text: '测试零调用' });
+        assert.equal(refused.error, 'PROMPT_PROTECTED_OVERFLOW');
+        assert.equal(capturedPlainMsgs, null);
+      } finally {
+        tinyLeader.closeMemberStores();
+      }
+
     } finally {
+      global.fetch = originalFetch;
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  await test('R10-DG ① HTTP 发送层按实际序列化请求体拒绝超限，包括渠道字段', async () => {
+    const { chatCompletions } = require('../providers/chat-completions');
+    const oldFetch = global.fetch;
+    const sent = [];
+    global.fetch = async (_url, options) => {
+      sent.push(options.body);
+      return new Response('data: {"choices":[{"delta":{"content":"好"}}]}\n\ndata: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+    };
+    try {
+      const messages = [{ role: 'user', content: '中"\\'.repeat(20) }];
+      const cfg = {
+        model: 'synthetic', key: 'synthetic', url: 'https://fixture.invalid',
+        buildBody: (body) => { body.max_tokens = 1024; body.thinking = { type: 'disabled' }; },
+      };
+      assert.equal((await chatCompletions(cfg, messages)).ok, true);
+      const exact = Buffer.byteLength(sent[0], 'utf8');
+      assert.equal((await chatCompletions(cfg, messages, { maxRequestBytes: exact })).ok, true);
+      assert.equal((await chatCompletions(cfg, messages, { maxRequestBytes: exact - 1 })).error, 'PROMPT_PROTECTED_OVERFLOW');
+      assert.equal(sent.length, 2);
+    } finally {
+      global.fetch = oldFetch;
+    }
+  });
+
+  await test('R10-DG ① 项目 DeepSeek 按实际请求体裁剪，固定结构超限时零调用', async () => {
+    const root = makeTempDir('r10dg-http-');
+    const oldFetch = global.fetch;
+    const requests = [];
+    let providerCalls = 0;
+    const realDeepseek = require('../providers/deepseek');
+    const model = 'fixture-model-' + 'm'.repeat(512);
+    const provider = {
+      projectChat(messages, options) {
+        providerCalls++;
+        return realDeepseek.projectChat(messages, {
+          ...options, hostConfig: { apiKey: 'fixture', baseUrl: 'https://fixture.invalid' },
+        });
+      },
+    };
+    global.fetch = async (_url, options) => {
+      requests.push(options.body);
+      return new Response(
+        `data: ${JSON.stringify({ choices: [{ delta: { content: makeProjectPlanJson() } }] })}\n\ndata: [DONE]\n\n`,
+        { headers: { 'Content-Type': 'text/event-stream' } }
+      );
+    };
+    try {
+      const projectDir = path.join(root, 'project');
+      fs.mkdirSync(projectDir);
+      const makeManager = (leaderPromptMaxBytes) => createProjectManager({
+        spaceId: SPACE_ID,
+        groupChat: createGroupChat({ spaceId: SPACE_ID, getProvider: () => null }),
+        getProvider: id => id === 'deepseek' ? provider : null,
+        projectAvailabilityOf: async id => ({ available: ['deepseek', 'openai', 'kimi'].includes(id) }),
+        workerRegistry: { ...createWorkerRegistry(), getExecutor: () => null },
+        leaderPromptMaxBytes,
+        deepseekModel: model,
+      });
+      for (const limit of [8192, 1]) {
+        const manager = makeManager(limit);
+        try {
+          assert.equal(manager.bindFolder(projectDir).ok, true);
+          const result = await manager.proposeProject({ text: '修复边界' + '"界'.repeat(3000) });
+          if (limit === 1) {
+            assert.equal(result.error, 'PROMPT_PROTECTED_OVERFLOW');
+            assert.equal(providerCalls, 1, '超限时不得进入适配器');
+            assert.equal(requests.length, 1);
+            continue;
+          }
+          assert.equal(result.ok, true, JSON.stringify(result));
+          const payload = requests[0];
+          assert.ok(Buffer.byteLength(payload, 'utf8') <= limit);
+          const body = JSON.parse(payload);
+          assert.equal(body.model, model);
+          assert.equal(body.stream, true);
+          assert.deepEqual(body.thinking, { type: 'enabled' });
+          assert.match(body.messages[1].content, /已截断/);
+          const sample = body.messages[1].content.split('\n').find(line => line.startsWith('{"goal":'));
+          assert.equal(JSON.parse(sample).roundPlan.tasks[0].id, 'T1');
+        } finally {
+          manager.closeMemberStores();
+        }
+      }
+    } finally {
+      global.fetch = oldFetch;
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
@@ -1203,7 +1375,7 @@ async function runR10IntentTests(test) {
         skillPath: customSkill,
         groupChat: createGroupChat({ spaceId: SPACE_ID, getProvider: () => null, availabilityOf: async () => false }),
         getProvider: () => null,
-        projectAvailabilityOf: async (id) => ({ available: ['openai', 'kimi'].includes(id) }),
+        projectAvailabilityOf: async (id) => ({ available: ['openai', 'kimi', 'zhipu'].includes(id) }),
         workerRegistry: {
           ...createWorkerRegistry({ codexOptions: { binFinder: () => null } }),
           getExecutor: (id) => id === 'openai' ? {
@@ -1239,6 +1411,12 @@ async function runR10IntentTests(test) {
         assert.ok(roundPlanLine, '裁剪后必须完整保留项目首轮 JSON 输出样例行');
         const parsedTemplate = JSON.parse(roundPlanLine);
         assert.ok(Array.isArray(parsedTemplate.roundPlan?.tasks), '保留的 JSON 输出样例必须完整合法');
+        const previousTask = capturedTask;
+        fs.appendFileSync(customSkill, '\n' + '界'.repeat(6000));
+        const overflow = await pm.proposeProject({ text: '必保输出规则太长' });
+        assert.equal(overflow.error, 'PROMPT_PROTECTED_OVERFLOW', JSON.stringify(overflow));
+        assert.strictEqual(capturedTask, previousTask, '必保内容超限时不得启动 Codex');
+        fs.writeFileSync(customSkill, fs.readFileSync(customSkill, 'utf8').replace(/\n界+$/, ''));
       } finally {
         pm.closeMemberStores();
       }
@@ -1315,7 +1493,7 @@ async function runR10IntentTests(test) {
           spaceId: SPACE_ID,
           groupChat: createGroupChat({ spaceId: SPACE_ID, getProvider: () => null, availabilityOf: async () => false }),
           getProvider: () => null,
-          projectAvailabilityOf: async (id) => ({ available: id === 'openai' }),
+          projectAvailabilityOf: async (id) => ({ available: ['openai', 'zhipu'].includes(id) }),
           workerRegistry: {
             ...createWorkerRegistry({ codexOptions: { binFinder: () => null } }),
             getExecutor: (id) => id === 'openai' ? {
@@ -1428,6 +1606,10 @@ async function runR10IntentTests(test) {
   });
 
   await test('R10-DF ⑤ P2-5：round-evidence 读写强制私有守卫 0700/0600/普通文件/软硬链/归属校验', async () => {
+    const guards = require('../project/member-evidence');
+    for (const name of ['checkPrivateDirectory', 'createPrivateDirectory', 'openPrivateFile', 'persistReplace']) {
+      assert.equal(typeof guards[name], 'function', name);
+    }
     const root = makeTempDir('r10df-p25-');
     try {
       const projDir = path.join(root, 'proj');
@@ -1455,7 +1637,9 @@ async function runR10IntentTests(test) {
           getExecutor: (id) => id !== 'openai' ? null : {
             start: (task, binding) => {
               if (task.mode === 'read-only') {
-                return { result: Promise.resolve({ ok: true, text: makeProjectPlanJson() }), stop: () => {} };
+                const plan = JSON.parse(makeProjectPlanJson());
+                plan.roundPlan.tasks[0].writeScope = ['index.js'];
+                return { result: Promise.resolve({ ok: true, text: JSON.stringify(plan) }), stop: () => {} };
               }
               writerCalls++;
               fs.writeFileSync(path.join(binding.realPath, 'index.js'), `module.exports = ${writerCalls + 1};\n`);
@@ -1544,11 +1728,14 @@ async function runR10IntentTests(test) {
       // 1) 普通派发 v2 开启时，首轮审查与最终总结不得拼接任务原始 result
       const plainData = path.join(root, 'plain-data');
       fs.mkdirSync(plainData);
+      const summary = '覆盖负数输入并补齐边界测试。' + '摘'.repeat(600);
       const PLAIN_SENTINEL = 'PLAIN_RAW_OUTPUT_SENTINEL_999';
       const capturedPlainPrompts = [];
+      let brokenReport = false;
       const plainGetProvider = (id) => {
         if (id === 'gemini') {
-          return { chat: async () => ({ ok: true, message: { content: `${PLAIN_SENTINEL}\n详细过程日志……` } }) };
+          const report = brokenReport ? '{坏的 JSON' : JSON.stringify({ changedFiles: ['src/app.js'], testExitCode: 0, contentSummary: summary });
+          return { chat: async () => ({ ok: true, message: { content: `${PLAIN_SENTINEL}\n交付摘要 JSON：\n\`\`\`json\n${report}\n\`\`\`\n补充说明` } }) };
         }
         if (id === 'openai') {
           return {
@@ -1594,12 +1781,26 @@ async function runR10IntentTests(test) {
         for (const p of capturedPlainPrompts) {
           assert.equal(p.includes(PLAIN_SENTINEL), false, '普通派发审查/总结不得注入任务原始 output');
           assert.match(p, /T1/);
+          assert.match(p, /改动文件：src\/app\.js/);
+          assert.match(p, /测试退出码：0/);
+          const summaryLine = p.split('\n').find(line => line.includes('内容摘要：'));
+          assert.ok(summaryLine?.includes('覆盖负数输入并补齐边界测试。'));
+          assert.equal(Array.from(summaryLine.split('内容摘要：')[1]).length, 500);
         }
+        brokenReport = true;
+        capturedPlainPrompts.length = 0;
+        const malformed = await leader.propose({ providerId: 'openai', skipFolderSearch: true, text: '测试错误报告' });
+        assert.equal(malformed.ok, true);
+        const malformedRun = await leader.dispatch({ providerId: 'openai', planId: malformed.draft.planId, revision: malformed.draft.revision });
+        assert.equal(malformedRun.ok, true);
+        await malformedRun.done;
+        assert.equal(capturedPlainPrompts.length, 2);
+        for (const prompt of capturedPlainPrompts) assert.match(prompt, /报告格式无法解析/);
       } finally {
         leader.closeMemberStores();
       }
 
-      // 2) 冻结候选成功发布分支归档写手完整过程（transcript + toolCalls）
+      // 2) 冻结候选成功发布分支归档生产 Qoder runner 提供的脱敏日志。
       const qRoot = path.join(root, 'qoder');
       const realHome = path.join(qRoot, 'home');
       const appDataRoot = path.join(qRoot, 'app');
@@ -1658,9 +1859,8 @@ async function runR10IntentTests(test) {
               baselineDir,
               frozen,
               text: '写手已修改 index.js',
-              transcript: [{ role: 'assistant', text: 'FULL_WRITER_STEP_1' }, { role: 'assistant', text: 'FULL_WRITER_STEP_2' }],
-              toolCalls: [{ type: 'file_change', path: 'index.js', kind: 'M' }],
-              writerOutput: { actualVendor: 'alibaba' },
+              sanitizedLogs: { files: [{ relPath: 'runner.jsonl', size: 19, truncated: false, content: 'FULL_WRITER_STEP_1\n' }], skippedSymlinks: [] },
+              writerOutput: { ok: true, actualVendor: 'alibaba', text: '写手已修改 index.js', usage: null },
               stages: ['launcher', 'writer', 'freeze'],
               async evaluateGate() {
                 return { status: 'pass', releaseAllowed: true, diff, test: { ran: true, passed: true, exitCode: 0, stdout: '1 passed, 0 failed', stderr: '' } };
@@ -1685,8 +1885,10 @@ async function runR10IntentTests(test) {
         await conf.done;
         const rawEv = pmQoder.readRoundRawEvidence({ runId: conf.runId, round: 1 });
         assert.equal(rawEv.ok, true, `成功发布分支必须归档原始过程证据: ${JSON.stringify(rawEv)}`);
-        assert.ok(Array.isArray(rawEv.writerLogs?.[0]?.transcript) && rawEv.writerLogs[0].transcript.some((x) => x.text === 'FULL_WRITER_STEP_1'));
-        assert.ok(Array.isArray(rawEv.writerLogs?.[0]?.toolCalls) && rawEv.writerLogs[0].toolCalls.some((x) => x.path === 'index.js'));
+        assert.deepEqual(rawEv.writerLogs[0].sanitizedLogs, {
+          files: [{ relPath: 'runner.jsonl', size: 19, truncated: false, content: 'FULL_WRITER_STEP_1\n' }],
+          skippedSymlinks: [],
+        });
       } finally {
         pmQoder.closeMemberStores();
       }
@@ -1727,6 +1929,7 @@ async function runR10IntentTests(test) {
       fs.writeFileSync(path.join(projDir, 'package.json'), JSON.stringify({ name: 'p27', scripts: { test: 'node -e "process.exit(0)"' } }));
       fs.writeFileSync(path.join(projDir, 'events.jsonl'), 'EVENT_LOG_SENTINEL_V1\n');
       fs.writeFileSync(path.join(projDir, 'autonomy-events', '0000000000000001.json'), '{"secret":"EVENT_LOG_SENTINEL_V2"}\n');
+      fs.writeFileSync(path.join(projDir, 'logs', 'audit.jsonl'), 'HOST_AUDIT_SENTINEL\n');
       fs.writeFileSync(path.join(projDir, 'logs', 'events.jsonl.torn-1'), 'EVENT_LOG_SENTINEL_TORN\n');
       fs.writeFileSync(path.join(projDir, 'autonomy-spend-history.json'), '{"secret":"SPEND_HISTORY_SENTINEL"}\n');
       fs.writeFileSync(path.join(projDir, 'src', 'app.js'), 'const app = "NORMAL_CODE_OK";\n');
@@ -1760,7 +1963,7 @@ async function runR10IntentTests(test) {
         });
         assert.equal(kr.ok, true, JSON.stringify(kr));
         assert.ok(kimiUserContent.includes('NORMAL_CODE_OK'));
-        for (const s of ['EVENT_LOG_SENTINEL_V1', 'EVENT_LOG_SENTINEL_V2', 'EVENT_LOG_SENTINEL_TORN', 'SPEND_HISTORY_SENTINEL']) {
+        for (const s of ['EVENT_LOG_SENTINEL_V1', 'EVENT_LOG_SENTINEL_V2', 'EVENT_LOG_SENTINEL_TORN', 'SPEND_HISTORY_SENTINEL', 'HOST_AUDIT_SENTINEL']) {
           assert.equal(kimiUserContent.includes(s), false, `Kimi 采样绝不能包含事件日志 ${s}`);
         }
 
@@ -1769,6 +1972,7 @@ async function runR10IntentTests(test) {
           './events.jsonl',
           'autonomy-events/0000000000000001.json',
           'logs/events.jsonl.torn-1',
+          'logs/audit.jsonl',
           'autonomy-spend-history.json',
         ]) {
           const sr = pm.readLeaderFileSnippet(badPath);

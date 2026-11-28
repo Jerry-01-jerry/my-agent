@@ -1386,6 +1386,16 @@ function createCodexWorker({
       return { events, result, stop, mode, writeInterceptionMode: WRITE_INTERCEPTION_MODE };
     }
 
+    const readOnlyPrompt = mode === 'read-only' ? buildTaskPrompt(task, mode) : null;
+    if (readOnlyPrompt !== null && Number.isSafeInteger(task.maxPromptBytes) && task.maxPromptBytes > 0
+      && Buffer.byteLength(readOnlyPrompt, 'utf8') > task.maxPromptBytes) {
+      finishOnce({
+        ok: false, code: null, signal: null, error: ErrorCode.PROMPT_PROTECTED_OVERFLOW,
+        detail: '负责人提示词必保内容超过字节上限。', text: '', usage: null, changedHints: [],
+      });
+      return { events, result, stop, mode, writeInterceptionMode: WRITE_INTERCEPTION_MODE };
+    }
+
     const bin = typeof binFinder === 'function' ? binFinder() : null;
     if (!bin) {
       finishOnce({
@@ -1586,26 +1596,11 @@ function createCodexWorker({
     if (child.stdin) {
       child.stdin.on('error', () => {});
       try {
-        let promptPayload = buildTaskPrompt(task, mode, {
+        const promptPayload = readOnlyPrompt ?? buildTaskPrompt(task, mode, {
           webSearchEnabled: writerWebSearchEnabled,
           selfTestEnabled: writerSelfTestEnabled,
           packageInstallEnabled: writerPackageInstallEnabled,
         });
-        if (mode === 'read-only' && Number.isSafeInteger(task.maxPromptBytes) && task.maxPromptBytes > 0) {
-          if (Buffer.byteLength(promptPayload, 'utf8') > task.maxPromptBytes) {
-            const marker = '\n[已截断：超出负责人提示词总量上限]';
-            const budget = Math.max(0, task.maxPromptBytes - Buffer.byteLength(marker, 'utf8'));
-            let end = 0;
-            let used = 0;
-            for (const ch of promptPayload) {
-              const cb = Buffer.byteLength(ch, 'utf8');
-              if (used + cb > budget) break;
-              used += cb;
-              end += ch.length;
-            }
-            promptPayload = promptPayload.slice(0, end) + (budget > 0 ? marker : '');
-          }
-        }
         child.stdin.write(promptPayload);
         child.stdin.end();
       } catch (_) {}

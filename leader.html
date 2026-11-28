@@ -361,6 +361,10 @@
         <div id="project-action-banner" class="action-banner" style="display:none">
           <div id="project-action-title" style="font-weight:600;"></div>
           <div id="project-action-detail" style="white-space:pre-wrap;"></div>
+          <details id="project-action-plan-delta" hidden>
+            <summary>查看计划差额</summary>
+            <div id="project-action-plan-delta-text" style="white-space:pre-wrap;"></div>
+          </details>
           <div class="proj-row">
             <button type="button" id="action-approve-btn" class="primary-btn" style="height:32px;font-size:12px;">批准并继续</button>
             <button type="button" id="action-reject-btn" class="small-btn" style="height:32px;">拒绝</button>
@@ -509,6 +513,8 @@
   const projectActionBanner = document.getElementById('project-action-banner');
   const projectActionTitle = document.getElementById('project-action-title');
   const projectActionDetail = document.getElementById('project-action-detail');
+  const projectActionPlanDelta = document.getElementById('project-action-plan-delta');
+  const projectActionPlanDeltaText = document.getElementById('project-action-plan-delta-text');
   const actionApproveBtn = document.getElementById('action-approve-btn');
   const actionRejectBtn = document.getElementById('action-reject-btn');
   const actionStopBtn = document.getElementById('action-stop-btn');
@@ -788,6 +794,19 @@
       }
       header.appendChild(badges);
       card.appendChild(header);
+      for (const change of (projRun.collapsibleDetails?.planChanges || []).filter(item => item.round === rd.round)) {
+        const details = document.createElement('details');
+        const summary = document.createElement('summary');
+        summary.textContent = `计划调整 · v${change.revision}`;
+        const text = document.createElement('div');
+        text.className = 'task-sub';
+        text.style.whiteSpace = 'pre-wrap';
+        text.textContent = [change.reason, change.whereWrong && `哪里错了：${change.whereWrong}`,
+          change.newPlan && `新计划：${change.newPlan}`].filter(Boolean).join('\n');
+        details.append(summary, text);
+        card.appendChild(details);
+      }
+
 
       if (rd.gateResult && Array.isArray(rd.gateResult.executableConfigFiles) && rd.gateResult.executableConfigFiles.length > 0) {
         const cfgLine = document.createElement('div');
@@ -1035,7 +1054,8 @@
             paid_call: '付费调用确认',
             outside_folder: '目录越界拦截',
             test_command_change: '测试配置变化确认',
-            stuck: '连续 2 轮未解决',
+            stuck: act.terminal ? '自主尝试已用尽' : '连续 2 轮未解决',
+            plan_delta: '计划差额待重新确认',
             no_independent_reviewer: '独立复核不可用',
             paused_quota: '额度耗尽暂停',
             rollback_conflict: '回滚冲突需人工核查',
@@ -1065,6 +1085,20 @@
             }
           }
           projectActionDetail.textContent = detailText;
+          projectActionPlanDelta.hidden = !act.planDelta;
+          if (act.planDelta) {
+            const { paths, acceptanceIds, selections, addedCalls, budget, spend } = act.planDelta;
+            projectActionPlanDeltaText.textContent = [
+              act.collapsibleDetails?.reason,
+              paths?.length && `路径：${paths.join('、')}`,
+              acceptanceIds?.length && `验收项：${acceptanceIds.join('、')}`,
+              selections?.length && `人选：${selections.map(item => [item.providerId, item.model, item.strength].filter(Boolean).join(' / ')).join('、')}`,
+              (addedCalls || budget?.addedCalls) && `需增加 ${addedCalls || budget.addedCalls} 次调用`,
+              spend?.length && `增量费用：${spend.map(item => `${item.amount} ${item.unit}`).join('、')}`,
+              budget?.addedSpend && `需增加 ${budget.addedSpend} ${budget.unit}`,
+              budget?.error,
+            ].filter(Boolean).join('\n');
+          }
           if (act.type === 'rollback_conflict') {
             // P1-1: 回滚冲突三选一：按快照还原 / 保留现状 / 停止计划，选完立即释放目录锁
             actionApproveBtn.style.display = 'inline-block';
@@ -1076,7 +1110,7 @@
           } else {
             const hideApprove = act.allowApprove === false;
             const hideReject =
-              act.type === 'no_independent_reviewer' ||
+              act.terminal || act.type === 'no_independent_reviewer' ||
               act.type === 'paused_quota';
             actionApproveBtn.style.display = hideApprove ? 'none' : 'inline-block';
             actionApproveBtn.textContent =
@@ -1218,7 +1252,10 @@
           projIsolationPill.textContent = '测试未隔离（派发即确认在过滤副本运行）';
           projIsolationPill.className = 'proj-pill warn';
         }
-        projReviewerPill.textContent = projDraft.reviewerNotice || '独立复核：Kimi → Qoder → 豆包 → DeepSeek Pro → CodeBuddy → 智谱 → Kiro → Copilot';
+        const selectedReviewer = projDraft.roundPlan?.reviewerPreference;
+        projReviewerPill.textContent = selectedReviewer?.strength
+          ? `复核员：${selectedReviewer.providerId} / ${selectedReviewer.model} / ${selectedReviewer.strength} · ${selectedReviewer.selectionReason}`
+          : projDraft.reviewerNotice || '独立复核：Kimi → Qoder → 豆包 → DeepSeek Pro → CodeBuddy → 智谱 → Kiro → Copilot';
         if (projDraft.reviewerStatus && projDraft.reviewerStatus.available) {
           projReviewerPill.className = projDraft.reviewerStatus.conditionalOnly ? 'proj-pill warn' : 'proj-pill ok';
         } else if (projDraft.reviewerStatus && !projDraft.reviewerStatus.available) {
@@ -1417,6 +1454,13 @@
 
       top.appendChild(badges);
       card.appendChild(top);
+      if (t.strength && t.selectionReason) {
+        const selected = document.createElement('div');
+        selected.className = 'task-sub';
+        selected.textContent = `${t.model} / ${t.strength} · ${t.selectionReason}`;
+        card.appendChild(selected);
+      }
+
 
       const depLine = document.createElement('div');
       depLine.className = 'task-sub';
@@ -1489,7 +1533,7 @@
     const planRunning = Boolean(activePlanRun || projRunning);
     const busy = drafting || planRunning || actionBusy;
 
-    leaderModelSelect.disabled = drafting || planRunning;
+    leaderModelSelect.disabled = drafting || actionBusy || (planRunning && !projectState.activeRun?.roundLeader);
     recheckBtn.disabled = drafting || planRunning;
     leaderResetBtn.disabled = busy;
     box.disabled = planRunning;
@@ -2149,9 +2193,35 @@
     } catch (_) {}
   }
 
-  leaderModelSelect.addEventListener('change', () => {
-    selectedLeaderProvider = leaderModelSelect.value || 'auto';
-    refreshControls();
+  leaderModelSelect.addEventListener('change', async () => {
+    const next = leaderModelSelect.value || 'auto';
+    const run = projectState.activeRun;
+    if (!run?.roundLeader) {
+      selectedLeaderProvider = next;
+      refreshControls();
+      return;
+    }
+    const providerId = next === 'auto' ? 'openai' : next;
+    const model = providerId === 'openai' ? 'codex-cli' : providerInfo?.deepseekModel;
+    actionBusy = true;
+    try {
+      const result = await window.leaderApi.updateDraft({ scope: currentScope(), scheduleLeader: {
+        runId: run.runId, providerId, model,
+        expectedRevision: run.pendingRoundLeader?.settingsRevision ?? run.roundLeader.settingsRevision ?? 0,
+      } });
+      if (result?.ok) {
+        selectedLeaderProvider = next;
+        statusHint.textContent = `已排定负责人，第 ${result.effectiveRound} 轮生效。`;
+      } else {
+        leaderModelSelect.value = selectedLeaderProvider;
+        statusHint.textContent = result?.error === 'PLAN_DELTA_APPROVAL_REQUIRED'
+          ? '所选负责人超出本卡授权，请重新出卡确认。'
+          : (result?.detail || '未能安排负责人变更。');
+      }
+    } finally {
+      actionBusy = false;
+      refreshControls();
+    }
   });
   leaderResetBtn.onclick = submitResetLeader;
   folderSuggestUseBtn.onclick = () => {

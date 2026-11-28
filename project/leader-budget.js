@@ -1736,6 +1736,31 @@ function openBudgetLedger({
     }, lockOpts);
   }
 
+  function previewWork(requests, { requiredReviewCalls = 0 } = {}) {
+    const summary = summarizeLedgerState(loadOrInitState(), card);
+    const shortCalls = Math.max(0, requests.length - summary.callsRemainingForWork,
+      requests.length + requiredReviewCalls - summary.callsRemainingTotal);
+    if (shortCalls) return { ok: false, error: 'CALL_BUDGET_EXCEEDED', addedCalls: shortCalls };
+    const usedByGrantIndex = new Map(summary.usedByGrantIndex);
+    const spend = new Map();
+    for (const request of requests) {
+      const bound = estimateCallCostBound({ ...request, pricingTable });
+      if (!bound.ok) return bound;
+      if (!bound.paid) continue;
+      if (summary.hasRecoveryHold || summary.hasOverage) return { ok: false, error: 'SPEND_RECOVERY_NEEDS_OWNER' };
+      const family = resolveModelVendorPolicy(request.model, request.provider).vendor;
+      const auth = checkPaidAuthorization({ ...request, ...bound, family, paidGrants: card.paidGrants, usedByGrantIndex });
+      if (!auth.ok) return auth;
+      const { unit, upperBoundAmount } = bound;
+      const amount = (spend.get(unit) || 0) + upperBoundAmount;
+      const available = summary.remainingSpendByUnit[unit]?.availableForWork || 0;
+      if (amount > available) return { ok: false, error: 'SPEND_BUDGET_EXCEEDED', unit, addedSpend: amount - available };
+      spend.set(unit, amount);
+      usedByGrantIndex.set(auth.grantIndex, (usedByGrantIndex.get(auth.grantIndex) || 0) + upperBoundAmount);
+    }
+    return { ok: true };
+  }
+
   function getSnapshot() {
     const state = loadOrInitState();
     const summary = summarizeLedgerState(state, card);
@@ -1767,6 +1792,7 @@ function openBudgetLedger({
     recordLocalTest,
     reconcileOnRestart,
     getSnapshot,
+    previewWork,
   };
 }
 
@@ -2024,7 +2050,7 @@ function openTrackRecordStore({ dataDir, now = Date.now } = {}) {
 
 function matchesPaidGrant(descriptor, strength, role, paidGrants) {
   if (!descriptor.paid) return true;
-  const purpose = role === 'leader' ? 'drafting' : role === 'reviewer' ? 'review' : role;
+  const purpose = role === 'leader' ? 'drafting' : role === 'reviewer' ? 'review' : 'work';
   return (Array.isArray(paidGrants) ? paidGrants : []).some((g) => (
     g && g.provider === descriptor.memberId
     && g.model === descriptor.model
@@ -2145,7 +2171,7 @@ function buildLeaderReferenceTable({
       ineligibleReasons.push('NO_WRITE_CAPABILITY');
     }
     if (!bound.ok) ineligibleReasons.push(bound.error);
-    if (desc.paid && !matchesPaidGrant(desc, strength, role, paidGrants)) {
+    if (desc.paid && !desc.supportedStrengths.some(level => matchesPaidGrant(desc, level, role, paidGrants))) {
       ineligibleReasons.push('PAID_MODEL_UNAUTHORIZED');
     }
 
@@ -2213,6 +2239,7 @@ function validateSelectionDeviation({
   selected,
   selectionReason,
   deviationReason = null,
+  allowPendingPaidApproval = false,
 } = {}) {
   if (!referenceSnapshot || !Array.isArray(referenceSnapshot.entries)) {
     return { ok: false, error: 'INVALID_REFERENCE_SNAPSHOT' };
@@ -2230,7 +2257,9 @@ function validateSelectionDeviation({
   if (!entry) {
     return { ok: false, error: 'SELECTION_NOT_IN_REFERENCE' };
   }
-  if (!entry.eligible) {
+  const requiresPaidApproval = !entry.eligible && allowPendingPaidApproval
+    && entry.ineligibleReasons.length === 1 && entry.ineligibleReasons[0] === 'PAID_MODEL_UNAUTHORIZED';
+  if (!entry.eligible && !requiresPaidApproval) {
     return {
       ok: false,
       error: 'INELIGIBLE_SELECTION',
@@ -2262,6 +2291,7 @@ function validateSelectionDeviation({
     deviated,
     entry,
     strength: chosenStrength,
+    ...(requiresPaidApproval ? { requiresPaidApproval: true } : {}),
   };
 }
 

@@ -1,6 +1,6 @@
 // 统一短期会话上下文预算估算、目的过滤、DeepSeek Flash 摘要压缩与显式降级裁剪。
 // 三个窗口入口（单聊 / 群聊 / 负责人）共用；输入输出显式携带 spaceId、channel、sessionId 与 dataOrigin。
-const { sanitizeErrorDetail } = require('./providers/chat-completions');
+const { ErrorCode, sanitizeErrorDetail, measureChatRequestBytes, promptProtectedOverflow } = require('./providers/chat-completions');
 
 const DEFAULT_MODEL_BUDGET_BYTES = {
   deepseek: 64000,
@@ -37,14 +37,15 @@ function truncateUtf8Bytes(str, maxBytes) {
   return s.slice(0, end);
 }
 
-function enforceSummaryMessagesByteLimit(messages, maxBytes = 64 * 1024) {
-  const limit = Number.isSafeInteger(maxBytes) && maxBytes > 0 ? maxBytes : 64 * 1024;
+function enforceSummaryMessagesByteLimit(messages, options) {
+  const limit = options.maxRequestBytes;
+  const measure = (list) => measureChatRequestBytes('deepseek', list, options);
   const list = Array.isArray(messages) ? messages.map((m) => ({ ...m })) : [];
-  if (utf8Bytes(JSON.stringify(list)) <= limit) return list;
+  if (measure(list) <= limit) return list;
   const marker = '\n[已截断：超出摘要输入上限]';
   const targetIdx = list.length > 1 ? list.length - 1 : 0;
   for (let pass = 0; pass < 8; pass++) {
-    const curBytes = utf8Bytes(JSON.stringify(list));
+    const curBytes = measure(list);
     if (curBytes <= limit) break;
     const excess = curBytes - limit;
     const curContent = String(list[targetIdx].content ?? '');
@@ -52,7 +53,9 @@ function enforceSummaryMessagesByteLimit(messages, maxBytes = 64 * 1024) {
     const keepBytes = Math.max(0, curContentBytes - Math.max(16, Math.ceil(excess * 1.1)) - utf8Bytes(marker));
     list[targetIdx].content = keepBytes > 0 ? truncateUtf8Bytes(curContent, keepBytes) + marker : truncateUtf8Bytes(curContent, Math.max(0, curContentBytes - excess));
   }
-  return list;
+  if (measure(list) <= limit) return list;
+  list[targetIdx].content = '';
+  return measure(list) <= limit ? list : null;
 }
 
 // P2-9: 统一 token 估算（中文/全角按约 1.5 字符/token，ASCII 按约 4 字符/token，留可调系数）
@@ -282,18 +285,18 @@ function createContextManager(deps = {}) {
       ];
       const options = {
         mode: 'chat', model: SUMMARY_MODEL, thinking: { type: 'disabled' }, maxTokens: 1024, timeoutMs, signal,
+        maxRequestBytes: Number.isSafeInteger(maxSummaryInputBytes) && maxSummaryInputBytes > 0
+          ? maxSummaryInputBytes : 64 * 1024,
       };
-      const boundedDefaultMessages = enforceSummaryMessagesByteLimit(messages, maxSummaryInputBytes);
+      const boundedMessages = enforceSummaryMessagesByteLimit(messages, options);
+      if (!boundedMessages) return promptProtectedOverflow();
       const res = callSummary
         ? await callSummary(
-            messages,
+            boundedMessages,
             options,
-            (maxTokens, overrideMessages) => ds.chat(
-              Array.isArray(overrideMessages) ? overrideMessages : boundedDefaultMessages,
-              { ...options, maxTokens }
-            )
+            (maxTokens) => ds.chat(boundedMessages, { ...options, maxTokens })
           )
-        : await ds.chat(boundedDefaultMessages, options);
+        : await ds.chat(boundedMessages, options);
       if (!res || !res.ok) {
         return { ok: false, error: (res && res.error) || 'SUMMARY_FAILED', detail: sanitizeErrorDetail(res && res.detail) };
       }
@@ -546,6 +549,11 @@ function createContextManager(deps = {}) {
             };
           }
         } else {
+          if (compRes?.error === ErrorCode.PROMPT_PROTECTED_OVERFLOW && channel === 'leader') {
+            const overflow = promptProtectedOverflow();
+            return { ...overflow, spaceId, channel, sessionId, dataOrigin,
+              notice: { type: 'too_long', text: overflow.detail } };
+          }
           compressionFailed = true;
         }
         currentHistBytes = calcHistoryBytes(activeSummary, remainingTurns);

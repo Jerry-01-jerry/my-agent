@@ -38,6 +38,47 @@ function validateLeaderMemberProposal(input) {
     && Buffer.byteLength(input.selectionReason, 'utf8') <= 1024);
 }
 
+function planRecovery(stuckKeys, revisedIssues, canRetry) {
+  if (stuckKeys.length === 0) return 'continue';
+  if (!canRetry || stuckKeys.some(({ key, streak }) => streak >= 3 || revisedIssues.has(key))) return 'stop';
+  return 'revise';
+}
+
+function revisePendingPlan(plan, amendment, limits) {
+  if (amendment?.baseRevision !== plan.revision) return reject('STALE_PLAN_REVISION');
+  if (typeof amendment.reason !== 'string' || !amendment.reason.trim()
+    || !Array.isArray(amendment.tasks) || amendment.tasks.some(task => !task || typeof task !== 'object' || typeof task.id !== 'string'
+      || (task.writeScope != null && !Array.isArray(task.writeScope))
+      || (task.acceptanceIds != null && !Array.isArray(task.acceptanceIds)))) return reject('INVALID_PLAN_AMENDMENT');
+  const started = plan.tasks.filter(task => task.status !== 'pending');
+  const startedIds = new Set(started.map(task => task.id));
+  if (amendment.tasks.some(task => startedIds.has(task.id))) return reject('TASK_ALREADY_STARTED');
+  const allowedPaths = new Set(limits.allowedPaths);
+  const acceptance = new Set(limits.acceptanceIds);
+  const addedCalls = Math.max(0, amendment.tasks.length - limits.remainingCalls);
+  const paths = [...new Set(amendment.tasks.flatMap(task => task.writeScope || []))]
+    .filter(file => ![...allowedPaths].some(allowed => limits.isWithinWriteScope
+      ? limits.isWithinWriteScope(file, allowed) : file === allowed));
+  const acceptanceIds = [...new Set(amendment.tasks.flatMap(task => task.acceptanceIds || []))]
+    .filter(id => !acceptance.has(id));
+  const selections = amendment.tasks.filter(task => limits.allowsSelection && !limits.allowsSelection(task))
+    .map(({ providerId, model, strength, capability }) => ({ providerId, model, strength, capability }));
+  if (addedCalls || paths.length || acceptanceIds.length || selections.length) {
+    return { ...reject('PLAN_DELTA_APPROVAL_REQUIRED'), delta: { addedCalls, paths, acceptanceIds, selections } };
+  }
+  const tasks = [...started, ...amendment.tasks.map(task => ({ ...task, status: 'pending' }))];
+  const covered = new Set(tasks.filter(task => !['failed', 'skipped', 'cancelled'].includes(task.status))
+    .flatMap(task => task.acceptanceIds || []));
+  if (plan.tasks.some(task => task.acceptanceIds?.some(id => !covered.has(id)))) {
+    return reject('ACCEPTANCE_COVERAGE_LOST');
+  }
+  if (limits.validate) {
+    const checked = limits.validate(tasks);
+    if (!checked.ok) return checked;
+  }
+  return { ok: true, plan: { ...plan, revision: plan.revision + 1, reason: amendment.reason.trim(), tasks } };
+}
+
 function createMemberDispatch({ getBinding, prepare, start, getMode, commitMode, now = Date.now }) {
   const drafts = new Map();
   const receipts = new Map();
@@ -181,4 +222,4 @@ function createDispatchQuestions({ store, host, now = Date.now, secrets }) {
   return { questions, startAttempt };
 }
 
-module.exports = { createMemberDispatch, createDispatchQuestions, validateLeaderMemberProposal };
+module.exports = { planRecovery, revisePendingPlan, createMemberDispatch, createDispatchQuestions, validateLeaderMemberProposal };
