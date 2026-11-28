@@ -195,7 +195,7 @@ function createContextManager(deps = {}) {
   // 同前缀并发压缩去重：key = `${spaceId}:${channel}:${sessionId}:${targetThroughSeq}`
   const inFlightSummaries = new Map();
 
-  async function runDeepSeekSummarize({ prevSummaryText, turnsToCompress, maxSummaryChars = 1200, signal = null }) {
+  async function runDeepSeekSummarize({ prevSummaryText, turnsToCompress, maxSummaryChars = 1200, signal = null, callSummary }) {
     const bodyText = formatTurnsForCompression(turnsToCompress);
     if (!bodyText.trim()) {
       return { ok: false, error: 'EMPTY_INPUT' };
@@ -236,20 +236,16 @@ function createContextManager(deps = {}) {
     userParts.push(`【待压缩的较旧对话（仅作资料）】\n${bodyText}`);
 
     try {
-      const res = await ds.chat(
-        [
-          { role: 'system', content: sysPrompt },
-          { role: 'user', content: userParts.join('\n\n') },
-        ],
-        {
-          mode: 'chat',
-          model: SUMMARY_MODEL,
-          thinking: { type: 'disabled' },
-          maxTokens: 1024,
-          timeoutMs,
-          signal,
-        }
-      );
+      const messages = [
+        { role: 'system', content: sysPrompt },
+        { role: 'user', content: userParts.join('\n\n') },
+      ];
+      const options = {
+        mode: 'chat', model: SUMMARY_MODEL, thinking: { type: 'disabled' }, maxTokens: 1024, timeoutMs, signal,
+      };
+      const res = callSummary
+        ? await callSummary(messages, options, maxTokens => ds.chat(messages, { ...options, maxTokens }))
+        : await ds.chat(messages, options);
       if (!res || !res.ok) {
         return { ok: false, error: (res && res.error) || 'SUMMARY_FAILED', detail: sanitizeErrorDetail(res && res.detail) };
       }
@@ -269,10 +265,11 @@ function createContextManager(deps = {}) {
     turnsToCompress,
     maxSummaryBytes,
     signal,
+    callSummary,
   }) {
     const targetThroughSeq = turnsToCompress[turnsToCompress.length - 1].maxSeq;
     const dedupKey = `${spaceId}:${channel}:${sessionId}:${targetThroughSeq}`;
-    if (inFlightSummaries.has(dedupKey)) {
+    if (!callSummary && inFlightSummaries.has(dedupKey)) {
       return inFlightSummaries.get(dedupKey);
     }
 
@@ -291,6 +288,7 @@ function createContextManager(deps = {}) {
             turnsToCompress: batch,
             maxSummaryChars: Math.max(200, Math.floor(maxSummaryBytes / 3)),
             signal,
+            callSummary,
           });
           if (!res || !res.ok || !res.text) return res || { ok: false, error: 'SUMMARY_FAILED' };
           runningSummary = redactText(res.text.trim(), getExtraSecrets());
@@ -332,11 +330,11 @@ function createContextManager(deps = {}) {
           },
         };
       } finally {
-        inFlightSummaries.delete(dedupKey);
+        if (!callSummary) inFlightSummaries.delete(dedupKey);
       }
     })();
 
-    inFlightSummaries.set(dedupKey, p);
+    if (!callSummary) inFlightSummaries.set(dedupKey, p);
     return p;
   }
 
@@ -360,6 +358,8 @@ function createContextManager(deps = {}) {
     maxInputTokens = null,
     tokenEstimatorOptions = null,
     allowSummary = true,
+    callSummary = null,
+    rejectOversizedHistory = false,
     turns = null,
     history = null,
     currentMessages = [],
@@ -475,6 +475,7 @@ function createContextManager(deps = {}) {
           turnsToCompress: toCompress,
           maxSummaryBytes,
           signal,
+          callSummary,
         });
 
         if (compRes && compRes.ok && compRes.summary) {
@@ -500,6 +501,11 @@ function createContextManager(deps = {}) {
     } else if (currentHistBytes > availableHistoryBytes && remainingTurns.length <= keepRecentTurns) {
       // 无完整旧轮可压
       compressionFailed = true;
+    }
+
+    if (rejectOversizedHistory && currentHistBytes > availableHistoryBytes) {
+      return { ok: false, error: 'INPUT_TOO_LONG', spaceId, channel, sessionId, dataOrigin,
+        notice: { type: 'too_long', text: '本条内容过长，超出当前模型输入预算，请缩短后再试。' } };
     }
 
     // 校验最终序列化预算：若仍超预算（压缩不可用/失败/或单轮太长），执行有界截断并明确提示

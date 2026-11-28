@@ -16,7 +16,14 @@ function newGlobalId(prefix) {
 const { DEFAULT_PROVIDER_ORDER, DEFAULT_LABELS, labelOf } = require('./group-chat');
 const { runFixedProviderToolLoop, MAX_ROUNDS: DEFAULT_TOOL_MAX_ROUNDS } = require('./agent-tools');
 const { createProjectScopedRunTool } = require('./tools');
-const { createProjectManager, loadLeaderSkill, DEFAULT_SKILL_PATH } = require('./project/run');
+const {
+  createProjectManager,
+  loadLeaderSkill,
+  DEFAULT_SKILL_PATH,
+  LEADER_PROMPT_TOTAL_MAX_BYTES,
+  enforceLeaderPromptBudget,
+} = require('./project/run');
+const { openOwnerPreferencesStore } = require('./project/owner-preferences');
 const { validateLeaderMemberProposal } = require('./project/member-dispatch');
 const {
   DEFAULT_DRAFTING_MAX_OUTPUT_TOKENS,
@@ -1019,12 +1026,27 @@ function createLeader(deps = {}) {
   const autonomyDataDir = deps.autonomyDataDir
     || deps.memberDataDir
     || (deps.backupBaseDir ? path.join(path.dirname(deps.backupBaseDir), 'r9-members') : null);
+  const leaderPromptMaxBytes = Number.isSafeInteger(deps.leaderPromptMaxBytes) && deps.leaderPromptMaxBytes > 0
+    ? deps.leaderPromptMaxBytes
+    : LEADER_PROMPT_TOTAL_MAX_BYTES;
   let plainDraftingApprovalStore = null;
+  let casualOwnerPrefsStore = null;
 
   function ensureLeaderAutonomyDataRoot() {
     if (!autonomyDataDir) return null;
     fs.mkdirSync(autonomyDataDir, { recursive: true, mode: 0o700 });
     return fs.realpathSync(autonomyDataDir);
+  }
+
+  function getCasualOwnerPrefsStore() {
+    if (!autonomyEventsV2 || !autonomyDataDir) return null;
+    if (!casualOwnerPrefsStore) {
+      casualOwnerPrefsStore = openOwnerPreferencesStore({
+        dataDir: ensureLeaderAutonomyDataRoot(),
+        ownerId: 'project-owner',
+      });
+    }
+    return casualOwnerPrefsStore;
   }
 
   function getLeaderBindingEpoch() {
@@ -1048,6 +1070,13 @@ function createLeader(deps = {}) {
       });
     }
     return plainDraftingApprovalStore;
+  }
+
+  function resolvePlainDraftingApproval({ draftingApprovalRef, draftingCardId }) {
+    if (!autonomyEventsV2 || (!draftingApprovalRef && !draftingCardId)) return null;
+    const store = getPlainDraftingApprovalStore();
+    return store ? store.resolveApprovedDrafting({ approvalRef: draftingApprovalRef, cardId: draftingCardId })
+      : { ok: false, error: 'RUN_BUDGET_REQUIRED', detail: '缺少负责人预算账本。' };
   }
 
   function approveDraftingCard({ card, ownerWho = { id: 'project-owner', role: 'owner' }, requestId } = {}) {
@@ -1508,9 +1537,11 @@ function createLeader(deps = {}) {
       return { ok: false, error: ErrorCode.CANCELLED };
     }
 
+    const boundedMessages = enforceLeaderPromptBudget(messages, { maxTotalBytes: leaderPromptMaxBytes }).messages;
+
     if (runtime.providerId === 'openai') {
       const fn = typeof prov.chatCli === 'function' ? prov.chatCli : prov.chat;
-      return fn(messages, {
+      return fn(boundedMessages, {
         mode: 'chat',
         signal,
         cliPrompt: LEADER_CLI_PROMPT,
@@ -1531,13 +1562,16 @@ function createLeader(deps = {}) {
     if (runtime.providerId === 'kimi') {
       opts.enforceRateLimit = true;
     }
-    return prov.chat(messages, opts);
+    return prov.chat(boundedMessages, opts);
   }
 
-  function mapBudgetReservationError(r, purpose) {
+  function mapBudgetReservationError(r, purpose, isFreeDefaultRunLedger = false) {
     if (!r || r.ok) return r;
     if (r.error === 'PAID_MODEL_UNAUTHORIZED' && purpose === 'drafting') {
       return { ok: false, error: 'PAID_DRAFTING_UNAUTHORIZED', detail: r.detail || '付费起草模型未获得有效起草确认卡授权。' };
+    }
+    if (r.error === 'PAID_MODEL_UNAUTHORIZED' && isFreeDefaultRunLedger && (purpose === 'review' || purpose === 'summary')) {
+      return { ok: false, error: 'RUN_BUDGET_REQUIRED', detail: r.detail || '未批准付费确认卡，禁止使用付费模型执行审查或总结。' };
     }
     return { ok: false, error: r.error || 'BUDGET_DENIED', detail: r.detail || '预算拒绝本次起草调用。' };
   }
@@ -1545,11 +1579,18 @@ function createLeader(deps = {}) {
   async function invokeWithLeaderBudget(runtime, messages, signal, budgetOpts = {}) {
     const ledger = budgetOpts && budgetOpts.budgetLedger ? budgetOpts.budgetLedger : null;
     const purpose = (budgetOpts && budgetOpts.budgetPurpose) || 'drafting';
+    const isFreeDefaultRunLedger = Boolean(budgetOpts && budgetOpts.isFreeDefaultRunLedger);
+    const boundedMessages = enforceLeaderPromptBudget(messages, { maxTotalBytes: leaderPromptMaxBytes }).messages;
     if (!ledger) {
-      return invokeLeaderOnce(runtime, messages, signal, null);
+      if (autonomyEventsV2) {
+        return { ok: false, error: 'RUN_BUDGET_REQUIRED', detail: '缺少宿主批准的预算账本，禁止调用负责人模型。' };
+      }
+      return invokeLeaderOnce(runtime, boundedMessages, signal, null);
     }
     const modelName = runtime.model || (runtime.providerId === 'openai' ? 'codex-cli' : runtime.providerId);
     const modelStrength = runtime.providerId === 'deepseek' ? 'high' : 'default';
+    const maxOutputTokens = budgetOpts.maxOutputTokens || DEFAULT_DRAFTING_MAX_OUTPUT_TOKENS;
+    const invoke = budgetOpts.invoke || (maxTokens => invokeLeaderOnce(runtime, boundedMessages, signal, maxTokens));
     const reservationId = `${purpose}-${runtime.providerId}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
     const rsv = await ledger.reserve({
       reservationId,
@@ -1557,36 +1598,39 @@ function createLeader(deps = {}) {
       provider: runtime.providerId,
       model: modelName,
       strength: modelStrength,
-      messages,
-      maxOutputTokens: DEFAULT_DRAFTING_MAX_OUTPUT_TOKENS,
+      messages: boundedMessages,
+      maxOutputTokens,
     });
     if (!rsv.ok) {
-      return mapBudgetReservationError(rsv, purpose);
+      return mapBudgetReservationError(rsv, purpose, isFreeDefaultRunLedger);
     }
     const intended = await ledger.markIntended(reservationId);
     if (!intended.ok) {
       await ledger.abortUnsent(reservationId, { reason: 'intent_failed' });
-      return mapBudgetReservationError(intended, purpose);
+      return mapBudgetReservationError(intended, purpose, isFreeDefaultRunLedger);
     }
     let res = { ok: false, error: ErrorCode.HTTP, detail: '调用异常' };
     try {
-      res = await invokeLeaderOnce(runtime, messages, signal, rsv.reservation?.maxOutputTokens || DEFAULT_DRAFTING_MAX_OUTPUT_TOKENS);
+      res = await invoke(rsv.reservation.maxOutputTokens);
     } catch (err) {
       res = { ok: false, error: ErrorCode.HTTP, detail: String((err && err.message) || err) };
     } finally {
       const actual = computeActualSpend({
         provider: runtime.providerId,
         model: modelName,
-        usage: res && res.usage ? res.usage : null,
+        inputTokens: res && res.usage ? res.usage.inputTokens : null,
+        outputTokens: res && res.usage ? res.usage.outputTokens : null,
         pricingTable: deps.autonomyPricingTable,
       });
-      await ledger.settle(reservationId, {
-        callId: res && res.callId ? res.callId : (res && res.ok ? reservationId : null),
-        outcome: res && res.ok ? 'ok' : (res && res.error ? String(res.error) : 'error'),
-        unit: rsv.reservation?.unit,
-        amount: actual.amount,
-        quality: actual.quality,
-      });
+      try {
+        await ledger.settle(reservationId, {
+          callId: res && res.callId ? res.callId : (res && res.ok ? reservationId : null),
+          outcome: res && res.ok ? 'ok' : (res && res.error ? String(res.error) : 'error'),
+          unit: rsv.reservation?.unit,
+          amount: actual.amount,
+          quality: actual.quality,
+        });
+      } catch (_) {}
     }
     return res;
   }
@@ -1760,6 +1804,8 @@ function createLeader(deps = {}) {
               appendLog({ kind: 'notice', text: runtimeUsed.fallback.reason });
             }
 
+            const approved = resolvePlainDraftingApproval(payload);
+            if (approved && !approved.ok) return approved;
             const matchMsgs = buildFolderMatchMessages(text, allCandidates);
             const llmRes = await callLeader(runtimeUsed, matchMsgs, controller.signal, (updatedRuntime) => {
               lastLeaderRuntime = { ...updatedRuntime };
@@ -1767,7 +1813,7 @@ function createLeader(deps = {}) {
               if (updatedRuntime.fallback) {
                 appendLog({ kind: 'notice', text: updatedRuntime.fallback.reason });
               }
-            });
+            }, { budgetLedger: approved?.ledger });
             if (!isScanCurrent()) {
               return { ok: false, error: ErrorCode.CANCELLED, detail: '已停止查找项目文件夹。' };
             }
@@ -1899,6 +1945,27 @@ function createLeader(deps = {}) {
           ? { role: 'user', content: `请根据以下修改意见更新计划，仍只输出完整的新计划 JSON：\n${text}` }
           : { role: 'user', content: `请为以下需求制定执行计划（只输出严格 JSON）：\n${text}` };
 
+        let plainBudgetLedger = null;
+        let summaryBudgetLedger = null;
+        let draftingApprovalRef = null;
+        if (autonomyEventsV2) {
+          const store = getPlainDraftingApprovalStore();
+          if (!store) {
+            return { ok: false, error: 'AUTONOMY_DATA_DIR_REQUIRED', detail: 'autonomy v2 起草必须配置持久化预算账本目录。' };
+          }
+          const approved = resolvePlainDraftingApproval(payload);
+          if (approved) {
+            if (!approved.ok) {
+              return { ok: false, error: approved.error || 'PAID_DRAFTING_UNAUTHORIZED', detail: approved.detail || '未找到宿主批准的起草卡回执。' };
+            }
+            plainBudgetLedger = approved.ledger;
+            summaryBudgetLedger = approved.ledger;
+            draftingApprovalRef = approved.approvalRef;
+          } else {
+            plainBudgetLedger = store.buildFreeDefaultLedger(draftId, getLeaderBindingEpoch());
+          }
+        }
+
         let messages;
         if (isRevision && contextManager && typeof contextManager.prepareContext === 'function') {
           const prep = await contextManager.prepareContext({
@@ -1909,7 +1976,14 @@ function createLeader(deps = {}) {
             dataOrigin: spaceId !== 'casual' ? 'project_local' : 'public',
             providerId: runtime.providerId,
             systemPrompt: sysPrompt,
-            allowSummary: Boolean(allowDeepSeekSummary()),
+            allowSummary: Boolean(allowDeepSeekSummary()) && (!autonomyEventsV2 || Boolean(summaryBudgetLedger)),
+            rejectOversizedHistory: autonomyEventsV2,
+            ...(summaryBudgetLedger ? {
+              callSummary: (summaryMessages, options, invoke) => invokeWithLeaderBudget(
+                { providerId: 'deepseek', model: options.model }, summaryMessages, options.signal,
+                { budgetLedger: summaryBudgetLedger, maxOutputTokens: options.maxTokens, invoke }
+              ),
+            } : {}),
             history: draftConversation,
             currentMessages: [curUserMsg],
             existingSummary: draftSummary && draftSummary.sessionId === draftSessionId ? draftSummary : null,
@@ -1946,26 +2020,6 @@ function createLeader(deps = {}) {
             draftSummary = null;
           }
           messages.push(curUserMsg);
-        }
-
-        let plainBudgetLedger = null;
-        if (autonomyEventsV2) {
-          const store = getPlainDraftingApprovalStore();
-          if (!store) {
-            return { ok: false, error: 'AUTONOMY_DATA_DIR_REQUIRED', detail: 'autonomy v2 起草必须配置持久化预算账本目录。' };
-          }
-          if (payload.draftingApprovalRef || payload.draftingCardId) {
-            const approved = store.resolveApprovedDrafting({
-              approvalRef: payload.draftingApprovalRef || null,
-              cardId: payload.draftingCardId || null,
-            });
-            if (!approved.ok) {
-              return { ok: false, error: approved.error || 'PAID_DRAFTING_UNAUTHORIZED', detail: approved.detail || '未找到宿主批准的起草卡回执。' };
-            }
-            plainBudgetLedger = approved.ledger;
-          } else {
-            plainBudgetLedger = store.buildFreeDefaultLedger(draftId, getLeaderBindingEpoch());
-          }
         }
 
         const res = await callLeader(runtime, messages, controller.signal, (updatedRuntime) => {
@@ -2026,6 +2080,7 @@ function createLeader(deps = {}) {
           dispatched: false,
           leaderRuntime: { ...runtime },
           projectIntentHint: revisionProjectHint,
+          ...(draftingApprovalRef ? { draftingApprovalRef } : {}),
         };
 
         // 记录负责人草案对话（不再静默 slice(-6)，由 contextManager 压缩或显式提示截断）
@@ -2660,7 +2715,7 @@ function createLeader(deps = {}) {
           if (updatedRuntime.fallback) {
             appendLog({ kind: 'notice', runId: run.runId, text: updatedRuntime.fallback.reason });
           }
-        });
+        }, { budgetLedger: run.autonomyBudgetLedger, budgetPurpose: 'review', isFreeDefaultRunLedger: Boolean(run.autonomyBudgetIsFreeDefault) });
 
         if (isPlanRunActive(run)) {
           if (!revRes.ok) {
@@ -2820,7 +2875,7 @@ function createLeader(deps = {}) {
         if (updatedRuntime.fallback) {
           appendLog({ kind: 'notice', runId: run.runId, text: updatedRuntime.fallback.reason });
         }
-      });
+      }, { budgetLedger: run.autonomyBudgetLedger, budgetPurpose: 'summary', isFreeDefaultRunLedger: Boolean(run.autonomyBudgetIsFreeDefault) });
 
       if (!isPlanRunActive(run)) {
         run.status = 'cancelled';
@@ -3064,6 +3119,28 @@ function createLeader(deps = {}) {
         return { ok: false, error: 'STALE_REVISION', detail: '计划状态已变化，请重新确认派发。' };
       }
 
+      const approved = resolvePlainDraftingApproval(targetDraft);
+      if (approved && !approved.ok) {
+        targetDraft.dispatched = false;
+        return approved;
+      }
+      if (autonomyEventsV2) {
+        if (approved?.ledger) {
+          run.autonomyBudgetLedger = approved.ledger;
+          run.autonomyBudgetIsFreeDefault = false;
+        } else {
+          const store = getPlainDraftingApprovalStore();
+          if (store) {
+            run.autonomyBudgetLedger = store.buildFreeDefaultLedger(run.runId, getLeaderBindingEpoch(), 2);
+            run.autonomyBudgetIsFreeDefault = true;
+          } else {
+            run.autonomyBudgetLedger = null;
+            run.autonomyBudgetIsFreeDefault = false;
+          }
+        }
+      } else {
+        run.autonomyBudgetLedger = approved?.ledger;
+      }
       run.leaderRuntime = { ...resolvedLeader.runtime };
       lastLeaderRuntime = { ...resolvedLeader.runtime };
       run.status = 'running';
@@ -3208,6 +3285,53 @@ function createLeader(deps = {}) {
     });
   }
 
+  async function handleOwnerMessage(payload = {}) {
+    if (!isPlainObject(payload)) {
+      return { ok: false, error: 'INVALID_INPUT', detail: '请求参数格式不正确。' };
+    }
+    const projState = projectManager.getState();
+    if (payload.folderId || projState.selectedFolder) {
+      return projectManager.handleOwnerMessage(payload);
+    }
+    const action = payload.action === 'plan' ? 'plan' : 'discuss';
+    if (action === 'plan') {
+      return propose(payload);
+    }
+    if (!autonomyEventsV2) {
+      return { ok: false, error: 'AUTONOMY_DISABLED', detail: '当前未开启自主度讨论模式。' };
+    }
+    const text = typeof payload.text === 'string' ? payload.text.trim() : '';
+    if (!text) {
+      return { ok: false, error: 'EMPTY_TEXT', detail: '请输入讨论内容。' };
+    }
+    const reqProvider =
+      typeof payload.providerId === 'string' && payload.providerId ? payload.providerId : selectedLeaderProvider;
+    const resolved = await resolveLeaderRuntime(reqProvider);
+    if (!resolved.ok) return resolved;
+    const store = getPlainDraftingApprovalStore();
+    if (!store) {
+      return { ok: false, error: 'AUTONOMY_DATA_DIR_REQUIRED', detail: 'autonomy v2 讨论需要配置持久化预算账本目录。' };
+    }
+    const approved = resolvePlainDraftingApproval(payload);
+    if (approved && !approved.ok) return approved;
+    const ledger = approved?.ledger || store.buildFreeDefaultLedger(`discuss-${Date.now().toString(36)}`, getLeaderBindingEpoch(), 1);
+    const prefBlock = getCasualOwnerPrefsStore()?.selectForPrompt({ spaceId, queryText: text })?.promptText || '';
+    const msgs = [
+      { role: 'system', content: ['你是多 AI 团队的技术负责人。当前为纯讨论模式，不要生成派工计划 JSON，直接回答与分析。', prefBlock].filter(Boolean).join('\n\n') },
+      { role: 'user', content: text },
+    ];
+    const res = await callLeader(resolved.runtime, msgs, null, null, { budgetLedger: ledger, budgetPurpose: 'drafting' });
+    if (!res.ok) return res;
+    return {
+      ok: true,
+      mode: 'discuss',
+      planCreated: false,
+      reply: (res.message && res.message.content) || '',
+      draft: null,
+      leaderRuntime: { ...resolved.runtime },
+    };
+  }
+
   return {
     getState,
     getSessionId,
@@ -3215,6 +3339,7 @@ function createLeader(deps = {}) {
     resetSession,
     getLeaderProviderStatus,
     propose,
+    handleOwnerMessage,
     findFolder,
     dispatch,
     stop,
@@ -3245,6 +3370,27 @@ function createLeader(deps = {}) {
     resolveAction: (payload) => projectManager.resolveAction(payload),
     previewUndo: (payload) => projectManager.previewUndo(payload),
     undoRound: (payload) => projectManager.undoRound(payload),
+    answerClarification: (payload) => projectManager.answerClarification(payload),
+    recordOwnerPreference: (input) => {
+      const projState = projectManager.getState();
+      if (projState.selectedFolder) return projectManager.recordOwnerPreference(input);
+      const store = getCasualOwnerPrefsStore();
+      return store ? store.recordCorrection({ spaceId, ...input }) : { ok: false, error: 'AUTONOMY_DISABLED' };
+    },
+    listOwnerPreferences: (opts) => {
+      const projState = projectManager.getState();
+      if (projState.selectedFolder) return projectManager.listOwnerPreferences(opts);
+      const store = getCasualOwnerPrefsStore();
+      return store ? store.listPreferences({ spaceId, ...(opts || {}) }) : { ok: false, error: 'AUTONOMY_DISABLED' };
+    },
+    deleteOwnerPreference: (input) => {
+      const projState = projectManager.getState();
+      if (projState.selectedFolder) return projectManager.deleteOwnerPreference(input);
+      const store = getCasualOwnerPrefsStore();
+      return store ? store.deletePreference({ spaceId, ...input }) : { ok: false, error: 'AUTONOMY_DISABLED' };
+    },
+    readRoundRawEvidence: (payload) => projectManager.readRoundRawEvidence(payload),
+    readLeaderFileSnippet: (relPath, opts) => projectManager.readLeaderFileSnippet(relPath, opts),
     projectManager,
   };
 }

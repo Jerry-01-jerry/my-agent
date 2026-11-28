@@ -1053,6 +1053,7 @@ async function main() {
   await require('./r9-del').runR9DelTests(test);
   await require('./r10-contract').runR10ContractTests(test);
   await require('./r10-budget').runR10BudgetTests(test);
+  await require('./r10-intent').runR10IntentTests(test);
 
   // 还原环境变量
   for (const [k, v] of Object.entries(savedEnv)) {

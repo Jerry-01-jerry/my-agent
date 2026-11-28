@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { openAutonomyEventStore, freezeAutonomyCard } = require('../project/autonomy-events');
+const { openAutonomyEventStore, freezeAutonomyCard, readAutonomyEvents } = require('../project/autonomy-events');
 const { readMemberViews } = require('../project/member-views');
 const { createQuotaService, fetchDeepSeekBalance, fetchKimiBalance } = require('../providers/quota');
 const deepseekProvider = require('../providers/deepseek');
@@ -14,6 +14,7 @@ const { createWorkerRegistry } = require('../workers');
 const { createGroupChat } = require('../group-chat');
 const { createProjectManager } = require('../project/run');
 const { createLeader } = require('../leader');
+const { createContextManager } = require('../context');
 
 const SPACE_ID = 'spc-r10c';
 const STAMP = '2026-11-28T00:15:00.000Z';
@@ -30,6 +31,7 @@ function makeTempDir(prefix = 'r10-budget-') {
 
 function makeCard({
   cardId = 'card-r10c-1',
+  spaceId = SPACE_ID,
   bindingEpoch = 1,
   maxCalls = 4,
   maxSpend = [{ unit: 'cny_fen', amount: 100 }],
@@ -37,7 +39,7 @@ function makeCard({
   draftingUsed = { calls: 0, spend: [] },
   paidGrants = [],
   selections = null,
-  deadline = '2026-11-28T02:00:00.000Z',
+  deadline = new Date(Math.max(Date.now(), Date.parse(STAMP)) + 3600_000).toISOString(),
 } = {}) {
   const defaultSelected = {
     memberId: 'openai',
@@ -54,7 +56,7 @@ function makeCard({
     planRevision: 1,
     priorApprovalRef: null,
     source: 'leader',
-    spaceId: SPACE_ID,
+    spaceId,
     bindingEpoch,
     modeRevision: 1,
     goal: '预算测试目标',
@@ -111,6 +113,276 @@ function openTestAutonomyStore(dataDir, now = () => Date.parse(STAMP)) {
     authorize: () => true,
   });
 }
+
+async function exerciseR10ChProjectPaths() {
+  const root = makeTempDir('r10-ch-project-');
+  const projDir = path.join(root, 'proj');
+  fs.mkdirSync(projDir);
+  let npPm;
+  try {
+    let deepSeekCalls = 0;
+    let nextRoundDsCalls = 0;
+    let nextRoundCodexCalls = 0;
+    let kimiSummaryCalls = 0;
+    let summaryIntentWasRecorded = false;
+    let throwKimiSummary = false;
+    let freeDraft = false;
+    const notices = [];
+    const readEvents = () => readAutonomyEvents({ dataDir: path.join(root, 'np-data'), spaceId: SPACE_ID }).events;
+    const draftPlan = {
+      goal: '修复报错', statusSummary: '现状',
+      acceptance: [{ id: 'A1', text: '测试通过' }], testCommand: 'node -e "process.exit(1)"', maxRounds: 2,
+      roundPlan: { title: '两轮计划', reviewer: { providerId: 'zhipu', selectionReason: '免费复核' }, tasks: [{
+        id: 'T1', title: '只读分析', providerId: 'gemini', model: 'gemini-3.8-flash',
+        selectionReason: '分析', quotaSource: '免费层', capability: 'text', writeScope: [],
+        acceptanceIds: ['A1'], instruction: '分析原因', dependsOn: [],
+      }] },
+    };
+    const review = async () => ({
+      ok: true, usage: { inputTokens: 30, outputTokens: 20 },
+      message: { content: JSON.stringify({
+        verdict: 'fail', summary: '测试未通过', unmetAcceptanceIds: ['A1'], issues: ['exit 1'],
+      }) },
+    });
+    const npProv = (id) => {
+      if (id === 'gemini') return {
+        chat: async () => ({ ok: true, message: { content: '只读检查完成' } }),
+      };
+      if (id === 'kimi') {
+        const summarize = async (msgs, opts) => {
+          kimiSummaryCalls++;
+          const events = readEvents();
+          const reservation = events.findLast(e => e.action === 'usage.reserved' && e.host.purpose === 'summary');
+          summaryIntentWasRecorded = Boolean(reservation && opts.maxTokens > 0 &&
+            msgs[0].content.includes('代码架构分析助手') &&
+            events.some(e => e.action === 'effect.intended' && e.causationId === reservation.host.eventId));
+          if (throwKimiSummary) throw new Error('fake Kimi summary failure');
+          return { ok: true, usage: { inputTokens: 30, outputTokens: 20 }, message: { content: '摘要' } };
+        };
+        return { chat: summarize, projectChat: summarize };
+      }
+      if (id !== 'deepseek') return null;
+      const handleCall = async (msgs) => {
+        deepSeekCalls++;
+        const sysText = String(msgs?.[0]?.content || '');
+        const usrText = String(msgs?.[msgs.length - 1]?.content || '');
+        if (usrText.includes('当前准备进入第 2/')) {
+          nextRoundDsCalls++;
+          const evt = readEvents();
+          const reservation = evt.find(e => e.action === 'usage.reserved' && e.host.purpose === 'planning');
+          assert.ok(reservation);
+          assert.ok(evt.some(e => e.action === 'effect.intended' && e.scope.round === 2 && e.causationId === reservation.host.eventId));
+          return { ok: true, usage: { inputTokens: 100, outputTokens: 50 }, message: { content: JSON.stringify(draftPlan.roundPlan) } };
+        }
+        if (sysText.includes('项目技术负责人') && !usrText.includes('当前准备进入第 2/')) {
+          return {
+            ok: true,
+            usage: { inputTokens: 100, outputTokens: 50 },
+            message: {
+              content: JSON.stringify(draftPlan),
+            },
+          };
+        }
+        return { ok: true, usage: { inputTokens: 50, outputTokens: 20 }, message: { content: '只读检查完成' } };
+      };
+      return { chat: handleCall, projectChat: handleCall };
+    };
+    npPm = createProjectManager({
+      spaceId: SPACE_ID,
+      groupChat: createGroupChat({ spaceId: SPACE_ID, getProvider: npProv, availabilityOf: async id => id === 'gemini' }),
+      getProvider: npProv,
+      getReviewerProvider: id => id === 'zhipu' ? { projectChat: review } : null,
+      getSpaceMembers: () => ['gemini', 'zhipu', 'openai'],
+      projectAvailabilityOf: async id => ({ available: ['deepseek', 'kimi', 'gemini', 'zhipu'].includes(id) ||
+        (freeDraft && id === 'openai') }),
+      hostConfigMap: { kimi: { model: 'kimi-k3.1-pro' } },
+      appendLog: entry => notices.push(entry.text),
+      workerRegistry: {
+        ...createWorkerRegistry({ codexOptions: { binFinder: () => null } }),
+        getExecutor: (id) => id === 'openai' && freeDraft ? {
+          start: ({ instruction }) => {
+            const next = instruction.includes('当前准备进入第 2/');
+            if (next) nextRoundCodexCalls++;
+            return { result: Promise.resolve({ ok: true, text: JSON.stringify(next ? draftPlan.roundPlan : draftPlan) }), stop: () => {} };
+          },
+        } : null,
+      },
+      onEvent: (ev) => {
+        if (ev.type === 'project-paused') {
+          npPm.resolveAction({ ...ev.action, decision: 'stop' });
+        }
+      },
+      memberDataDir: path.join(root, 'np-data'),
+      lockDir: path.join(root, 'locks'),
+      backupBaseDir: path.join(root, 'backups'),
+      autonomyEventsV2: true,
+    });
+    assert.equal(npPm.bindFolder(projDir).ok, true);
+    const npCard = makeCard({
+      cardId: 'card-np-draft',
+      bindingEpoch: npPm.getMemberBindingEpoch(),
+      maxCalls: 6,
+      maxSpend: [{ unit: 'cny_fen', amount: 50 }],
+      acceptanceReserve: { calls: 0, spend: [] },
+      paidGrants: [
+        ...['drafting', 'planning'].map(purpose => ({ provider: 'deepseek', model: 'deepseek-v4-pro', family: 'deepseek', strength: 'high', purpose, unit: 'cny_fen', maxSpend: 25 })),
+        { provider: 'kimi', model: 'kimi-k3.1-pro', family: 'kimi', strength: 'default', purpose: 'summary', unit: 'cny_fen', maxSpend: 25 },
+      ],
+    });
+    freeDraft = true;
+    const npDraft = await npPm.proposeProject({ text: '两轮排查', kimiSummaryEnabled: true });
+    freeDraft = false;
+    assert.equal(npDraft.ok, true, JSON.stringify(npDraft));
+    const npRun = await npPm.dispatchProject({
+      planId: npDraft.draft.planId,
+      revision: npDraft.draft.revision,
+      testCommand: 'node -e "process.exit(1)"',
+      maxRounds: 2,
+    });
+    assert.equal(npRun.ok, true, JSON.stringify(npRun));
+    await npRun.done;
+    const npState = npPm.getState();
+    assert.equal(npState.activeRun, null);
+    assert.equal(npState.lastRun?.status, 'failed');
+    const unapprovedPaidCalls = { deepSeek: deepSeekCalls, kimi: kimiSummaryCalls };
+    const npApp = npPm.approveDraftingCard({ card: npCard });
+    assert.equal(npApp.ok, true);
+    freeDraft = true;
+    const secondFree = await npPm.proposeProject({ text: '免费两轮排查' });
+    assert.equal(secondFree.ok, true, JSON.stringify(secondFree));
+    const freeRun = await npPm.dispatchProject({
+      planId: secondFree.draft.planId, revision: secondFree.draft.revision, draftingApprovalRef: npApp.approvalRef,
+    });
+    assert.equal(freeRun.ok, true, JSON.stringify(freeRun));
+    await freeRun.done;
+    assert.deepEqual({ ...unapprovedPaidCalls, subscriptionRound2: nextRoundCodexCalls },
+      { deepSeek: 0, kimi: 0, subscriptionRound2: 1 });
+    assert.equal(readEvents().some(event => event.action === 'run.started' && event.scope.runId === freeRun.runId), false);
+    assert.match(npState.lastRun?.summary || '', /PAID_MODEL_UNAUTHORIZED|未经确认卡授权/);
+    assert.ok(notices.some(text => /Kimi 全库摘要已跳过（PAID_MODEL_UNAUTHORIZED）/.test(text)));
+    freeDraft = false;
+
+    throwKimiSummary = true;
+    const approvedDraft = await npPm.proposeProject({ text: '获准两轮排查', draftingApprovalRef: npApp.approvalRef, kimiSummaryEnabled: true });
+    assert.equal(approvedDraft.ok, true, JSON.stringify(approvedDraft));
+    const approvedRun = await npPm.dispatchProject({ planId: approvedDraft.draft.planId, revision: approvedDraft.draft.revision });
+    assert.equal(approvedRun.ok, true, JSON.stringify(approvedRun));
+    await approvedRun.done;
+    assert.equal(nextRoundDsCalls, 1, '批准后第 2 轮必须实际调用规划并计账');
+    const events = readEvents().filter(e => e.scope.runId === approvedRun.runId);
+    assert.equal(events.filter(e => e.action === 'usage.reserved' && e.host.purpose === 'planning').length, 1);
+    assert.equal(events.filter(e => e.action === 'usage.settled' && e.host.amount > 0).length, 1);
+    assert.equal(kimiSummaryCalls, 1);
+    assert.equal(summaryIntentWasRecorded, true);
+    const summaryReservation = events.find(e => e.action === 'usage.reserved' && e.host.purpose === 'summary');
+    assert.ok(summaryReservation);
+    assert.ok(events.some(e => e.action === 'usage.settled' && e.host.quality === 'unknown' &&
+      e.host.reservationId === summaryReservation.host.reservationId));
+
+  } finally {
+    npPm?.closeMemberStores();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function exerciseR10ChPlainPaths() {
+  const root = makeTempDir('r10-ch-plain-');
+  const records = () => Object.values(JSON.parse(fs.readFileSync(
+    path.join(root, 'spaces', 'casual', 'budgets', 'draft-card-plain-paths.json'), 'utf8'
+  )).reservations);
+  const plan = JSON.stringify({ schemaVersion: 1, title: '计划', tasks: [{
+    id: 't1', title: '检视', providerId: 'gemini', instruction: '读一遍', kind: 'code', capability: 'text', dependsOn: [],
+  }] });
+  let approvedCall = false;
+  const paidCalls = [];
+  const reached = [];
+  const getProvider = id => {
+    if (id === 'gemini') return { chat: async () => ({ ok: true, message: { content: '任务完成' } }) };
+    if (id === 'openai') return {
+      getCliAvailability: async () => ({ available: true }),
+      chatCli: async () => ({ ok: true, message: { content: plan } }),
+    };
+    if (id !== 'deepseek') return null;
+    return { chat: async (messages, options) => {
+      const sys = messages[0].content;
+      const folder = sys.includes('候选文件夹名单');
+      const purpose = folder ? 'drafting' : sys.includes('首轮') ? 'review' : sys.includes('总结') ? 'summary' : 'drafting';
+      paidCalls.push(folder ? 'folder' : purpose);
+      if (approvedCall) {
+        assert.ok(records().some(rec => rec.status === 'intended' && rec.purpose === purpose &&
+          rec.maxInputTokens === budgetApi().estimatePromptInputTokens(messages) && rec.maxOutputTokens === options.maxTokens));
+      }
+      return {
+        ok: true, usage: { inputTokens: 140, outputTokens: 40 },
+        message: { content: folder ? '{"found":false,"primary":null,"alternatives":[],"message":"没有匹配"}' :
+          purpose === 'drafting' ? plan : purpose === 'review' ?
+            '{"reviews":[{"taskId":"t1","verdict":"pass","reason":"完成"}]}' : '最终总结' },
+      };
+    } };
+  };
+  const availabilityOf = async id => ({ available: ['openai', 'deepseek', 'gemini'].includes(id) });
+  const leader = createLeader({
+    spaceId: 'casual', getProvider, autonomyEventsV2: true, autonomyDataDir: root,
+    groupChat: createGroupChat({ spaceId: 'casual', getProvider, availabilityOf }),
+    availabilityOf,
+    projectAvailabilityOf: availabilityOf,
+    config: { preferences: { code: ['gemini'] } },
+    scanCandidateFolders: () => {
+      reached.push('folder');
+      return { candidates: [{ id: 'cand-1', displayPath: '/fixture', markers: ['README'] }] };
+    },
+    onEvent: event => {
+      if (event.type === 'plan-update' && ['reviewing', 'summarizing'].includes(event.planRun?.phase)) {
+        if (reached.at(-1) !== event.planRun.phase) reached.push(event.planRun.phase);
+      }
+    },
+  });
+  try {
+    const paid = { providerId: 'deepseek', skipFolderSearch: true };
+    const first = await leader.propose({ ...paid, text: '付费起草' });
+    const free = await leader.propose({ text: '订阅起草', providerId: 'openai', skipFolderSearch: true });
+    assert.equal(free.ok, true, JSON.stringify(free));
+    const revision = await leader.propose({ ...paid, text: '付费修订', baseRevision: free.draft.revision });
+    const deniedScan = await leader.propose({ ...paid, text: '找文件夹', skipFolderSearch: false, forceFolderSearch: true });
+    const dispatch = async draft => {
+      const run = await leader.dispatch({ ...paid, planId: draft.planId, revision: draft.revision });
+      assert.equal(run.ok, true, JSON.stringify(run));
+      await run.done;
+      return leader.getState().lastPlanRun;
+    };
+    const deniedRun = await dispatch(free.draft);
+    assert.deepEqual(reached, ['folder', 'reviewing', 'summarizing']);
+    assert.equal(paidCalls.length, 0, JSON.stringify(paidCalls));
+    assert.equal(first.error, 'PAID_DRAFTING_UNAUTHORIZED');
+    assert.equal(revision.error, 'PAID_DRAFTING_UNAUTHORIZED');
+    assert.equal(deniedScan.error, 'RUN_BUDGET_REQUIRED');
+    assert.equal(deniedRun.review.errorCode, 'RUN_BUDGET_REQUIRED');
+    assert.match(deniedRun.summary, /RUN_BUDGET_REQUIRED/);
+
+    const card = makeCard({
+      spaceId: 'casual', cardId: 'card-plain-paths', bindingEpoch: 0, maxCalls: 4,
+      acceptanceReserve: { calls: 0, spend: [] },
+      paidGrants: ['drafting', 'review', 'summary'].map(purpose => ({
+        provider: 'deepseek', model: 'deepseek-v4-pro', family: 'deepseek', strength: 'high', purpose, unit: 'cny_fen', maxSpend: 30,
+      })),
+    });
+    const approval = leader.approveDraftingCard({ card });
+    assert.equal(approval.ok, true);
+    approvedCall = true;
+    const authorized = { ...paid, draftingApprovalRef: approval.approvalRef };
+    assert.equal((await leader.propose({ ...authorized, text: '批准找文件夹', skipFolderSearch: false, forceFolderSearch: true })).ok, true);
+    const hostDraft = await leader.propose({ ...authorized, text: '批准起草' });
+    assert.equal(hostDraft.ok, true, JSON.stringify(hostDraft));
+    await dispatch(hostDraft.draft);
+    assert.deepEqual(paidCalls, ['folder', 'drafting', 'review', 'summary']);
+    assert.deepEqual(records().map(rec => rec.purpose), ['drafting', 'drafting', 'review', 'summary']);
+    assert.ok(records().every(rec => rec.status === 'settled' && rec.settledAmount > 0));
+  } finally {
+    leader.closeMemberStores();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
 
 async function runR10BudgetTests(test) {
   await test('R10-C 次数先尽、必需验收保留额只计一次及本地测试计零调用', async () => {
@@ -1041,7 +1313,112 @@ async function runR10BudgetTests(test) {
       assert.equal(leaderDsCalls, 1);
       assert.ok(Number.isSafeInteger(leaderMaxTokens[0]) && leaderMaxTokens[0] > 0);
       leaderInst.closeMemberStores();
+
     } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  await test('R10-CG ① 普通起草长历史摘要须获宿主批准并先计账，失败也结算', async () => {
+    const root = makeTempDir('r10-cg-summary-');
+    const budgetFile = path.join(root, 'spaces', SPACE_ID, 'budgets', 'draft-card-summary.json');
+    const readRecords = () => Object.values(JSON.parse(fs.readFileSync(budgetFile, 'utf8')).reservations);
+    let summaryCalls = 0;
+    let failSummary = false;
+    let checkedBeforeSend = false;
+    const getProvider = id => {
+      if (id === 'openai') return { chatCli: async () => ({ ok: true, message: { content: JSON.stringify({
+        schemaVersion: 1, title: '普通计划', tasks: [{ id: 't1', title: '任务', providerId: 'deepseek',
+          instruction: '完成', kind: 'code', capability: 'text', dependsOn: [] }],
+      }) } }) };
+      if (id !== 'deepseek') return null;
+      return { chat: async (messages, opts) => {
+        summaryCalls++;
+        if (!fs.existsSync(budgetFile)) return { ok: true, message: { content: '短摘要' } };
+        const rec = readRecords().find(r => r.model === 'deepseek-flash' && r.status === 'intended');
+        checkedBeforeSend = Boolean(rec && rec.maxOutputTokens === opts.maxTokens && opts.maxTokens === 1024 &&
+          rec.maxInputTokens === budgetApi().estimatePromptInputTokens(messages));
+        if (failSummary) throw new Error('fake summary failure');
+        return { ok: true, usage: { inputTokens: 100, outputTokens: 10 }, message: { content: '短摘要' } };
+      } };
+    };
+    const context = createContextManager({ getProvider });
+    const leader = createLeader({
+      spaceId: SPACE_ID, getProvider, autonomyEventsV2: true, autonomyDataDir: root,
+      groupChat: createGroupChat({ spaceId: SPACE_ID, getProvider, availabilityOf: async () => true }),
+      availabilityOf: async id => ({ available: id === 'openai' || id === 'deepseek' }),
+      projectAvailabilityOf: async id => ({ available: id === 'openai' || id === 'deepseek' }),
+      contextManager: { prepareContext: opts => context.prepareContext({
+        ...opts, existingSummary: null,
+        maxInputBytes: Buffer.byteLength(opts.systemPrompt) + 6000,
+        history: [{ role: 'user', seq: 1, content: 'x'.repeat(3000) }, { role: 'user', seq: 2, content: 'recent' }],
+      }) },
+    });
+    try {
+      const opts = { providerId: 'openai', skipFolderSearch: true };
+      assert.equal((await leader.propose({ ...opts, text: '起草第一版' })).ok, true);
+      const denied = await leader.propose({ ...opts, text: '更新草案', paidGrants: [{ model: 'deepseek-flash' }] });
+      assert.equal(summaryCalls, 0, '未批准不得发摘要请求');
+      assert.equal(denied.error, 'INPUT_TOO_LONG');
+      assert.match(denied.detail, /内容过长/);
+
+      const card = makeCard({ cardId: 'card-summary', bindingEpoch: 0, maxCalls: 4,
+        acceptanceReserve: { calls: 0, spend: [] },
+        paidGrants: [{ provider: 'deepseek', model: 'deepseek-flash', family: 'deepseek', strength: 'high',
+          purpose: 'drafting', unit: 'cny_fen', maxSpend: 100 }],
+      });
+      const approval = leader.approveDraftingCard({ card });
+      assert.equal(approval.ok, true);
+      const revise = () => leader.propose({ ...opts, text: '更新草案', draftingApprovalRef: approval.approvalRef });
+      assert.equal((await revise()).ok, true);
+      assert.equal(summaryCalls, 1);
+      assert.equal(checkedBeforeSend, true);
+      assert.ok(readRecords().some(r => r.model === 'deepseek-flash' && r.status === 'settled' && r.settledAmount > 0));
+      failSummary = true;
+      assert.equal((await revise()).error, 'INPUT_TOO_LONG');
+      assert.equal(summaryCalls, 2);
+      assert.ok(readRecords().some(r => r.model === 'deepseek-flash' && r.status === 'settled' && r.settledQuality === 'unknown'));
+    } finally {
+      leader.closeMemberStores();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  await test('R10-CH ①②④⑤ 七条负责人路径无批准零付费请求，批准路径记账，免费草案进入第 2 轮', async () => {
+    const results = await Promise.allSettled([exerciseR10ChPlainPaths(), exerciseR10ChProjectPaths()]);
+    const failures = results.filter(result => result.status === 'rejected').map(result => result.reason);
+    if (failures.length) throw new AggregateError(failures, '负责人路径回归失败');
+  });
+
+  await test('R10-CG ③ 两个锁回收者交错时保留新锁，覆盖空白、半写和完整锁', async () => {
+    const root = makeTempDir('r10-cg-lock-');
+    const card = makeCard();
+    const originalRename = fs.renameSync;
+    try {
+      for (const [index, stale] of ['', '{"pid":', '{"pid":10001,"token":"dead"}'].entries()) {
+        const runId = `lock-race-${index}`;
+        const ledger = budgetApi().openBudgetLedger({ dataDir: root, spaceId: SPACE_ID, runId, bindingEpoch: 1, card,
+          isPidAlive: pid => pid !== 10001, lockTimeoutMs: 30, staleEmptyLockGraceMs: 0 });
+        const lockPath = path.join(root, 'spaces', SPACE_ID, 'budgets', `${runId}.lock`);
+        fs.writeFileSync(lockPath, stale);
+        const live = JSON.stringify({ pid: process.pid, token: `live-${index}` });
+        let interleaved = false;
+        fs.renameSync = (src, dst) => {
+          if (!interleaved && src === lockPath) {
+            // 另一个回收者先移走旧锁，新持有者已取得同名锁。
+            interleaved = true;
+            originalRename(src, `${src}.other-reclaimer`);
+            fs.writeFileSync(src, live, { flag: 'wx' });
+          }
+          return originalRename(src, dst);
+        };
+        await assert.rejects(ledger.recordLocalTest({ testId: 'blocked' }), { code: 'LOCK_BUSY' });
+        assert.equal(interleaved, true);
+        assert.equal(fs.readFileSync(lockPath, 'utf8'), live);
+        assert.equal(ledger.getSnapshot().localTests.length, 0);
+      }
+    } finally {
+      fs.renameSync = originalRename;
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
@@ -1049,7 +1426,7 @@ async function runR10BudgetTests(test) {
   await test('R10-CF P2-2 锁文件所有者 PID 安全回收、全入口共用锁与崩溃后从 v2 事实补齐且不重复写', async () => {
     const root = makeTempDir('r10-cf-p22-');
     try {
-      const { openBudgetLedger } = budgetApi();
+      const { openBudgetLedger, estimateCallCostBound } = budgetApi();
       const card = makeCard({
         cardId: 'card-p22',
         bindingEpoch: 1,
@@ -1070,7 +1447,7 @@ async function runR10BudgetTests(test) {
         isPidAlive: (pid) => pid !== 999991,
       });
       const recDead = await ledgerDead.reserve({
-        reservationId: 'dead-1', purpose: 'review', provider: 'deepseek', model: 'deepseek-v4-pro',
+        reservationId: 'dead-1', purpose: 'review', provider: 'deepseek', model: 'deepseek-v4-pro', strength: 'high',
       });
       assert.equal(recDead.ok, true);
 
@@ -1082,7 +1459,7 @@ async function runR10BudgetTests(test) {
         lockTimeoutMs: 60,
       });
       await assert.rejects(() => ledgerAlive.reserve({
-        reservationId: 'alive-1', purpose: 'review', provider: 'deepseek', model: 'deepseek-v4-pro',
+        reservationId: 'alive-1', purpose: 'review', provider: 'deepseek', model: 'deepseek-v4-pro', strength: 'high',
       }), (err) => err && (err.code === 'LOCK_BUSY' || err.code === 'EEXIST'));
       assert.equal(fs.existsSync(aliveLockPath), true, '存活进程持有的锁不得被误删');
 
@@ -1090,7 +1467,7 @@ async function runR10BudgetTests(test) {
       const ledgerSync = openBudgetLedger({ dataDir: root, spaceId: SPACE_ID, runId: 'run-lock-sync', bindingEpoch: 1, card });
       const [ltRes, rRes, recRes] = await Promise.all([
         ledgerSync.recordLocalTest({ testId: 'lt-1', durationMs: 50, passed: true }),
-        ledgerSync.reserve({ reservationId: 'sync-1', purpose: 'review', provider: 'deepseek', model: 'deepseek-v4-pro' }),
+        ledgerSync.reserve({ reservationId: 'sync-1', purpose: 'review', provider: 'deepseek', model: 'deepseek-v4-pro', strength: 'high' }),
         ledgerSync.reconcileOnRestart(),
       ]);
       assert.equal(ltRes.ok, true);
@@ -1104,9 +1481,10 @@ async function runR10BudgetTests(test) {
       const v2Store = openTestAutonomyStore(root);
       const runIdGap = 'run-v2-gap';
       const runScope = { spaceId: SPACE_ID, bindingEpoch: 1, runId: runIdGap, round: null, taskId: null, attempt: null };
+      const gapBound = estimateCallCostBound({ provider: 'deepseek', model: 'deepseek-v4-pro', strength: 'high' });
       const reqPayload = {
         reservationId: 'gap-1', purpose: 'review', provider: 'deepseek', model: 'deepseek-v4-pro',
-        family: 'deepseek', strength: 'high', unit: 'cny_fen', upperBoundAmount: 10, paid: true, isAcceptance: false,
+        family: 'deepseek', strength: 'high', unit: gapBound.unit, upperBoundAmount: gapBound.upperBoundAmount, paid: true, isAcceptance: false,
       };
       const crypto = require('node:crypto');
       const { canonicalize } = require('../project/member-events');
@@ -1125,27 +1503,91 @@ async function runR10BudgetTests(test) {
       });
       const eventsCountBefore = v2Store.read().events.length;
 
+      const gapCard = makeCard({
+        maxCalls: 5, acceptanceReserve: { calls: 0, spend: [] },
+        paidGrants: [{ ...card.paidGrants[0], maxSpend: gapBound.upperBoundAmount }],
+      });
       const ledgerGap = openBudgetLedger({
-        dataDir: root, spaceId: SPACE_ID, runId: runIdGap, bindingEpoch: 1, card, autonomyStore: v2Store,
+        dataDir: root, spaceId: SPACE_ID, runId: runIdGap, bindingEpoch: 1, card: gapCard, autonomyStore: v2Store,
       });
       const recon = await ledgerGap.reconcileOnRestart();
       assert.equal(recon.inFlightIntended.length, 1);
       assert.equal(recon.inFlightIntended[0].reservationId, 'gap-1');
       assert.equal(recon.inFlightIntended[0].doNotResend, true);
+      assert.equal(recon.inFlightIntended[0].upperBoundAmount, null);
+      assert.equal(recon.unknownHeldByUnit.cny_fen, 100);
+      const blocked = await ledgerGap.reserve({ ...reqPayload, reservationId: 'gap-next' });
+      assert.equal(blocked.ok, false);
+      assert.equal(blocked.error, 'SPEND_RECOVERY_NEEDS_OWNER');
 
       // 重试同笔 reserve / markIntended 不产生重复 v2 事实
       const retryReserve = await ledgerGap.reserve({
-        reservationId: 'gap-1', purpose: 'review', provider: 'deepseek', model: 'deepseek-v4-pro',
+        reservationId: 'gap-1', purpose: 'review', provider: 'deepseek', model: 'deepseek-v4-pro', strength: 'high',
       });
       assert.equal(retryReserve.ok, true);
       assert.equal(retryReserve.repeated, true);
+      assert.equal(retryReserve.reservation.grantIndex, 0);
+      assert.equal((await ledgerGap.reserve({ ...reqPayload, reservationId: 'gap-still-held' })).error, 'SPEND_RECOVERY_NEEDS_OWNER');
       const retryIntended = await ledgerGap.markIntended('gap-1', { effectId: 'eff-gap-1' });
       assert.equal(retryIntended.ok, true);
       assert.equal(retryIntended.repeated, true);
       assert.equal(v2Store.read().events.length, eventsCountBefore, '重试已恢复事实绝不可产生重复事件');
+      assert.equal((await ledgerGap.settle('gap-1', { callId: 'gap-call', amount: 1, unit: 'cny_fen', quality: 'reported' })).ok, true);
+      assert.equal((await ledgerGap.reserve({ ...reqPayload, reservationId: 'gap-grant-spent' })).error, 'PAID_GRANT_EXCEEDED');
+      assert.equal((await ledgerGap.reserve({ ...reqPayload, reservationId: 'gap-after-settlement', maxInputTokens: 1, maxOutputTokens: 1 })).ok, true);
 
       v2Store.close();
     } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  await test('R10-CH ③ v2 已知结算解除占满并恢复授权用量，未知结算继续占满', async () => {
+    const root = makeTempDir('r10-ch-recovery-');
+    const store = openTestAutonomyStore(root);
+    try {
+      const request = { provider: 'deepseek', model: 'deepseek-v4-pro', strength: 'high',
+        purpose: 'planning', maxInputTokens: 1, maxOutputTokens: 1000 };
+      const card = makeCard({
+        maxCalls: 12, acceptanceReserve: { calls: 0, spend: [] },
+        paidGrants: [{ provider: request.provider, model: request.model, strength: request.strength,
+          purpose: request.purpose, family: 'deepseek', unit: 'cny_fen', maxSpend: 2 }],
+      });
+      for (const [name, amount, quality] of [['known', 1, 'reported'], ['unknown', null, 'unknown'], ['overage', 3, 'reported']]) {
+        const runId = `recovery-${name}`;
+        const open = () => budgetApi().openBudgetLedger({
+          dataDir: root, spaceId: SPACE_ID, runId, bindingEpoch: 1, card, autonomyStore: store,
+        });
+        const ledger = open();
+        const reservationId = `original-${name}`;
+        assert.equal((await ledger.reserve({ ...request, maxOutputTokens: 2000, reservationId })).ok, true);
+        assert.equal((await ledger.markIntended(reservationId)).ok, true);
+        assert.equal((await ledger.settle(reservationId, { callId: `receipt-${name}`, amount, quality })).ok, true);
+        fs.unlinkSync(path.join(root, 'spaces', SPACE_ID, 'budgets', `${runId}.json`));
+
+        const recovered = open();
+        if (name === 'known') {
+          const exceedsGrant = await recovered.reserve({
+            ...request, maxOutputTokens: 2000, reservationId: 'first-after-recovery',
+          });
+          assert.equal(exceedsGrant.error, 'PAID_GRANT_EXCEEDED', '第一次同步账本时就要计入已核实金额');
+        }
+        await recovered.reconcileOnRestart();
+        await recovered.reconcileOnRestart();
+        const snapshot = recovered.getSnapshot();
+        assert.equal(snapshot.callsUsed, 1);
+        assert.equal(snapshot.unknownHeldByUnit.cny_fen, amount === null ? 100 : 0);
+        assert.equal(snapshot.spendTotalsByUnit.cny_fen, amount ?? 0);
+        const next = () => recovered.reserve({ ...request, reservationId: `next-${name}` });
+        if (name === 'known') {
+          assert.equal((await next()).ok, true);
+          assert.equal((await recovered.reserve({ ...request, reservationId: 'one-too-many' })).error, 'PAID_GRANT_EXCEEDED');
+        } else {
+          assert.equal((await next()).error, amount === null ? 'SPEND_RECOVERY_NEEDS_OWNER' : 'SPEND_OVERAGE_NEEDS_OWNER');
+        }
+      }
+    } finally {
+      store.close();
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
@@ -1167,7 +1609,7 @@ async function runR10BudgetTests(test) {
       // 1) 调用方伪造 paid=false / unit=calls / upperBoundAmount=0 → 宿主按模型重算为 paid=true, cny_fen, >0
       const spoofed = await ledger.reserve({
         reservationId: 'p23-1', purpose: 'review', provider: 'deepseek', model: 'deepseek-v4-pro',
-        family: 'openai', paid: false, unit: 'calls', upperBoundAmount: 0,
+        strength: 'high', family: 'openai', paid: false, unit: 'calls', upperBoundAmount: 0, channelHardLimit: 0,
       });
       assert.equal(spoofed.ok, true);
       assert.equal(spoofed.reservation.paid, true);
@@ -1190,7 +1632,7 @@ async function runR10BudgetTests(test) {
       assert.equal(wrongUnit.ok, false);
       assert.equal(wrongUnit.error, 'UNIT_MISMATCH');
 
-      // 4) 实报金额高于预留上界（如实报 85 分，上限 100 分）→ 按实报 85 记账（released=0），异文重结被拒，下一笔 20 分被拦截
+      // 4) 超过单笔上界即冻结后续付费，即使总额仍有 15 分可用。
       const overSettle = await ledger.settle('p23-1', {
         callId: 'call-1', outcome: 'ok', amount: 85, unit: 'cny_fen', quality: 'reported',
       });
@@ -1206,10 +1648,17 @@ async function runR10BudgetTests(test) {
 
       const nextOver = await ledger.reserve({
         reservationId: 'p23-2', purpose: 'review', provider: 'deepseek', model: 'deepseek-v4-pro',
-        maxInputTokens: 20000, maxOutputTokens: 16000,
+        strength: 'high', maxInputTokens: 1, maxOutputTokens: 1,
       });
       assert.equal(nextOver.ok, false);
-      assert.equal(nextOver.error, 'SPEND_BUDGET_EXCEEDED');
+      assert.equal(nextOver.error, 'SPEND_OVERAGE_NEEDS_OWNER');
+      assert.equal((await ledger.reserve({ reservationId: 'free-after-overage', provider: 'openai', model: 'codex-cli' })).ok, true);
+      const hostCapped = budgetApi().openBudgetLedger({ dataDir: root, spaceId: SPACE_ID, runId: 'host-capped', bindingEpoch: 1, card,
+        pricingTable: { 'deepseek:deepseek-v4-pro': { paid: true, unit: 'cny_fen', enforceableCap: false, channelHardLimit: 7 } } });
+      const capped = await hostCapped.reserve({ reservationId: 'capped', purpose: 'review', provider: 'deepseek',
+        model: 'deepseek-v4-pro', strength: 'high', channelHardLimit: 0 });
+      assert.equal(capped.ok, true);
+      assert.equal(capped.reservation.upperBoundAmount, 7);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
@@ -1264,7 +1713,7 @@ async function runR10BudgetTests(test) {
       });
       assert.ok(ledger);
       const r = await ledger.reserve({
-        reservationId: 'p24-r1', purpose: 'review', provider: 'deepseek', model: 'deepseek-v4-pro',
+        reservationId: 'p24-r1', purpose: 'review', provider: 'deepseek', model: 'deepseek-v4-pro', strength: 'high',
       });
       assert.equal(r.ok, true);
       assert.equal(evilStoreCalled, false);
@@ -1305,6 +1754,19 @@ async function runR10BudgetTests(test) {
       assert.equal(pm.authorizeAutonomyEvent({ scope: runScope, action: 'plan.amendmentProposed', who: { id: 'leader', role: 'leader' } }), false);
       assert.equal(pm.authorizeAutonomyEvent({ scope: draftScope, action: 'clarification.answered', who: { id: 'project-leader', role: 'owner' } }), false);
       assert.equal(pm.authorizeAutonomyEvent({ scope: { ...runScope, bindingEpoch: epoch + 1 }, action: 'plan.amendmentProposed', who: { id: 'project-leader', role: 'leader' } }), false);
+
+      const card = makeCard({ cardId: 'card-directory-identity', bindingEpoch: epoch });
+      const assertInvalidIdentity = () => {
+        assert.equal(pm.authorizeAutonomyEvent({ scope: runScope, action: 'usage.reserved', who: { id: 'host', role: 'host' } }), false);
+        assert.equal(pm.openRunBudgetLedger({ runId: 'run-stale-directory', card }), null);
+      };
+      const originalDir = path.join(root, 'old-proj');
+      fs.renameSync(projDir, originalDir);
+      assertInvalidIdentity();
+      fs.mkdirSync(projDir);
+      assertInvalidIdentity();
+      fs.rmSync(projDir, { recursive: true });
+      fs.renameSync(originalDir, projDir);
 
       // 解绑目录后全部拒绝
       assert.equal(pm.clearFolder().ok, true);

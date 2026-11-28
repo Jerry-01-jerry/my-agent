@@ -17,6 +17,11 @@ const DEFAULT_OUT_DIR = path.join(ROOT, 'docs', 'bakeoff');
 const { REVIEW_CASES } = require('../bakeoff/cases/review-cases');
 const { COPYWRITING_CASES } = require('../bakeoff/cases/copywriting-cases');
 const { LEADER_CASE } = require('../bakeoff/cases/leader-case');
+const {
+  LEADER_AUTONOMY_CASES,
+  scoreLeaderAutonomyOutput,
+  runOfflineLeaderAutonomySuite,
+} = require('../bakeoff/cases/leader-autonomy');
 
 const providersIndex = require('../providers');
 const envMod = require('../providers/env');
@@ -1340,6 +1345,41 @@ async function runLeaderComparison({
   };
 }
 
+async function runLeaderAutonomySuite({
+  cases = LEADER_AUTONOMY_CASES,
+  outputsByCaseId = null,
+  callLeader = null,
+  env = process.env,
+} = {}) {
+  if (outputsByCaseId || typeof callLeader !== 'function') {
+    return runOfflineLeaderAutonomySuite({
+      cases,
+      ...(outputsByCaseId ? { outputsByCaseId } : {}),
+    });
+  }
+  if (!isBakeoffEnabled(env)) {
+    return {
+      ok: false,
+      skipped: true,
+      error: 'RUN_BAKEOFF_REQUIRED',
+      detail: '真实负责人评测仅在 RUN_BAKEOFF=1 时允许执行，离线模式请传 outputsByCaseId。',
+      results: [],
+    };
+  }
+  const results = [];
+  for (const c of cases) {
+    const output = await callLeader(c);
+    results.push(scoreLeaderAutonomyOutput(c, output));
+  }
+  const passedCount = results.filter((r) => r.passed).length;
+  return {
+    ok: passedCount === results.length,
+    total: results.length,
+    passedCount,
+    results,
+  };
+}
+
 // ── 汇总统计与 Markdown 渲染 ────────────────────────────────────────────────
 
 function summarizeReviewParticipant(entry) {
@@ -2077,6 +2117,10 @@ module.exports = {
   buildLeaderPrompts,
   buildDeepSeekLeaderContextBlock,
   runLeaderComparison,
+  LEADER_AUTONOMY_CASES,
+  scoreLeaderAutonomyOutput,
+  runOfflineLeaderAutonomySuite,
+  runLeaderAutonomySuite,
   summarizeReviewParticipant,
   renderMarkdownReport,
   buildReviewParticipants,

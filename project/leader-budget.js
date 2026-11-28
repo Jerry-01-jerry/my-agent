@@ -218,44 +218,87 @@ function readJsonOrNull(filePath) {
   }
 }
 
-function tryReclaimStaleLock(lockFilePath, { isPidAlive, staleEmptyLockGraceMs }) {
-  let raw = '';
-  let stat;
+function hasActiveLockReclaimer(lockFilePath, ownDir = null) {
+  const prefix = `${path.basename(lockFilePath)}.reclaim-`;
+  const dir = path.dirname(lockFilePath);
+  return fs.readdirSync(dir).some(name => {
+    if (!name.startsWith(prefix)) return false;
+    const reclaimDir = path.join(dir, name);
+    if (reclaimDir === ownDir) return false;
+    const restorePath = path.join(reclaimDir, 'restore');
+    if (fs.existsSync(restorePath)) return !restoreParkedLock(restorePath, lockFilePath, reclaimDir);
+    if (defaultIsPidAlive(Number(name.slice(prefix.length).split('-')[0]))) return true;
+    // A reclaimer may have exited immediately after parking the lock. Restore it for normal stale checks.
+    return !restoreParkedLock(path.join(reclaimDir, 'lock'), lockFilePath, reclaimDir);
+  });
+}
+
+function restoreParkedLock(parkedPath, lockFilePath, reclaimDir) {
   try {
-    stat = fs.lstatSync(lockFilePath);
-    raw = fs.readFileSync(lockFilePath, 'utf8');
+    fs.linkSync(parkedPath, lockFilePath);
+    fs.unlinkSync(parkedPath);
   } catch (err) {
-    if (err && err.code === 'ENOENT') return true;
-    return false;
+    if (err.code !== 'ENOENT') return false;
   }
+  try { fs.rmdirSync(reclaimDir); } catch (_) {}
+  return true;
+}
 
-  let parsed = null;
+function readLockSnapshot(lockPath) {
+  const fd = fs.openSync(lockPath, 'r');
   try {
-    parsed = raw.trim() ? JSON.parse(raw) : null;
-  } catch (_) {
-    parsed = null;
+    const stat = fs.fstatSync(fd);
+    const raw = fs.readFileSync(fd);
+    let owner = null;
+    try { owner = JSON.parse(raw.toString('utf8')); } catch (_) {}
+    return { stat, raw, owner };
+  } finally {
+    fs.closeSync(fd);
   }
+}
 
-  if (parsed && Number.isInteger(parsed.pid) && parsed.pid > 0) {
-    if (isPidAlive(parsed.pid)) {
-      return false; // Owner process is still alive: never reclaim.
-    }
-  } else {
-    // Empty or half-written lock: only reclaim after grace window.
-    if (stat && (Date.now() - stat.mtimeMs) < staleEmptyLockGraceMs) {
+async function tryReclaimStaleLock(lockFilePath, { isPidAlive, staleEmptyLockGraceMs }, deadline) {
+  // Announce the recovery before sampling the lock. A competing reclaimer backs off.
+  const reclaimDir = fs.mkdtempSync(`${lockFilePath}.reclaim-${process.pid}-`);
+  const parkedPath = path.join(reclaimDir, 'lock');
+  try {
+    if (hasActiveLockReclaimer(lockFilePath, reclaimDir)) return false;
+    const before = readLockSnapshot(lockFilePath);
+    // Older writers could leave a truncated JSON record with a complete PID field.
+    const partialPid = /^\s*\{\s*"pid"\s*:\s*(\d+)\s*[,}]/.exec(before.raw.toString('utf8'))?.[1];
+    const pid = before.owner?.pid ?? Number(partialPid);
+    if (Number.isInteger(pid) && pid > 0) {
+      if (isPidAlive(pid)) return false;
+    } else if (Date.now() - before.stat.mtimeMs < staleEmptyLockGraceMs) {
       return false;
     }
-  }
 
-  const reclaimPath = `${lockFilePath}.reclaim-${randomUUID()}`;
-  try {
-    fs.renameSync(lockFilePath, reclaimPath);
-    try { fs.unlinkSync(reclaimPath); } catch (_) {}
+    fs.renameSync(lockFilePath, parkedPath);
+    const after = readLockSnapshot(parkedPath);
+    if (!after.raw.equals(before.raw) || after.stat.dev !== before.stat.dev || after.stat.ino !== before.stat.ino) {
+      // Restoring by link preserves any lock already at the original path.
+      const restorePath = path.join(reclaimDir, 'restore');
+      fs.renameSync(parkedPath, restorePath);
+      while (!restoreParkedLock(restorePath, lockFilePath, reclaimDir) && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 5));
+      }
+      return false;
+    }
+    fs.unlinkSync(parkedPath);
     return true;
   } catch (err) {
     if (err && err.code === 'ENOENT') return true;
     return false;
+  } finally {
+    // Keep the parked inode if restoration failed.
+    try { fs.rmdirSync(reclaimDir); } catch (_) {}
   }
+}
+
+function releaseLedgerLock(lockFilePath, lockToken) {
+  try {
+    if (readLockSnapshot(lockFilePath).owner?.token === lockToken) fs.unlinkSync(lockFilePath);
+  } catch (_) {}
 }
 
 async function withLedgerLock(lockKey, lockFilePath, fn, {
@@ -274,42 +317,39 @@ async function withLedgerLock(lockKey, lockFilePath, fn, {
 
   const lockToken = randomUUID();
   let acquired = false;
+  const pendingPath = `${lockFilePath}.pending-${lockToken}`;
   const deadline = Date.now() + Math.max(10, lockTimeoutMs);
   try {
-    while (!acquired) {
-      try {
-        const fd = fs.openSync(lockFilePath, 'wx', 0o600);
+    const fd = fs.openSync(pendingPath, 'wx', 0o600);
+    try {
+      fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, acquiredAt: now(), token: lockToken }) + '\n', 'utf8');
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    while (true) {
+      if (!hasActiveLockReclaimer(lockFilePath)) {
+        if (acquired) break;
         try {
-          fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, acquiredAt: now(), token: lockToken }) + '\n', 'utf8');
-          fs.fsyncSync(fd);
-        } finally {
-          fs.closeSync(fd);
+          // Publish only complete locks, without replacing the current owner.
+          fs.linkSync(pendingPath, lockFilePath);
+          acquired = true;
+          continue;
+        } catch (err) {
+          if (err.code !== 'EEXIST') throw err;
+          if (await tryReclaimStaleLock(lockFilePath, { isPidAlive, staleEmptyLockGraceMs }, deadline)) continue;
         }
-        acquired = true;
-      } catch (err) {
-        if (err && err.code === 'EEXIST') {
-          const reclaimed = tryReclaimStaleLock(lockFilePath, { isPidAlive, staleEmptyLockGraceMs });
-          if (reclaimed) continue;
-          if (Date.now() < deadline) {
-            await new Promise((r) => setTimeout(r, 5));
-            continue;
-          }
-          throw Object.assign(new Error('LEDGER_LOCK_BUSY'), { code: 'LOCK_BUSY' });
-        }
-        throw err;
+      } else if (acquired) {
+        releaseLedgerLock(lockFilePath, lockToken);
+        acquired = false;
       }
+      if (Date.now() >= deadline) throw Object.assign(new Error('LEDGER_LOCK_BUSY'), { code: 'LOCK_BUSY' });
+      await new Promise((r) => setTimeout(r, 5));
     }
     return await fn();
   } finally {
-    if (acquired) {
-      try {
-        const curRaw = fs.readFileSync(lockFilePath, 'utf8');
-        const cur = curRaw.trim() ? JSON.parse(curRaw) : null;
-        if (cur && cur.token === lockToken) {
-          fs.unlinkSync(lockFilePath);
-        }
-      } catch (_) {}
-    }
+    try { fs.unlinkSync(pendingPath); } catch (_) {}
+    if (acquired) releaseLedgerLock(lockFilePath, lockToken);
     releaseQueue();
     if (inProcessLocks.get(lockKey) === current) {
       inProcessLocks.delete(lockKey);
@@ -345,10 +385,10 @@ function estimateCallCostBound({
   maxTurns = 1,
   messages = null,
   promptText = null,
-  channelHardLimit = null,
   pricingTable = DEFAULT_PRICING_TABLE,
 } = {}) {
   const entry = lookupPricing(provider, model, pricingTable);
+  const { channelHardLimit } = entry;
   const hasChannelHardLimit = Number.isSafeInteger(channelHardLimit) && channelHardLimit >= 0;
   const derivedInput = (messages !== null || typeof promptText === 'string')
     ? estimatePromptInputTokens(messages !== null ? messages : promptText)
@@ -484,6 +524,11 @@ function buildCardBudget({
   };
 }
 
+function matchesSpendGrant(grant, { provider, model, family, strength, purpose, unit }) {
+  return grant && grant.provider === provider && grant.model === model && grant.family === family
+    && grant.strength === strength && grant.purpose === purpose && grant.unit === unit;
+}
+
 function checkPaidAuthorization({
   provider,
   model,
@@ -503,11 +548,7 @@ function checkPaidAuthorization({
   let sawMatchingGrant = false;
   for (let i = 0; i < grants.length; i++) {
     const g = grants[i];
-    if (!g || typeof g !== 'object') continue;
-    if (g.provider !== provider || g.model !== model || g.family !== family
-      || g.strength !== strength || g.purpose !== purpose || g.unit !== unit) {
-      continue;
-    }
+    if (!matchesSpendGrant(g, { provider, model, family, strength, purpose, unit })) continue;
     sawMatchingGrant = true;
     const alreadyUsed = usedByGrantIndex.get(i) ?? 0;
     if (alreadyUsed + upperBoundAmount <= g.maxSpend) {
@@ -537,7 +578,6 @@ function authorizeDraftingCall({
   maxOutputTokens = DEFAULT_DRAFTING_MAX_OUTPUT_TOKENS,
   messages = null,
   promptText = null,
-  channelHardLimit = null,
   paidGrants = [],
   draftingBudget = null,
   pricingTable = DEFAULT_PRICING_TABLE,
@@ -553,7 +593,6 @@ function authorizeDraftingCall({
     messages,
     promptText,
     maxTurns: 1,
-    channelHardLimit,
     pricingTable,
   });
   if (!bound.ok) return bound;
@@ -645,7 +684,7 @@ function createDraftingApprovalStore({
   const byApprovalSha = new Map();
   const byCardId = new Map();
 
-  function buildFreeDefaultLedger(runId, bindingEpoch) {
+  function buildFreeDefaultLedger(runId, bindingEpoch, maxCalls = 1) {
     const freeCard = freezeAutonomyCard({
       cardId: runId,
       cardVersion: 2,
@@ -655,10 +694,10 @@ function createDraftingApprovalStore({
       spaceId,
       bindingEpoch,
       modeRevision: 0,
-      goal: '默认免费/订阅只读起草',
+      goal: '默认免费/订阅负责人调用',
       acceptanceIds: ['draft'],
       testFingerprint: '0'.repeat(64),
-      risks: ['仅允许零增量费用起草'],
+      risks: ['仅允许零增量费用调用'],
       deadline: new Date(now() + 24 * 3600 * 1000).toISOString(),
       roundLeader: { provider: 'openai', model: 'codex-cli', family: 'openai', settingsRevision: 1, round: 0 },
       scopePolicy: { paths: ['.'], acceptanceIds: ['draft'], capabilities: ['projectRead'], quality: 'balanced' },
@@ -666,14 +705,14 @@ function createDraftingApprovalStore({
         role: 'leader',
         selected: { memberId: 'openai', provider: 'openai', model: 'codex-cli', family: 'openai', strength: 'default', quotaSource: 'ChatGPT Plus 订阅', paid: false },
         alternatives: [],
-        selectionReason: '免费/订阅默认起草',
+        selectionReason: '免费/订阅默认负责人',
         deviationReason: null,
       }],
       referenceSnapshotRef: { kind: 'reference-snapshot', sha256: '0'.repeat(64) },
       budget: {
-        estimatedCalls: 1,
+        estimatedCalls: maxCalls,
         estimatedSpend: [{ unit: 'calls', amount: 0 }],
-        maxCalls: 1,
+        maxCalls,
         maxSpend: [{ unit: 'calls', amount: 0 }],
         acceptanceReserve: { calls: 0, spend: [] },
         estimateRevision: PRICING_REVISION,
@@ -682,8 +721,8 @@ function createDraftingApprovalStore({
       paidGrants: [],
       collaboration: { mode: 'auto', source: 'default', memberIds: [], discussionMaxCalls: 0 },
       alternatives: null,
-      assumptions: ['默认免费起草'],
-      decompositionReason: '只读起草',
+      assumptions: ['默认免费或订阅额度'],
+      decompositionReason: '负责人只读起草或规划',
       clarificationRef: null,
     }).card;
     const rootDir = typeof dataDir === 'function' ? dataDir() : dataDir;
@@ -751,7 +790,9 @@ function createDraftingApprovalStore({
       runId: ledgerRunId,
       bindingEpoch: currentEpoch,
       card: frozen.card,
-      autonomyStore: null,
+      autonomyStore,
+      approvalRef,
+      recordV2: false,
       spendHistoryStore: getSpendHistoryStore(),
       pricingTable,
       now,
@@ -812,6 +853,7 @@ function createDraftingApprovalStore({
       card: entry.card,
       cardRef: entry.cardRef,
       approvalRef: entry.approvalRef,
+      ledgerRunId: entry.ledgerRunId,
       ledger: entry.ledger,
     };
   }
@@ -832,6 +874,8 @@ function summarizeLedgerState(state, card) {
   let callsInFlight = 0;
   let acceptanceCallsConsumed = 0;
   let unknownSpendCount = 0;
+  let hasRecoveryHold = false;
+  let hasOverage = false;
   const spendTotalsByUnit = {};
   const inFlightSpendByUnit = {};
   const unknownHeldByUnit = {};
@@ -847,32 +891,40 @@ function summarizeLedgerState(state, card) {
 
   for (const r of Object.values(state.reservations || {})) {
     if (!r || r.status === 'aborted_unsent') continue;
+    const inFlight = r.status === 'reserved' || r.status === 'intended';
+    const unknown = r.status === 'settled' && r.settledQuality === 'unknown';
+    const recoveryHold = r.recoveredFromV2 || (r.unknownRecoveryHold && (inFlight || unknown));
+    hasRecoveryHold ||= Boolean(recoveryHold);
+    hasOverage ||= r.overageAmount > 0 || r.recoveredOverage === true;
+    if (inFlight) callsInFlight += 1;
+    else if (r.status === 'settled') callsUsed += 1;
+    if (unknown || recoveryHold) unknownSpendCount += 1;
+    if (r.isAcceptance) acceptanceCallsConsumed += 1;
+    if (r.recoveredFromV2) {
+      if (r.status === 'settled' && !unknown) {
+        spendTotalsByUnit[r.unit] = (spendTotalsByUnit[r.unit] ?? 0) + r.settledAmount;
+      }
+      continue;
+    }
     if (r.status === 'reserved' || r.status === 'intended') {
-      callsInFlight += 1;
       inFlightSpendByUnit[r.unit] = (inFlightSpendByUnit[r.unit] ?? 0) + r.upperBoundAmount;
       if (r.isAcceptance) {
-        acceptanceCallsConsumed += 1;
         acceptanceSpendConsumedByUnit[r.unit] = (acceptanceSpendConsumedByUnit[r.unit] ?? 0) + r.upperBoundAmount;
       }
-      if (Number.isSafeInteger(r.grantIndex) && r.grantIndex >= 0) {
-        usedByGrantIndex.set(r.grantIndex, (usedByGrantIndex.get(r.grantIndex) ?? 0) + r.upperBoundAmount);
-      }
     } else if (r.status === 'settled') {
-      callsUsed += 1;
       const effective = r.settledQuality === 'unknown' ? r.upperBoundAmount : r.settledAmount;
       if (r.settledQuality === 'unknown') {
-        unknownSpendCount += 1;
         unknownHeldByUnit[r.unit] = (unknownHeldByUnit[r.unit] ?? 0) + r.upperBoundAmount;
       } else {
         spendTotalsByUnit[r.unit] = (spendTotalsByUnit[r.unit] ?? 0) + r.settledAmount;
       }
       if (r.isAcceptance) {
-        acceptanceCallsConsumed += 1;
         acceptanceSpendConsumedByUnit[r.unit] = (acceptanceSpendConsumedByUnit[r.unit] ?? 0) + effective;
       }
-      if (Number.isSafeInteger(r.grantIndex) && r.grantIndex >= 0) {
-        usedByGrantIndex.set(r.grantIndex, (usedByGrantIndex.get(r.grantIndex) ?? 0) + effective);
-      }
+    }
+    const charged = inFlight || unknown ? r.upperBoundAmount : r.settledAmount;
+    for (const index of r.recoveredGrantIndexes || [r.grantIndex]) {
+      if (Number.isSafeInteger(index) && index >= 0) usedByGrantIndex.set(index, (usedByGrantIndex.get(index) ?? 0) + charged);
     }
   }
 
@@ -884,6 +936,10 @@ function summarizeLedgerState(state, card) {
 
   const remainingSpendByUnit = {};
   for (const [unit, limit] of maxSpendMap.entries()) {
+    if (hasRecoveryHold) {
+      const used = spendTotalsByUnit[unit] + inFlightSpendByUnit[unit];
+      unknownHeldByUnit[unit] = Math.max(unknownHeldByUnit[unit], limit - used);
+    }
     const usedAndHeld = (spendTotalsByUnit[unit] ?? 0) + (unknownHeldByUnit[unit] ?? 0) + (inFlightSpendByUnit[unit] ?? 0);
     const remainingReserve = Math.max(0, (reserveSpendMap.get(unit) ?? 0) - (acceptanceSpendConsumedByUnit[unit] ?? 0));
     remainingSpendByUnit[unit] = {
@@ -901,6 +957,8 @@ function summarizeLedgerState(state, card) {
     maxSpendMap,
     reserveSpendMap,
     usedByGrantIndex,
+    hasRecoveryHold,
+    hasOverage,
     callsDrafted,
     callsUsed,
     callsInFlight,
@@ -927,9 +985,12 @@ function openBudgetLedger({
   dataDir,
   spaceId,
   runId,
+  ledgerRunId = runId,
   bindingEpoch = 0,
   card,
   autonomyStore = null,
+  approvalRef = null,
+  recordV2 = Boolean(autonomyStore),
   spendHistoryStore = null,
   pricingTable = DEFAULT_PRICING_TABLE,
   now = Date.now,
@@ -940,7 +1001,7 @@ function openBudgetLedger({
   if (typeof dataDir !== 'string' || !spaceId || !runId || !card || card.cardVersion !== 2) {
     throw Object.assign(new Error('INVALID_LEDGER_OPTIONS'), { code: 'INVALID_LEDGER_OPTIONS' });
   }
-  const safeRunId = String(runId).replace(/[^A-Za-z0-9_.-]/g, '_');
+  const safeRunId = String(ledgerRunId).replace(/[^A-Za-z0-9_.-]/g, '_');
   const budgetsDir = ensureSpaceSubdir(dataDir, spaceId, 'budgets');
   const ledgerPath = path.join(budgetsDir, `${safeRunId}.json`);
   const lockFilePath = path.join(budgetsDir, `${safeRunId}.lock`);
@@ -950,13 +1011,13 @@ function openBudgetLedger({
 
   function loadOrInitState() {
     const existing = readJsonOrNull(ledgerPath);
-    if (existing && existing.schemaVersion === 1 && existing.runId === runId) {
+    if (existing && existing.schemaVersion === 1 && existing.runId === ledgerRunId) {
       return existing;
     }
     return {
       schemaVersion: 1,
       spaceId,
-      runId,
+      runId: ledgerRunId,
       bindingEpoch,
       cardId: card.cardId,
       reservations: {},
@@ -973,9 +1034,56 @@ function openBudgetLedger({
   function readCommittedRunV2Events() {
     if (!autonomyStore || typeof autonomyStore.read !== 'function') return [];
     const { events } = autonomyStore.read();
-    return (Array.isArray(events) ? events : []).filter((e) => (
-      e && e.scope && e.scope.spaceId === spaceId && e.scope.bindingEpoch === bindingEpoch && e.scope.runId === runId
+    const scopedEvents = (Array.isArray(events) ? events : []).filter((e) => (
+      e?.scope?.spaceId === spaceId && e.scope.bindingEpoch === bindingEpoch
     ));
+    const runIds = new Set([runId]);
+    if (approvalRef) {
+      for (const e of scopedEvents) {
+        if (e.action === 'run.started' && e.host.approvalRef.sha256 === approvalRef.sha256) runIds.add(e.scope.runId);
+      }
+    }
+    return scopedEvents.filter(e => runIds.has(e.scope.runId));
+  }
+
+  function restoreGrantIndexes(record) {
+    if (!record.paid) return [];
+    // The journal hash proves request details, but older facts omit the selected index.
+    // If several grants could have been charged, debit each candidate conservatively.
+    return card.paidGrants.flatMap((grant, index) => (
+      matchesSpendGrant(grant, record) && record.upperBoundAmount <= grant.maxSpend ? [index] : []
+    ));
+  }
+
+  function restoreSettledReservation(rec, intendedEvent) {
+    const upperBoundAmount = rec.settledAmount + rec.released;
+    const grants = card.paidGrants.map((grant, index) => ({ grant, index }))
+      .filter(({ grant }) => grant.purpose === rec.purpose && grant.unit === rec.unit);
+    const subjectMatches = grants.filter(({ grant: { provider, model } }) =>
+      hashRef('effect-subject', { reservationId: rec.reservationId, provider, model }).sha256 === intendedEvent.host.subjectRef.sha256);
+    const candidates = subjectMatches.length ? subjectMatches : grants;
+    let verifiedDetails = null;
+    for (const { grant: { provider, model, family, strength } } of candidates) {
+      for (const isAcceptance of [false, true]) {
+        const details = { provider, model, family, strength, upperBoundAmount, paid: true, isAcceptance };
+        const candidate = { reservationId: rec.reservationId, purpose: rec.purpose, unit: rec.unit, ...details };
+        if (hashRef('usage-reservation', candidate).sha256 === rec.reservationRefSha256) verifiedDetails = details;
+      }
+      if (verifiedDetails) break;
+    }
+    if (verifiedDetails) {
+      Object.assign(rec, verifiedDetails);
+      rec.recoveredGrantIndexes = restoreGrantIndexes(rec);
+    } else {
+      // A journal-only record does not reveal which bucket was used. Debit every compatible
+      // grant. A positive settlement with no release and a matching paid subject may be an overage.
+      rec.recoveredGrantIndexes = candidates.map(({ index }) => index);
+      rec.recoveredOverage = rec.released === 0 && rec.settledAmount > 0 && subjectMatches.length > 0;
+    }
+    rec.grantIndex = rec.recoveredGrantIndexes[0] ?? -1;
+    rec.digest = rec.reservationRefSha256;
+    rec.recoveredFromV2 = false;
+    rec.unknownRecoveryHold = false;
   }
 
   function syncFromAutonomyEvents(state) {
@@ -983,12 +1091,11 @@ function openBudgetLedger({
     if (!events.length) return false;
     let changed = false;
 
-    const eventById = new Map(events.map((e) => [e.host.eventId, e]));
     const reservedByResId = new Map();
     const intendedByResEventId = new Map();
     const intendedByEffectId = new Map();
     const resolvedByEffectId = new Map();
-    const settledByResId = new Map();
+    const settledByResEventId = new Map();
 
     for (const ev of events) {
       if (ev.action === 'usage.reserved' && ev.host?.reservationId) {
@@ -998,16 +1105,15 @@ function openBudgetLedger({
         if (ev.causationId) intendedByResEventId.set(ev.causationId, ev);
       } else if (ev.action === 'effect.resolved' && ev.host?.effectId) {
         resolvedByEffectId.set(ev.host.effectId, ev);
-      } else if (ev.action === 'usage.settled' && ev.host?.reservationId) {
-        settledByResId.set(ev.host.reservationId, ev);
+      } else if (ev.action === 'usage.settled' && ev.causationId) {
+        const previous = settledByResEventId.get(ev.causationId);
+        if (!previous || previous.host.quality === 'unknown') settledByResEventId.set(ev.causationId, ev);
       }
     }
 
     for (const [resId, revEv] of reservedByResId.entries()) {
       let rec = state.reservations[resId];
       if (!rec) {
-        const settledEv = settledByResId.get(resId);
-        const fallbackUnit = settledEv?.host?.unit || card.budget.maxSpend[0]?.unit || 'calls';
         rec = {
           reservationId: resId,
           digest: null,
@@ -1018,9 +1124,9 @@ function openBudgetLedger({
           model: 'unknown',
           family: 'unknown',
           strength: 'default',
-          unit: fallbackUnit,
-          upperBoundAmount: 0,
-          paid: false,
+          unit: null,
+          upperBoundAmount: null,
+          paid: null,
           isAcceptance: false,
           grantIndex: -1,
           round: null,
@@ -1037,6 +1143,7 @@ function openBudgetLedger({
           released: 0,
           settlementDigest: null,
           recoveredFromV2: true,
+          unknownRecoveryHold: true,
           createdAt: Date.parse(revEv.host.recordedAt) || now(),
           updatedAt: now(),
         };
@@ -1047,12 +1154,31 @@ function openBudgetLedger({
         changed = true;
       }
 
+      if (rec.recoveredFromV2 && rec.upperBoundAmount !== null) {
+        // Normalize placeholders written by older recovery to an explicit unknown.
+        rec.upperBoundAmount = null;
+        rec.paid = null;
+        if (rec.status !== 'settled') rec.unit = null;
+        rec.unknownRecoveryHold = true;
+        changed = true;
+      }
+      if (!rec.recoveredFromV2 && rec.paid && rec.grantIndex === -1) {
+        const indexes = restoreGrantIndexes(rec);
+        rec.grantIndex = indexes[0] ?? -1;
+        rec.recoveredGrantIndexes = indexes;
+        rec.recoveredFromV2 = indexes.length === 0;
+        rec.unknownRecoveryHold = true;
+        rec.overageAmount = rec.settledAmount === null ? 0 : Math.max(0, rec.settledAmount - rec.upperBoundAmount);
+        changed = true;
+      }
+
       const intEv = intendedByResEventId.get(revEv.host.eventId)
         || (rec.effectId ? intendedByEffectId.get(rec.effectId) : null);
       if (intEv && rec.status === 'reserved') {
         rec.status = 'intended';
         rec.effectId = intEv.host.effectId;
         rec.intendedEventId = intEv.host.eventId;
+        rec.round = intEv.scope.round;
         rec.doNotResend = true;
         rec.updatedAt = now();
         changed = true;
@@ -1065,8 +1191,11 @@ function openBudgetLedger({
         changed = true;
       }
 
-      const setEv = settledByResId.get(resId);
-      if (setEv && rec.status !== 'settled') {
+      const settled = settledByResEventId.get(revEv.host.eventId);
+      const setEv = settled?.host.reservationId === resId && intEv?.host.kind === 'model_call' &&
+        (rec.unit === null || rec.unit === settled.host.unit) ? settled : null;
+      const knownSettlement = setEv && setEv.host.quality !== 'unknown' && setEv.host.amount !== null && setEv.host.callId !== null;
+      if (setEv && (rec.status === 'intended' || (rec.status === 'settled' && rec.settledQuality === 'unknown' && knownSettlement))) {
         const outcomeVal = reslEv ? reslEv.host.outcome : (rec.outcome || 'ok');
         rec.status = 'settled';
         rec.callId = setEv.host.callId ?? null;
@@ -1075,6 +1204,9 @@ function openBudgetLedger({
         rec.settledAmount = setEv.host.amount;
         rec.settledQuality = setEv.host.quality;
         rec.released = setEv.host.released;
+        if (rec.upperBoundAmount !== null && rec.settledAmount !== null) {
+          rec.overageAmount = Math.max(0, rec.settledAmount - rec.upperBoundAmount);
+        }
         rec.settledEventId = setEv.host.eventId;
         rec.settlementDigest = hashRef('settlement', {
           reservationId: resId,
@@ -1087,8 +1219,12 @@ function openBudgetLedger({
         rec.updatedAt = now();
         changed = true;
       }
+      if (knownSettlement && rec.recoveredFromV2 && rec.settledEventId === setEv.host.eventId) {
+        restoreSettledReservation(rec, intEv);
+        rec.updatedAt = now();
+        changed = true;
+      }
     }
-    void eventById;
     return changed;
   }
 
@@ -1107,7 +1243,6 @@ function openBudgetLedger({
       maxTurns = 1,
       messages = null,
       promptText = null,
-      channelHardLimit = null,
       isAcceptance = false,
       round = null,
     } = request;
@@ -1127,7 +1262,6 @@ function openBudgetLedger({
       maxTurns,
       messages,
       promptText,
-      channelHardLimit,
       pricingTable,
     });
     if (!bound.ok) return bound;
@@ -1150,6 +1284,11 @@ function openBudgetLedger({
             if (synced) saveState(state);
             return { ok: false, error: 'RESERVATION_CONFLICT', detail: `预留键 ${reservationId} 内容冲突。` };
           }
+          const recoveredGrantIndexes = restoreGrantIndexes(digestPayload);
+          if (paid && recoveredGrantIndexes.length === 0) {
+            if (synced) saveState(state);
+            return { ok: false, error: 'SPEND_RECOVERY_NEEDS_OWNER', detail: '无法恢复确认卡的原付费授权。' };
+          }
           Object.assign(prev, {
             digest,
             reservationRefSha256: digest,
@@ -1159,8 +1298,14 @@ function openBudgetLedger({
             strength,
             unit,
             upperBoundAmount,
+            maxInputTokens: bound.maxInputTokens,
+            maxOutputTokens: bound.maxOutputTokens,
             paid: Boolean(paid),
             isAcceptance: Boolean(isAcceptance),
+            grantIndex: recoveredGrantIndexes[0] ?? -1,
+            recoveredGrantIndexes,
+            overageAmount: prev.settledAmount === null ? 0 : Math.max(0, prev.settledAmount - upperBoundAmount),
+            unknownRecoveryHold: Boolean(paid),
             recoveredFromV2: false,
             updatedAt: now(),
           });
@@ -1175,6 +1320,18 @@ function openBudgetLedger({
       }
 
       const summary = summarizeLedgerState(state, card);
+
+      if (approvalRef && Date.parse(card.deadline) <= now()) {
+        if (synced) saveState(state);
+        return { ok: false, error: 'APPROVAL_EXPIRED', detail: '确认卡已过期。' };
+      }
+
+      if (paid && (summary.hasOverage || summary.hasRecoveryHold)) {
+        if (synced) saveState(state);
+        return summary.hasOverage
+          ? { ok: false, error: 'SPEND_OVERAGE_NEEDS_OWNER', detail: '单笔实报已超出预留上界，需要老板处理后才能继续付费。' }
+          : { ok: false, error: 'SPEND_RECOVERY_NEEDS_OWNER', detail: '补回的费用金额未知，已占满卡上额度，请先结算或由老板处理。' };
+      }
 
       // Fail closed on paid calls without approved paidGrants before call-count/unit checks.
       if (paid && (!Array.isArray(card.paidGrants) || card.paidGrants.length === 0)) {
@@ -1227,7 +1384,7 @@ function openBudgetLedger({
       }
 
       let reservedEventId = null;
-      if (autonomyStore) {
+      if (recordV2) {
         const existingReserved = readCommittedRunV2Events().find(
           (e) => e.action === 'usage.reserved' && e.host?.reservationId === reservationId
         );
@@ -1302,7 +1459,7 @@ function openBudgetLedger({
         if (synced) saveState(state);
         return { ok: true, repeated: true, reservation: structuredClone(rec) };
       }
-      if (rec.status !== 'reserved') {
+      if (rec.status !== 'reserved' || rec.recoveredFromV2 || rec.unknownRecoveryHold) {
         if (synced) saveState(state);
         return { ok: false, error: 'INVALID_RESERVATION_STATE' };
       }
@@ -1310,7 +1467,7 @@ function openBudgetLedger({
       const targetRound = round !== null ? round : rec.round;
       const scope = targetRound !== null ? { ...runScope, round: targetRound } : runScope;
       let intendedEventId = null;
-      if (autonomyStore) {
+      if (recordV2) {
         const existingInt = readCommittedRunV2Events().find(
           (e) => e.action === 'effect.intended'
             && (e.host?.effectId === effectId || (rec.reservedEventId && e.causationId === rec.reservedEventId))
@@ -1392,6 +1549,10 @@ function openBudgetLedger({
         return { ok: false, error: 'RESERVATION_NOT_FOUND' };
       }
 
+      if (rec.recoveredFromV2 && rec.status !== 'settled') {
+        if (synced) saveState(state);
+        return { ok: false, error: 'SPEND_RECOVERY_NEEDS_OWNER', detail: '请先核对原预留及其结算单位。' };
+      }
       if (unit !== null && unit !== undefined && unit !== rec.unit) {
         if (synced) saveState(state);
         return { ok: false, error: 'UNIT_MISMATCH', detail: `结算单位 ${unit} 与预留单位 ${rec.unit} 不一致。` };
@@ -1445,7 +1606,7 @@ function openBudgetLedger({
 
       let resolvedEventId = rec.resolvedEventId || null;
       let settledEventId = rec.settledEventId || null;
-      if (autonomyStore) {
+      if (recordV2) {
         const committed = readCommittedRunV2Events();
         if (rec.effectId) {
           const existingResolved = committed.find(
