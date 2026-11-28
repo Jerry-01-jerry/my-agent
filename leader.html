@@ -245,13 +245,8 @@
   <div id="project-bar">
     <button type="button" id="choose-folder-btn" class="small-btn">选择项目文件夹</button>
     <span id="project-folder-badge">未绑定项目（普通派工模式）</span>
-    <label for="leader-collab-mode-select" style="font-size:12px;color:#8a8f98;margin-left:auto;">协作模式：</label>
-    <select id="leader-collab-mode-select" aria-label="项目协作模式" style="display:none">
-      <option value="auto">自动</option>
-      <option value="group">群聊协作</option>
-      <option value="independent">各自独立</option>
-    </select>
-    <button type="button" id="clear-folder-btn" class="small-btn" style="display:none">退出项目模式</button>
+    <span id="leader-binding-note" class="proj-pill" style="display:none"></span>
+    <button type="button" id="clear-folder-btn" class="small-btn" style="display:none;margin-left:auto;">退出项目模式</button>
   </div>
 
   <main>
@@ -296,6 +291,37 @@
         <div id="plan-issues" class="issues-box" style="display:none"></div>
         <div id="quota-warnings-box" class="quota-warn-box" style="display:none"></div>
 
+        <div id="leader-drafting-card" class="action-banner" style="display:none">
+          <div id="leader-drafting-title" style="font-weight:600;"></div>
+          <div id="leader-drafting-meta" style="white-space:pre-wrap;"></div>
+          <div class="proj-row">
+            <button type="button" id="leader-drafting-approve-btn" class="primary-btn" style="height:30px;font-size:12px;">批准付费起草/讨论</button>
+            <button type="button" id="leader-drafting-reject-btn" class="small-btn" style="height:30px;">拒绝</button>
+          </div>
+        </div>
+
+        <div id="leader-clarification-card" class="proj-section" style="display:none">
+          <div id="leader-clarification-title" style="font-weight:600;color:#e7ecf5;">方向澄清（1–3 题）</div>
+          <div id="leader-clarification-questions" style="display:flex;flex-direction:column;gap:8px;"></div>
+          <div class="proj-row">
+            <button type="button" id="leader-clarification-submit-btn" class="primary-btn" style="height:30px;font-size:12px;">确认所选方向</button>
+            <button type="button" id="leader-clarification-skip-btn" class="small-btn" style="height:30px;">跳过，按推荐项继续</button>
+          </div>
+        </div>
+
+        <div id="leader-independent-card" class="proj-section" style="display:none">
+          <div id="leader-indep-title" style="font-weight:600;color:#e7ecf5;"></div>
+          <div id="leader-indep-meta" class="task-sub" style="white-space:pre-wrap;"></div>
+          <div id="leader-indep-notes-notice" class="notice-box" style="display:none"></div>
+          <details id="leader-indep-details" hidden>
+            <summary>技术假设与折叠细节（默认收起）</summary>
+            <div id="leader-indep-details-text" class="diff-pre"></div>
+          </details>
+          <div class="proj-row">
+            <button type="button" id="leader-indep-confirm-btn" class="primary-btn" style="height:30px;font-size:12px;">确认独立并行出多份方案</button>
+          </div>
+        </div>
+
         <div id="project-confirm-card" class="proj-section" style="display:none">
           <div class="proj-row">
             <span id="proj-write-mode-pill" class="proj-pill warn">写入为事后拦截</span>
@@ -305,6 +331,12 @@
             <span id="proj-isolation-pill" class="proj-pill">检测测试隔离中…</span>
             <span id="proj-reviewer-pill" class="proj-pill">独立复核：Kimi → Qoder → 豆包 → DeepSeek Pro → CodeBuddy → 智谱 → Kiro → Copilot</span>
           </div>
+          <div id="proj-notes-notice" class="notice-box" style="display:none"></div>
+          <div id="proj-selection-meta" class="task-sub" style="display:none;white-space:pre-wrap;"></div>
+          <details id="proj-collapsible-details" hidden>
+            <summary>技术假设与折叠细节（默认收起）</summary>
+            <div id="proj-collapsible-details-text" class="diff-pre"></div>
+          </details>
           <div class="proj-field">
             <label for="proj-goal-input">项目目标（修改后 revision 递增）：</label>
             <input type="text" id="proj-goal-input" />
@@ -361,6 +393,7 @@
         <div id="project-action-banner" class="action-banner" style="display:none">
           <div id="project-action-title" style="font-weight:600;"></div>
           <div id="project-action-detail" style="white-space:pre-wrap;"></div>
+          <div id="project-action-candidates" class="proj-row" style="display:none;flex-direction:column;align-items:stretch;gap:6px;"></div>
           <details id="project-action-plan-delta" hidden>
             <summary>查看计划差额</summary>
             <div id="project-action-plan-delta-text" style="white-space:pre-wrap;"></div>
@@ -402,7 +435,13 @@
   <footer>
     <div id="status-hint" role="status"></div>
     <div id="composer">
+      <select id="leader-collab-mode-select" aria-label="项目协作模式" title="项目协作模式" style="display:none;height:38px;border-radius:8px;background:#1f2226;color:#e8e8ea;border:1px solid #33373d;padding:0 8px;font-size:12px;">
+        <option value="auto">自动（默认）</option>
+        <option value="group">群聊协作</option>
+        <option value="independent">各自独立</option>
+      </select>
       <textarea id="box" placeholder="输入任务目标，或针对当前草案提出修改意见…（Shift + Enter 换行）"></textarea>
+      <button type="button" id="discuss-btn" class="small-btn" style="display:none;height:48px;padding:0 14px;">发送讨论</button>
       <button type="button" id="propose-btn" class="primary-btn">生成计划</button>
     </div>
   </footer>
@@ -522,10 +561,33 @@
   const undoRoundBtn = document.getElementById('undo-round-btn');
 
   const leaderSpaceBadge = document.getElementById('leader-space-badge');
+  const leaderBindingNote = document.getElementById('leader-binding-note');
   const leaderResetBtn = document.getElementById('leader-reset-btn');
   const quotaWarningsBox = document.getElementById('quota-warnings-box');
   const leaderModelBadge = document.getElementById('leader-model-badge');
   const leaderModelSelect = document.getElementById('leader-model-select');
+  const leaderDraftingCard = document.getElementById('leader-drafting-card');
+  const leaderDraftingTitle = document.getElementById('leader-drafting-title');
+  const leaderDraftingMeta = document.getElementById('leader-drafting-meta');
+  const leaderDraftingApproveBtn = document.getElementById('leader-drafting-approve-btn');
+  const leaderDraftingRejectBtn = document.getElementById('leader-drafting-reject-btn');
+  const leaderClarificationCard = document.getElementById('leader-clarification-card');
+  const leaderClarificationTitle = document.getElementById('leader-clarification-title');
+  const leaderClarificationQuestions = document.getElementById('leader-clarification-questions');
+  const leaderClarificationSubmitBtn = document.getElementById('leader-clarification-submit-btn');
+  const leaderClarificationSkipBtn = document.getElementById('leader-clarification-skip-btn');
+  const leaderIndependentCard = document.getElementById('leader-independent-card');
+  const leaderIndepTitle = document.getElementById('leader-indep-title');
+  const leaderIndepMeta = document.getElementById('leader-indep-meta');
+  const leaderIndepNotesNotice = document.getElementById('leader-indep-notes-notice');
+  const leaderIndepDetails = document.getElementById('leader-indep-details');
+  const leaderIndepDetailsText = document.getElementById('leader-indep-details-text');
+  const leaderIndepConfirmBtn = document.getElementById('leader-indep-confirm-btn');
+  const projNotesNotice = document.getElementById('proj-notes-notice');
+  const projSelectionMeta = document.getElementById('proj-selection-meta');
+  const projCollapsibleDetails = document.getElementById('proj-collapsible-details');
+  const projCollapsibleDetailsText = document.getElementById('proj-collapsible-details-text');
+  const projectActionCandidates = document.getElementById('project-action-candidates');
   const recheckBtn = document.getElementById('recheck-btn');
   const leaderLogEl = document.getElementById('leader-log');
   const planEmptyEl = document.getElementById('plan-empty');
@@ -551,6 +613,7 @@
   const stopBtn = document.getElementById('stop-btn');
   const statusHint = document.getElementById('status-hint');
   const box = document.getElementById('box');
+  const discussBtn = document.getElementById('discuss-btn');
   const proposeBtn = document.getElementById('propose-btn');
 
   let currentSpaceId = 'casual';
@@ -561,6 +624,12 @@
   let quotaSnapshot = null;
   let leaderMemberView = null;
   let leaderMemberBindingEpoch = null;
+  let autonomyEventsV2 = false;
+  let leaderBinding = null;
+  let lastHydratedIndepKey = '';
+  let lastClarificationId = '';
+  let lastPlanDeltaKey = '';
+  const clarificationSelectionState = new Map();
 
   let stateLoaded = false;
   let lastEventSeq = 0;
@@ -716,6 +785,20 @@
     leaderSpaceBadge.textContent = isCasual ? '闲聊（不绑目录）' : `项目群：${currentSpaceName}`;
     leaderSpaceBadge.title =
       currentBindingWarning || (isCasual ? '当前为闲聊空间（不绑定项目目录）' : `当前所属项目群：${currentSpaceName}`);
+    if (leaderBindingNote) {
+      const pendingLeader = projectState?.activeRun?.pendingRoundLeader;
+      if (pendingLeader && pendingLeader.providerId) {
+        leaderBindingNote.style.display = 'inline-block';
+        leaderBindingNote.className = 'proj-pill warn';
+        leaderBindingNote.textContent = `下轮切换负责人：${label(pendingLeader.providerId)}（第 ${pendingLeader.effectiveRound} 轮生效）`;
+      } else if (leaderBinding && leaderBinding.providerId && leaderBinding.providerId !== 'auto') {
+        leaderBindingNote.style.display = 'inline-block';
+        leaderBindingNote.className = 'proj-pill';
+        leaderBindingNote.textContent = `已绑定：${label(leaderBinding.providerId)}`;
+      } else {
+        leaderBindingNote.style.display = 'none';
+      }
+    }
     const f = projectState && projectState.selectedFolder;
     const running = Boolean(projectState && (projectState.activeRun || projectState.activeDraft));
     if (f) {
@@ -803,6 +886,18 @@
         text.style.whiteSpace = 'pre-wrap';
         text.textContent = [change.reason, change.whereWrong && `哪里错了：${change.whereWrong}`,
           change.newPlan && `新计划：${change.newPlan}`].filter(Boolean).join('\n');
+        details.append(summary, text);
+        card.appendChild(details);
+      }
+      for (const rejected of (projRun.collapsibleDetails?.rejectedPlanChanges || []).filter(item => item.round === rd.round)) {
+        const details = document.createElement('details');
+        const summary = document.createElement('summary');
+        summary.textContent = `被驳回的调整建议 · ${rejected.error || 'REJECTED'}`;
+        const text = document.createElement('div');
+        text.className = 'task-sub';
+        text.style.whiteSpace = 'pre-wrap';
+        text.textContent = [rejected.detail, rejected.reason && `原因：${rejected.reason}`,
+          rejected.ts && `时间：${rejected.ts}`].filter(Boolean).join('\n');
         details.append(summary, text);
         card.appendChild(details);
       }
@@ -985,9 +1080,153 @@
       `残余风险：${qs.residualRisk || '发布后你自己运行项目代码，这一步不在沙盒里。'}`;
   }
 
+  function formatCollapsibleDetailsText(cd) {
+    if (!cd || typeof cd !== 'object') return '';
+    const lines = [];
+    if (cd.decompositionReason) lines.push(`拆解依据：${cd.decompositionReason}`);
+    if (Array.isArray(cd.assumptions) && cd.assumptions.length > 0) {
+      lines.push('隐含假设：\n' + cd.assumptions.map((a) => `• ${a}`).join('\n'));
+    }
+    if (Array.isArray(cd.clarificationSummary) && cd.clarificationSummary.length > 0) {
+      lines.push('方向澄清记录：\n' + cd.clarificationSummary.map((s) => `• ${s}`).join('\n'));
+    }
+    if (Array.isArray(cd.existingSolutions) && cd.existingSolutions.length > 0) {
+      lines.push('已有方案/结论：\n' + cd.existingSolutions.map((s) => `• ${typeof s === 'string' ? s : JSON.stringify(s)}`).join('\n'));
+    }
+    if (Array.isArray(cd.planChanges) && cd.planChanges.length > 0) {
+      lines.push('轮间计划调整：\n' + cd.planChanges.map((c) => `• 第 ${c.round} 轮 v${c.revision}: ${c.reason || ''}`).join('\n'));
+    }
+    if (Array.isArray(cd.rejectedPlanChanges) && cd.rejectedPlanChanges.length > 0) {
+      lines.push('被驳回调整：\n' + cd.rejectedPlanChanges.map((r) => `• 第 ${r.round} 轮 ${r.error || ''}: ${r.detail || ''}`).join('\n'));
+    }
+    return lines.join('\n\n');
+  }
+
+  function renderLeaderAutonomyCards() {
+    const pdCard = projectState?.pendingDraftingCard || null;
+    if (leaderDraftingCard) {
+      if (pdCard) {
+        leaderDraftingCard.style.display = 'flex';
+        leaderDraftingTitle.textContent = `付费起草/讨论授权确认卡（${pdCard.purpose || 'drafting'} · ${pdCard.provider || ''}）`;
+        const spendArr = pdCard.budget?.maxSpend || [];
+        const spendTxt = spendArr.length ? spendArr.map((s) => `${s.amount} ${s.unit}`).join('、') : '按实扣费';
+        leaderDraftingMeta.textContent = [
+          `模型：${pdCard.provider || ''} / ${pdCard.model || ''}${pdCard.quotaSource ? `（额度来源：${pdCard.quotaSource}）` : ''}`,
+          `上限：最多 ${pdCard.budget?.maxCalls ?? '-'} 次调用 ｜ 费用上限：${spendTxt}`,
+          `有效期至：${pdCard.deadline || '-'}`,
+          pdCard.selectionReason ? `选型理由：${pdCard.selectionReason}` : '',
+        ].filter(Boolean).join('\n');
+        leaderDraftingApproveBtn.disabled = actionBusy;
+        leaderDraftingRejectBtn.disabled = actionBusy;
+      } else {
+        leaderDraftingCard.style.display = 'none';
+      }
+    }
+
+    const clarify = projectState?.pendingClarification || null;
+    if (leaderClarificationCard) {
+      if (clarify && Array.isArray(clarify.clarification?.questions) && clarify.clarification.questions.length > 0) {
+        leaderClarificationCard.style.display = 'flex';
+        leaderClarificationTitle.textContent = `方向澄清（${clarify.clarification.questions.length} 题）：${clarify.goal || ''}`;
+        if (lastClarificationId !== clarify.requirementId) {
+          lastClarificationId = clarify.requirementId;
+          clarificationSelectionState.clear();
+          for (const q of clarify.clarification.questions) {
+            const rec = (q.options || []).find((o) => o.recommended) || (q.options || [])[0];
+            if (rec) clarificationSelectionState.set(q.id, rec.id);
+          }
+        }
+        leaderClarificationQuestions.textContent = '';
+        for (const q of clarify.clarification.questions) {
+          const qWrap = document.createElement('div');
+          qWrap.className = 'round-card';
+          const qPrompt = document.createElement('div');
+          qPrompt.style.fontWeight = '600';
+          qPrompt.textContent = q.prompt || '';
+          qWrap.appendChild(qPrompt);
+          for (const opt of q.options || []) {
+            const optLabel = document.createElement('label');
+            optLabel.style.display = 'flex';
+            optLabel.style.alignItems = 'center';
+            optLabel.style.gap = '6px';
+            optLabel.style.cursor = 'pointer';
+            const radio = document.createElement('input');
+            radio.type = 'radio';
+            radio.name = `leader-clarify-${clarify.requirementId}-${q.id}`;
+            radio.value = opt.id;
+            radio.checked = clarificationSelectionState.get(q.id) === opt.id;
+            radio.disabled = actionBusy;
+            radio.addEventListener('change', () => {
+              clarificationSelectionState.set(q.id, opt.id);
+            });
+            const txt = document.createElement('span');
+            txt.textContent = `${opt.label}${opt.recommended ? '（推荐）' : ''}`;
+            optLabel.append(radio, txt);
+            qWrap.appendChild(optLabel);
+          }
+          leaderClarificationQuestions.appendChild(qWrap);
+        }
+        leaderClarificationSubmitBtn.disabled = actionBusy;
+        leaderClarificationSkipBtn.disabled = actionBusy;
+      } else {
+        lastClarificationId = '';
+        leaderClarificationCard.style.display = 'none';
+      }
+    }
+
+    const indep = projectState?.independentDraft || null;
+    if (leaderIndependentCard) {
+      if (indep && isProjectMode()) {
+        leaderIndependentCard.style.display = 'flex';
+        leaderIndepTitle.textContent = `各自独立模式确认卡（${indep.planId} · rev ${indep.revision} · 共 ${indep.count} 份独立实现）`;
+        const perCandLines = (indep.perCandidate || []).map((c, idx) => {
+          const sel = (indep.selections || [])[idx] || {};
+          const qSrc = c.quotaSource || sel.quotaSource || sel.selected?.quotaSource || '';
+          const sReason = c.selectionReason || sel.selectionReason || '';
+          const cCalls = c.calls ?? c.estimatedCalls ?? '-';
+          return `  - 候选 ${idx + 1}: ${c.memberId} / ${c.model} · 约 ${cCalls} 次调用${qSrc ? ` · 额度来源：${qSrc}` : ''}${sReason ? ` · 理由：${sReason}` : ''}`;
+        });
+        const baselineCalls = indep.singleBaseline?.calls ?? indep.singleBaseline?.estimatedCalls ?? '-';
+        const cmpCalls = indep.comparisonAndReviewEstimate?.calls ?? 0;
+        const totalCalls = indep.totalEstimate?.calls ?? indep.totalEstimate?.estimatedCalls ?? '-';
+        leaderIndepMeta.textContent = [
+          `目标：${indep.goal || ''}`,
+          `测试命令：${indep.testCommand || '待填写'}`,
+          `费用提示：${indep.multiplierNotice || `同规格约 ${indep.count} 倍额度`}`,
+          `单份基准：约 ${baselineCalls} 次调用 ｜ 对照/复核估算：${cmpCalls} 次调用 ｜ 合计：约 ${totalCalls} 次调用`,
+          ...perCandLines,
+        ].filter(Boolean).join('\n');
+        if (indep.projectNotesNotice) {
+          leaderIndepNotesNotice.style.display = 'block';
+          leaderIndepNotesNotice.textContent = indep.projectNotesNotice;
+        } else {
+          leaderIndepNotesNotice.style.display = 'none';
+        }
+        const detailsText = formatCollapsibleDetailsText(indep.collapsibleDetails);
+        const indepKey = `${indep.planId}:${indep.revision}`;
+        if (lastHydratedIndepKey !== indepKey) {
+          lastHydratedIndepKey = indepKey;
+          leaderIndepDetails.open = false;
+        }
+        if (detailsText) {
+          leaderIndepDetails.hidden = false;
+          leaderIndepDetailsText.textContent = detailsText;
+        } else {
+          leaderIndepDetails.hidden = true;
+          leaderIndepDetails.open = false;
+        }
+        leaderIndepConfirmBtn.disabled = actionBusy || Boolean(projectState?.activeRun);
+      } else {
+        lastHydratedIndepKey = '';
+        leaderIndependentCard.style.display = 'none';
+      }
+    }
+  }
+
   function renderPlanPanel() {
     renderProjectBar();
     renderFolderSuggestionCard();
+    renderLeaderAutonomyCards();
     if (!isProjectMode() && projQoderSandboxPanel) projQoderSandboxPanel.style.display = 'none';
 
     // ── 第六轮项目模式面板 ───────────────────────────────────────────────
@@ -995,8 +1234,30 @@
       revisionProjectHintEl.style.display = 'none';
       const projRun = projectState.activeRun || (projectState.draft && !projectState.draft.dispatched ? null : projectState.lastRun);
       const projDraft = !projRun ? projectState.draft : null;
+      const hasAutonomyCard = Boolean(projectState.independentDraft || projectState.pendingDraftingCard || projectState.pendingClarification);
 
       if (!projRun && !projDraft) {
+        projectConfirmCard.style.display = 'none';
+        projectActionBanner.style.display = 'none';
+        projectRoundsEl.style.display = 'none';
+        planTasksEl.textContent = '';
+        if (hasAutonomyCard) {
+          planEmptyEl.style.display = 'none';
+          planContentEl.style.display = 'flex';
+          planContentEl.style.flexDirection = 'column';
+          planContentEl.style.gap = '12px';
+          planTitleEl.textContent = projectState.independentDraft
+            ? `独立方案对比草案（${projectState.independentDraft.count} 份）`
+            : projectState.pendingClarification
+              ? '等待方向澄清'
+              : '等待付费授权确认';
+          planMetaEl.textContent = `当前项目群：${currentSpaceName}`;
+          planStatusPill.textContent = '待老板确认';
+          planStatusPill.className = 'plan-status-pill';
+          planNoticeEl.style.display = 'none';
+          planIssuesEl.style.display = 'none';
+          return;
+        }
         planEmptyEl.style.display = 'block';
         const sensWarn = currentBindingWarning || (projectState.selectedFolder && projectState.selectedFolder.sensitiveWarning);
         planEmptyEl.textContent = sensWarn
@@ -1085,6 +1346,33 @@
             }
           }
           projectActionDetail.textContent = detailText;
+          const deltaKey = `${act.type}:${act.round}:${act.id || ''}`;
+          if (lastPlanDeltaKey !== deltaKey) {
+            lastPlanDeltaKey = deltaKey;
+            projectActionPlanDelta.open = false;
+          }
+          if (projectActionCandidates) {
+            if (act.type === 'alternative_selection' && Array.isArray(act.candidates) && act.candidates.length > 0) {
+              projectActionCandidates.style.display = 'flex';
+              projectActionCandidates.textContent = '';
+              for (const cand of act.candidates) {
+                const cBtn = document.createElement('button');
+                cBtn.type = 'button';
+                cBtn.className = 'primary-btn';
+                cBtn.style.height = 'auto';
+                cBtn.style.padding = '8px 10px';
+                cBtn.style.textAlign = 'left';
+                cBtn.style.fontSize = '12px';
+                cBtn.textContent = `选定唯一候选：${cand.memberId || cand.candidateId}${cand.model ? ` (${cand.model})` : ''} · ${cand.diffSummary || cand.summaryText || ''}`;
+                cBtn.disabled = actionBusy;
+                cBtn.addEventListener('click', () => submitSelectCandidate(projRun.runId, act.round, cand));
+                projectActionCandidates.appendChild(cBtn);
+              }
+            } else {
+              projectActionCandidates.style.display = 'none';
+              projectActionCandidates.textContent = '';
+            }
+          }
           projectActionPlanDelta.hidden = !act.planDelta;
           if (act.planDelta) {
             const { paths, acceptanceIds, selections, addedCalls, budget, spend } = act.planDelta;
@@ -1105,6 +1393,11 @@
             actionApproveBtn.textContent = '按快照还原';
             actionRejectBtn.style.display = 'inline-block';
             actionRejectBtn.textContent = '保留现状';
+            actionStopBtn.style.display = 'inline-block';
+            actionStopBtn.textContent = '停止计划';
+          } else if (act.type === 'alternative_selection') {
+            actionApproveBtn.style.display = 'none';
+            actionRejectBtn.style.display = 'none';
             actionStopBtn.style.display = 'inline-block';
             actionStopBtn.textContent = '停止计划';
           } else {
@@ -1253,9 +1546,13 @@
           projIsolationPill.className = 'proj-pill warn';
         }
         const selectedReviewer = projDraft.roundPlan?.reviewerPreference;
-        projReviewerPill.textContent = selectedReviewer?.strength
-          ? `复核员：${selectedReviewer.providerId} / ${selectedReviewer.model} / ${selectedReviewer.strength} · ${selectedReviewer.selectionReason}`
-          : projDraft.reviewerNotice || '独立复核：Kimi → Qoder → 豆包 → DeepSeek Pro → CodeBuddy → 智谱 → Kiro → Copilot';
+        if (selectedReviewer && (selectedReviewer.providerId || selectedReviewer.selectionReason || selectedReviewer.quotaSource)) {
+          const revIdentity = [selectedReviewer.providerId, selectedReviewer.model, selectedReviewer.strength, selectedReviewer.quotaSource].filter(Boolean).join(' / ');
+          const revReasons = [selectedReviewer.selectionReason, selectedReviewer.deviationReason].filter(Boolean).join(' · ');
+          projReviewerPill.textContent = `复核员：${[revIdentity, revReasons].filter(Boolean).join(' · ')}`;
+        } else {
+          projReviewerPill.textContent = projDraft.reviewerNotice || '独立复核：Kimi → Qoder → 豆包 → DeepSeek Pro → CodeBuddy → 智谱 → Kiro → Copilot';
+        }
         if (projDraft.reviewerStatus && projDraft.reviewerStatus.available) {
           projReviewerPill.className = projDraft.reviewerStatus.conditionalOnly ? 'proj-pill warn' : 'proj-pill ok';
         } else if (projDraft.reviewerStatus && !projDraft.reviewerStatus.available) {
@@ -1264,7 +1561,48 @@
           projReviewerPill.className = 'proj-pill';
         }
 
+        if (projNotesNotice) {
+          if (projDraft.projectNotesNotice) {
+            projNotesNotice.style.display = 'block';
+            projNotesNotice.textContent = projDraft.projectNotesNotice;
+          } else {
+            projNotesNotice.style.display = 'none';
+            projNotesNotice.textContent = '';
+          }
+        }
+        if (projSelectionMeta) {
+          const selLines = [];
+          const tasks = projDraft.roundPlan?.tasks || [];
+          for (const tk of tasks) {
+            const parts = [tk.id, [tk.providerId, tk.model, tk.strength].filter(Boolean).join('/'), tk.quotaSource && `额度：${tk.quotaSource}`, tk.selectionReason && `选型理由：${tk.selectionReason}`, tk.deviationReason && `偏离说明：${tk.deviationReason}`].filter(Boolean);
+            if (parts.length > 1) selLines.push(parts.join(' · '));
+          }
+          if (projDraft.memberCard?.selectionReason || projDraft.memberCard?.quotaSource) {
+            selLines.push([projDraft.memberCard.memberId, projDraft.memberCard.quotaSource && `额度：${projDraft.memberCard.quotaSource}`, projDraft.memberCard.selectionReason].filter(Boolean).join(' · '));
+          }
+          if (selLines.length > 0) {
+            projSelectionMeta.style.display = 'block';
+            projSelectionMeta.textContent = selLines.join('\n');
+          } else {
+            projSelectionMeta.style.display = 'none';
+            projSelectionMeta.textContent = '';
+          }
+        }
         const draftKey = `${projDraft.planId}:${projDraft.revision}`;
+        if (projCollapsibleDetails) {
+          const detailsTxt = formatCollapsibleDetailsText(projDraft.collapsibleDetails);
+          if (lastHydratedProjectDraftKey !== draftKey) {
+            projCollapsibleDetails.open = false;
+          }
+          if (detailsTxt) {
+            projCollapsibleDetails.hidden = false;
+            projCollapsibleDetailsText.textContent = detailsTxt;
+          } else {
+            projCollapsibleDetails.hidden = true;
+            projCollapsibleDetails.open = false;
+          }
+        }
+
         if (lastHydratedProjectDraftKey !== draftKey) {
           lastHydratedProjectDraftKey = draftKey;
           projGoalInput.value = projDraft.goal || '';
@@ -1454,10 +1792,12 @@
 
       top.appendChild(badges);
       card.appendChild(top);
-      if (t.strength && t.selectionReason) {
+      const selReason = t.selectionReason || t.deviationReason || '';
+      const selParts = [t.model, t.strength, t.quotaSource].filter(Boolean);
+      if (selReason || selParts.length > 0) {
         const selected = document.createElement('div');
         selected.className = 'task-sub';
-        selected.textContent = `${t.model} / ${t.strength} · ${t.selectionReason}`;
+        selected.textContent = [selParts.join(' / '), selReason].filter(Boolean).join(' · ');
         card.appendChild(selected);
       }
 
@@ -1533,15 +1873,26 @@
     const planRunning = Boolean(activePlanRun || projRunning);
     const busy = drafting || planRunning || actionBusy;
 
-    leaderModelSelect.disabled = drafting || actionBusy || (planRunning && !projectState.activeRun?.roundLeader);
+    leaderModelSelect.disabled = drafting || actionBusy || (planRunning && !isProjectMode());
     recheckBtn.disabled = drafting || planRunning;
     leaderResetBtn.disabled = busy;
     box.disabled = planRunning;
     proposeBtn.disabled = busy;
+    if (discussBtn) {
+      discussBtn.style.display = autonomyEventsV2 ? 'inline-block' : 'none';
+      discussBtn.disabled = busy;
+    }
 
     if (isProjectMode()) {
       const pDraft = projectState.draft;
-      proposeBtn.textContent = pDraft && !pDraft.dispatched ? '重新理解项目' : '理解项目并出草稿';
+      proposeBtn.textContent = autonomyEventsV2
+        ? '出计划'
+        : pDraft && !pDraft.dispatched
+          ? '重新理解项目'
+          : '理解项目并出草稿';
+      box.placeholder = autonomyEventsV2
+        ? '回车默认先讨论，需要正式出方案点「出计划」…（Shift + Enter 换行）'
+        : '输入任务目标，或针对当前草案提出修改意见…（Shift + Enter 换行）';
       dispatchBtn.textContent = '确认并派发';
       const hasCmd = Boolean((projTestCmd && projTestCmd.value.trim()) || (pDraft && pDraft.testCommand));
       const canProjDispatch = Boolean(pDraft && !pDraft.dispatched && hasCmd && !currentBindingWarning && !drafting && !planRunning && !actionBusy);
@@ -1667,6 +2018,24 @@
       if (projectState.activeRun && projectState.activeRun.runId === ev.runId) {
         projectState.activeRun = null;
       }
+    } else if (ev.type === 'project-mode-changed') {
+      projectState.collaborationMode = { mode: ev.mode, modeRevision: ev.modeRevision };
+      projectState.draft = null;
+      projectState.independentDraft = null;
+      projectState.pendingDraftingCard = null;
+      projectState.pendingClarification = null;
+      lastHydratedProjectDraftKey = '';
+      lastHydratedIndepKey = '';
+      lastClarificationId = '';
+    } else if (ev.type === 'project-clarification-updated') {
+      projectState.pendingClarification = ev.pendingClarification || null;
+    } else if (ev.type === 'project-drafting-card-ready') {
+      projectState.pendingDraftingCard = ev.draftingCard || null;
+    } else if (ev.type === 'project-independent-draft-ready' || ev.type === 'project-independent-draft') {
+      projectState.independentDraft = ev.independentDraft || null;
+    } else if (ev.type === 'leader-binding-updated' && ev.leaderBinding) {
+      leaderBinding = ev.leaderBinding;
+      selectedLeaderProvider = ev.leaderBinding.providerId || 'auto';
     }
     refreshControls();
   }
@@ -1698,7 +2067,9 @@
         const snapSeq = typeof snap.eventSeq === 'number' ? snap.eventSeq : 0;
         if (snapSeq >= lastEventSeq || switchedSpace || forceResetSeq) {
           lastEventSeq = snapSeq;
-          selectedLeaderProvider = snap.selectedLeaderProvider || 'auto';
+          autonomyEventsV2 = Boolean(snap.autonomyEventsV2);
+          leaderBinding = snap.leaderBinding || null;
+          selectedLeaderProvider = (leaderBinding && leaderBinding.providerId) || snap.selectedLeaderProvider || 'auto';
           leaderRuntime = snap.leaderRuntime || null;
           currentDraft = snap.draft || null;
           activeDraft = snap.activeDraft || null;
@@ -1707,9 +2078,16 @@
           folderSuggestion = snap.folderSuggestion || null;
           showFolderAlternatives = false;
           if (snap.project) {
+            if (typeof snap.project.autonomyEventsV2 === 'boolean') {
+              autonomyEventsV2 = snap.project.autonomyEventsV2;
+            }
             projectState = {
               selectedFolder: snap.project.selectedFolder || null,
+              collaborationMode: snap.project.collaborationMode || null,
               draft: snap.project.draft || null,
+              independentDraft: snap.project.independentDraft || null,
+              pendingDraftingCard: snap.project.pendingDraftingCard || null,
+              pendingClarification: snap.project.pendingClarification || null,
               activeDraft: snap.project.activeDraft || null,
               activeRun: snap.project.activeRun || null,
               lastRun: snap.project.lastRun || null,
@@ -1720,7 +2098,11 @@
           } else {
             projectState = {
               selectedFolder: null,
+              collaborationMode: null,
               draft: null,
+              independentDraft: null,
+              pendingDraftingCard: null,
+              pendingClarification: null,
               activeDraft: null,
               activeRun: null,
               lastRun: null,
@@ -2072,6 +2454,174 @@
     }
   }
 
+  async function submitOwnerMessage(action) {
+    const text = box.value.trim();
+    if (!text || activeDraft || activePlanRun || projectState.activeRun || projectState.activeDraft || actionBusy) return;
+    if (!autonomyEventsV2 || typeof window.leaderApi.sendMessage !== 'function') {
+      return submitPropose();
+    }
+    statusHint.textContent = '';
+    actionBusy = true;
+    refreshControls();
+    try {
+      const payload = {
+        scope: currentScope(),
+        action: action === 'plan' ? 'plan' : 'discuss',
+        text,
+        providerId: selectedLeaderProvider,
+        ...(isProjectMode() && projectState.selectedFolder ? { folderId: projectState.selectedFolder.folderId } : {}),
+        ...(currentDraft && !currentDraft.dispatched ? { baseRevision: currentDraft.revision } : {}),
+      };
+      const res = await window.leaderApi.sendMessage(payload);
+      if (res && res.ok) {
+        box.value = '';
+        if (res.needsClarification) {
+          projectState.pendingClarification = {
+            requirementId: res.requirementId,
+            goal: text,
+            clarification: res.clarification,
+          };
+        }
+        if (res.draft) {
+          if (res.draft.mode === 'independent') projectState.independentDraft = res.draft;
+          else projectState.draft = res.draft;
+        }
+        await loadSnapshot(false);
+      } else if (res && res.error === 'PAID_DRAFTING_UNAUTHORIZED' && res.draftingCard) {
+        projectState.pendingDraftingCard = res.draftingCard;
+        statusHint.textContent = res.detail || '需要你批准付费起草/讨论授权卡后再继续。';
+      } else if (res && res.error !== 'CANCELLED') {
+        statusHint.textContent = (res && (res.detail || res.error)) || '发送失败。';
+      }
+    } catch (e) {
+      statusHint.textContent = '请求失败：' + String(e);
+    } finally {
+      actionBusy = false;
+      refreshControls();
+      box.focus();
+    }
+  }
+
+  async function submitDecideDraftingCard(decision) {
+    const card = projectState?.pendingDraftingCard;
+    if (!card || actionBusy || typeof window.leaderApi.decideDraftingCard !== 'function') return;
+    statusHint.textContent = '';
+    actionBusy = true;
+    refreshControls();
+    try {
+      const modeRev = projectState?.collaborationMode?.modeRevision;
+      const res = await window.leaderApi.decideDraftingCard({
+        scope: currentScope(),
+        cardId: card.cardId,
+        decision,
+        ...(typeof modeRev === 'number' ? { expectedModeRevision: modeRev } : {}),
+        requestId: 'ldc-' + Date.now().toString(36),
+      });
+      if (res && res.ok) {
+        projectState.pendingDraftingCard = null;
+        statusHint.textContent = decision === 'approve' ? '已批准付费起草/讨论授权卡。' : '已拒绝该起草授权卡。';
+        await loadSnapshot(false);
+      } else {
+        statusHint.textContent = (res && (res.detail || res.error)) || '起草卡审批失败。';
+      }
+    } catch (e) {
+      statusHint.textContent = '起草卡审批失败：' + String(e);
+    } finally {
+      actionBusy = false;
+      refreshControls();
+    }
+  }
+
+  async function submitClarificationAnswer(skip) {
+    const clarify = projectState?.pendingClarification;
+    if (!clarify || actionBusy || typeof window.leaderApi.answerClarification !== 'function') return;
+    statusHint.textContent = '';
+    actionBusy = true;
+    refreshControls();
+    try {
+      const answers = {};
+      if (!skip) {
+        for (const q of clarify.clarification?.questions || []) {
+          const val = clarificationSelectionState.get(q.id);
+          if (val) answers[q.id] = val;
+        }
+      }
+      const res = await window.leaderApi.answerClarification({
+        scope: currentScope(),
+        requirementId: clarify.requirementId,
+        ...(skip ? { skip: true } : { answers }),
+      });
+      if (res && res.ok) {
+        projectState.pendingClarification = null;
+        statusHint.textContent = skip ? '已按推荐项完成方向澄清，请继续点击「出计划」。' : '已提交你的方向选择，请继续点击「出计划」。';
+        await loadSnapshot(false);
+      } else {
+        statusHint.textContent = (res && (res.detail || res.error)) || '提交方向澄清失败。';
+      }
+    } catch (e) {
+      statusHint.textContent = '提交方向澄清失败：' + String(e);
+    } finally {
+      actionBusy = false;
+      refreshControls();
+    }
+  }
+
+  async function submitConfirmIndependent() {
+    const indep = projectState?.independentDraft;
+    if (!indep || actionBusy || typeof window.leaderApi.projectMemberConfirmIndependent !== 'function') return;
+    statusHint.textContent = '';
+    actionBusy = true;
+    refreshControls();
+    try {
+      const res = await window.leaderApi.projectMemberConfirmIndependent({
+        scope: currentScope(),
+        planId: indep.planId,
+        revision: indep.revision,
+        expectedModeRevision: indep.modeRevision ?? 0,
+        requestId: 'lindep-' + Date.now().toString(36),
+      });
+      if (res && res.ok) {
+        projectState.independentDraft = null;
+        await loadSnapshot(false);
+      } else {
+        statusHint.textContent = (res && (res.detail || res.error)) || '独立候选确认派发失败。';
+      }
+    } catch (e) {
+      statusHint.textContent = '独立候选确认派发失败：' + String(e);
+    } finally {
+      actionBusy = false;
+      refreshControls();
+    }
+  }
+
+  async function submitSelectCandidate(runId, round, cand) {
+    if (!runId || !cand || actionBusy || typeof window.leaderApi.projectMemberSelectCandidate !== 'function') return;
+    statusHint.textContent = '';
+    actionBusy = true;
+    refreshControls();
+    try {
+      const res = await window.leaderApi.projectMemberSelectCandidate({
+        scope: currentScope(),
+        runId,
+        round,
+        candidateId: cand.candidateId,
+        candidateVersion: cand.candidateVersion || 1,
+        requestId: 'lsel-' + Date.now().toString(36),
+      });
+      if (res && res.ok) {
+        statusHint.textContent = `已选定唯一候选 ${cand.memberId || cand.candidateId}，将进入测试、异厂复核与发布。`;
+        await loadSnapshot(false);
+      } else {
+        statusHint.textContent = (res && (res.detail || res.error)) || '选定候选失败。';
+      }
+    } catch (e) {
+      statusHint.textContent = '选定候选失败：' + String(e);
+    } finally {
+      actionBusy = false;
+      refreshControls();
+    }
+  }
+
   async function submitPropose() {
     const text = box.value.trim();
     if (!text || activeDraft || activePlanRun || projectState.activeRun || projectState.activeDraft || actionBusy) return;
@@ -2195,33 +2745,39 @@
 
   leaderModelSelect.addEventListener('change', async () => {
     const next = leaderModelSelect.value || 'auto';
-    const run = projectState.activeRun;
-    if (!run?.roundLeader) {
-      selectedLeaderProvider = next;
+    if (typeof window.leaderApi.spaceSetLeader === 'function') {
+      actionBusy = true;
+      statusHint.textContent = '';
       refreshControls();
+      try {
+        const res = await window.leaderApi.spaceSetLeader({
+          scope: currentScope(),
+          providerId: next,
+          expectedRevision: leaderBinding?.settingsRevision ?? 0,
+          requestId: 'lbind-' + Date.now().toString(36),
+        });
+        if (res && res.ok) {
+          leaderBinding = res.leaderBinding || { providerId: next, settingsRevision: (leaderBinding?.settingsRevision ?? 0) + 1 };
+          selectedLeaderProvider = res.leaderBinding?.providerId || next;
+          statusHint.textContent = res.pending
+            ? `已排定新负责人（${label(next)}），将在下一轮首调前生效。`
+            : `已为当前群绑定负责人：${label(next)}。`;
+          await loadSnapshot(false);
+        } else {
+          leaderModelSelect.value = selectedLeaderProvider;
+          statusHint.textContent = (res && (res.detail || res.error)) || '切换负责人失败。';
+        }
+      } catch (e) {
+        leaderModelSelect.value = selectedLeaderProvider;
+        statusHint.textContent = '切换负责人失败：' + String(e);
+      } finally {
+        actionBusy = false;
+        refreshControls();
+      }
       return;
     }
-    const providerId = next === 'auto' ? 'openai' : next;
-    const model = providerId === 'openai' ? 'codex-cli' : providerInfo?.deepseekModel;
-    actionBusy = true;
-    try {
-      const result = await window.leaderApi.updateDraft({ scope: currentScope(), scheduleLeader: {
-        runId: run.runId, providerId, model,
-        expectedRevision: run.pendingRoundLeader?.settingsRevision ?? run.roundLeader.settingsRevision ?? 0,
-      } });
-      if (result?.ok) {
-        selectedLeaderProvider = next;
-        statusHint.textContent = `已排定负责人，第 ${result.effectiveRound} 轮生效。`;
-      } else {
-        leaderModelSelect.value = selectedLeaderProvider;
-        statusHint.textContent = result?.error === 'PLAN_DELTA_APPROVAL_REQUIRED'
-          ? '所选负责人超出本卡授权，请重新出卡确认。'
-          : (result?.detail || '未能安排负责人变更。');
-      }
-    } finally {
-      actionBusy = false;
-      refreshControls();
-    }
+    selectedLeaderProvider = next;
+    refreshControls();
   });
   leaderResetBtn.onclick = submitResetLeader;
   folderSuggestUseBtn.onclick = () => {
@@ -2284,13 +2840,20 @@
   actionStopBtn.onclick = () => submitResolveAction('stop');
   undoRoundBtn.onclick = submitUndoRound;
   recheckBtn.onclick = checkProviders;
-  proposeBtn.onclick = submitPropose;
+  if (discussBtn) discussBtn.onclick = () => submitOwnerMessage('discuss');
+  proposeBtn.onclick = () => (autonomyEventsV2 ? submitOwnerMessage('plan') : submitPropose());
   dispatchBtn.onclick = submitDispatch;
   stopBtn.onclick = submitStop;
+  if (leaderDraftingApproveBtn) leaderDraftingApproveBtn.onclick = () => submitDecideDraftingCard('approve');
+  if (leaderDraftingRejectBtn) leaderDraftingRejectBtn.onclick = () => submitDecideDraftingCard('reject');
+  if (leaderClarificationSubmitBtn) leaderClarificationSubmitBtn.onclick = () => submitClarificationAnswer(false);
+  if (leaderClarificationSkipBtn) leaderClarificationSkipBtn.onclick = () => submitClarificationAnswer(true);
+  if (leaderIndepConfirmBtn) leaderIndepConfirmBtn.onclick = submitConfirmIndependent;
   box.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      submitPropose();
+      if (autonomyEventsV2) submitOwnerMessage('discuss');
+      else submitPropose();
     }
   });
 
@@ -2316,7 +2879,8 @@
     const activeProject = isProjectMode();
     if (leaderCollabModeSelect) {
       leaderCollabModeSelect.style.display = activeProject ? 'inline-block' : 'none';
-      if (leaderMemberView && leaderMemberView.mode) leaderCollabModeSelect.value = leaderMemberView.mode;
+      const syncedMode = projectState?.collaborationMode?.mode || leaderMemberView?.mode || 'auto';
+      leaderCollabModeSelect.value = syncedMode;
     }
     if (!activeProject || !leaderMemberView) {
       if (leaderMemberCard) leaderMemberCard.style.display = 'none';
@@ -2411,7 +2975,10 @@
   if (leaderCollabModeSelect) {
     leaderCollabModeSelect.addEventListener('change', async () => {
       if (typeof window.leaderApi.projectMemberSetMode !== 'function') return;
-      const modeRevision = leaderMemberView && typeof leaderMemberView.modeRevision === 'number' ? leaderMemberView.modeRevision : 0;
+      const modeRevision =
+        (projectState?.collaborationMode && typeof projectState.collaborationMode.modeRevision === 'number')
+          ? projectState.collaborationMode.modeRevision
+          : (leaderMemberView && typeof leaderMemberView.modeRevision === 'number' ? leaderMemberView.modeRevision : 0);
       const res = await window.leaderApi.projectMemberSetMode({
         scope: currentScope(),
         mode: leaderCollabModeSelect.value,
@@ -2422,7 +2989,14 @@
         statusHint.textContent = (res && res.detail) || (res && res.error) || '切换模式失败。';
         renderLeaderMemberPanel();
       } else {
-        await loadLeaderMemberView();
+        projectState.draft = null;
+        projectState.independentDraft = null;
+        projectState.pendingDraftingCard = null;
+        projectState.pendingClarification = null;
+        lastHydratedProjectDraftKey = '';
+        lastHydratedIndepKey = '';
+        lastClarificationId = '';
+        await Promise.all([loadSnapshot(false), loadLeaderMemberView()]);
       }
     });
   }
@@ -2454,6 +3028,12 @@
       currentSpaceId = ev.spaceId;
       if (typeof ev.selectionRevision === 'number') currentSelectionRevision = ev.selectionRevision;
       if (ev.space && ev.space.name) currentSpaceName = ev.space.name;
+      lastHydratedProjectDraftKey = '';
+      lastHydratedIndepKey = '';
+      lastClarificationId = '';
+      lastPlanDeltaKey = '';
+      clarificationSelectionState.clear();
+      leaderMemberView = null;
       statusHint.textContent = '';
       loadSnapshot(true).then(() => { checkProviders(); loadLeaderMemberView(); });
     });

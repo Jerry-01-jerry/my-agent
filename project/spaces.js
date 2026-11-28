@@ -318,6 +318,12 @@ function createSpacesManager(deps = {}) {
   const onGroupEvent = typeof deps.onGroupEvent === 'function' ? deps.onGroupEvent : () => {};
   const onLeaderEvent = typeof deps.onLeaderEvent === 'function' ? deps.onLeaderEvent : () => {};
   const runtimeFactoryDeps = deps.runtimeDeps || {};
+  const isSpaceAutonomyV2Enabled = typeof deps.isSpaceAutonomyV2Enabled === 'function'
+    ? (sid) => Boolean(deps.isSpaceAutonomyV2Enabled(sid))
+    : (sid) => Boolean(
+        deps.autonomyV2Spaces &&
+        (Array.isArray(deps.autonomyV2Spaces) ? deps.autonomyV2Spaces.includes(sid) : deps.autonomyV2Spaces.has?.(sid))
+      );
 
   const spacesDir = path.join(userDataDir, 'spaces');
   const indexPath = path.join(spacesDir, 'index.json');
@@ -341,6 +347,35 @@ function createSpacesManager(deps = {}) {
     return path.join(spacesDir, spaceId, 'state.json');
   }
 
+  function normalizeLeaderBinding(raw, fallbackProvider = 'auto') {
+    const prov = typeof raw?.providerId === 'string' && (raw.providerId === 'auto' || providerOrder.includes(raw.providerId))
+      ? raw.providerId
+      : (typeof fallbackProvider === 'string' && (fallbackProvider === 'auto' || providerOrder.includes(fallbackProvider)) ? fallbackProvider : 'auto');
+    const pendingRaw = raw && raw.pending && typeof raw.pending === 'object' ? raw.pending : null;
+    const pending = pendingRaw && typeof pendingRaw.providerId === 'string' && (pendingRaw.providerId === 'auto' || providerOrder.includes(pendingRaw.providerId))
+      ? {
+          providerId: pendingRaw.providerId,
+          model: typeof pendingRaw.model === 'string' && pendingRaw.model ? pendingRaw.model : null,
+          settingsRevision: Number.isSafeInteger(pendingRaw.settingsRevision) && pendingRaw.settingsRevision >= 0 ? pendingRaw.settingsRevision : 0,
+          effectiveRound: Number.isSafeInteger(pendingRaw.effectiveRound) && pendingRaw.effectiveRound >= 1 ? pendingRaw.effectiveRound : null,
+          runId: typeof pendingRaw.runId === 'string' ? pendingRaw.runId : null,
+          nextRunOnly: Boolean(pendingRaw.nextRunOnly),
+        }
+      : null;
+    return {
+      providerId: prov,
+      model: typeof raw?.model === 'string' && raw.model ? raw.model : null,
+      settingsRevision: Number.isSafeInteger(raw?.settingsRevision) && raw.settingsRevision >= 0 ? raw.settingsRevision : 0,
+      pending,
+    };
+  }
+
+  function normalizeCollaborationMode(raw) {
+    const mode = raw && ['auto', 'group', 'independent'].includes(raw.mode) ? raw.mode : 'auto';
+    const modeRevision = Number.isSafeInteger(raw?.modeRevision) && raw.modeRevision >= 0 ? raw.modeRevision : 0;
+    return { mode, modeRevision };
+  }
+
   function defaultCasualMeta() {
     const now = Date.now();
     return {
@@ -350,6 +385,8 @@ function createSpacesManager(deps = {}) {
       memberIds: providerOrder.slice(),
       archived: false,
       binding: null,
+      leaderBinding: normalizeLeaderBinding(null, 'auto'),
+      collaborationMode: normalizeCollaborationMode(null),
       createdAt: now,
       updatedAt: now,
     };
@@ -376,6 +413,8 @@ function createSpacesManager(deps = {}) {
               isGitRepo: Boolean(s.binding.isGitRepo),
             }
           : null,
+        leaderBinding: normalizeLeaderBinding(s.leaderBinding),
+        collaborationMode: normalizeCollaborationMode(s.collaborationMode),
         createdAt: s.createdAt,
         updatedAt: s.updatedAt,
       })),
@@ -483,6 +522,17 @@ function createSpacesManager(deps = {}) {
 
   // ── 启动加载与校验 ────────────────────────────────────────────────────────
 
+  function activatePendingLeaderBinding(meta) {
+    const pending = meta.leaderBinding.pending;
+    meta.leaderBinding = {
+      providerId: pending.providerId,
+      model: pending.model,
+      settingsRevision: Math.max(meta.leaderBinding.settingsRevision, pending.settingsRevision),
+      pending: null,
+    };
+    meta.updatedAt = Date.now();
+  }
+
   function loadIndexAndStates() {
     const secrets = getExtraSecrets();
     fs.mkdirSync(spacesDir, { recursive: true, mode: 0o700 });
@@ -521,6 +571,8 @@ function createSpacesManager(deps = {}) {
           memberIds: members.length ? members : providerOrder.slice(),
           archived: isCasual ? false : Boolean(item.archived),
           binding: isCasual ? null : (item.binding && typeof item.binding === 'object' ? { ...item.binding } : null),
+          leaderBinding: normalizeLeaderBinding(item.leaderBinding),
+          collaborationMode: normalizeCollaborationMode(item.collaborationMode),
           createdAt: typeof item.createdAt === 'number' ? item.createdAt : Date.now(),
           updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : Date.now(),
         });
@@ -541,6 +593,8 @@ function createSpacesManager(deps = {}) {
       selectedSpaceId = CASUAL_SPACE_ID;
     }
 
+    // 启动时没有可继续执行的旧运行，排定的负责人可用于下一次运行。
+    let recoveredPendingLeader = false;
     // 加载每个空间的状态文件并校验目录身份与未完成恢复
     for (const meta of spacesMeta.values()) {
       const fp = stateFilePath(meta.spaceId);
@@ -555,6 +609,9 @@ function createSpacesManager(deps = {}) {
             spaceRecoveryNotices.set(meta.spaceId, '上次退出时存在未完成的流或运行，已自动标为「已中断」（不会重放付费调用）。');
           }
           spaceStates.set(meta.spaceId, norm.state);
+          if (!loadedIndex?.spaces?.find((s) => s && s.spaceId === meta.spaceId)?.leaderBinding && norm.state?.leader?.selectedLeaderProvider) {
+            meta.leaderBinding = normalizeLeaderBinding(null, norm.state.leader.selectedLeaderProvider);
+          }
         } catch (_) {
           preserveCorruptFile(fp);
           spaceRecoveryNotices.set(meta.spaceId, '该群历史状态文件损坏，已保留原文件并恢复为空会话（项目目录与 PROJECT.md 未受影响）。');
@@ -562,6 +619,11 @@ function createSpacesManager(deps = {}) {
         }
       } else {
         spaceStates.set(meta.spaceId, createEmptySpaceState(meta.spaceId));
+      }
+
+      if (meta.leaderBinding.pending) {
+        activatePendingLeaderBinding(meta);
+        recoveredPendingLeader = true;
       }
 
       if (meta.binding) {
@@ -576,7 +638,7 @@ function createSpacesManager(deps = {}) {
     if (!fs.existsSync(stateFilePath(CASUAL_SPACE_ID))) {
       persistSpaceStateSync(CASUAL_SPACE_ID);
     }
-    if (!fs.existsSync(indexPath)) {
+    if (recoveredPendingLeader || !fs.existsSync(indexPath)) {
       commitIndexSync();
     }
   }
@@ -704,6 +766,9 @@ function createSpacesManager(deps = {}) {
       recoveryNotice: spaceRecoveryNotices.get(meta.spaceId) || null,
       recoveryBlocked: Boolean(recovery),
       recoveryDetail: recovery ? recovery.reason : null,
+      leaderBinding: normalizeLeaderBinding(meta.leaderBinding),
+      collaborationMode: normalizeCollaborationMode(meta.collaborationMode),
+      autonomyEventsV2: isSpaceAutonomyV2Enabled(meta.spaceId),
       createdAt: meta.createdAt,
       updatedAt: meta.updatedAt,
     };
@@ -824,6 +889,39 @@ function createSpacesManager(deps = {}) {
           lockDir,
           appRoot,
           initialState: st.leader,
+          autonomyEventsV2: isSpaceAutonomyV2Enabled(spaceId),
+          initialLeaderBinding: normalizeLeaderBinding(meta.leaderBinding),
+          getSpaceLeaderBinding: () => {
+            const m = spacesMeta.get(spaceId);
+            return normalizeLeaderBinding(m?.leaderBinding);
+          },
+          onLeaderBindingActivated: ({ providerId, model, settingsRevision }) => {
+            const m = spacesMeta.get(spaceId);
+            if (!m) return;
+            const cur = normalizeLeaderBinding(m.leaderBinding);
+            m.leaderBinding = {
+              providerId: providerId || cur.providerId,
+              model: model ?? cur.model ?? null,
+              settingsRevision: Number.isSafeInteger(settingsRevision) ? settingsRevision : cur.settingsRevision,
+              pending: null,
+            };
+            m.updatedAt = Date.now();
+            commitIndexSync();
+            const rtCur = runtimes.get(spaceId);
+            if (rtCur?.leader && typeof rtCur.leader.setSelectedLeaderProvider === 'function') {
+              rtCur.leader.setSelectedLeaderProvider(m.leaderBinding.providerId, {
+                model: m.leaderBinding.model,
+                settingsRevision: m.leaderBinding.settingsRevision,
+              });
+            }
+          },
+          onCollaborationModeChanged: ({ mode, modeRevision }) => {
+            const m = spacesMeta.get(spaceId);
+            if (!m) return;
+            m.collaborationMode = normalizeCollaborationMode({ mode, modeRevision });
+            m.updatedAt = Date.now();
+            commitIndexSync();
+          },
           allowDeepSeekSummary: () => isDeepSeekSummaryAllowed(spaceId),
           getSpaceMembers: () => {
             const m = spacesMeta.get(spaceId);
@@ -848,6 +946,21 @@ function createSpacesManager(deps = {}) {
             scheduleSpacePersist(spaceId);
           },
           onEvent: (ev) => {
+            if (ev?.type === 'project-run-end' || ev?.type === 'run-end') {
+              const m = spacesMeta.get(spaceId);
+              const p = m?.leaderBinding?.pending;
+              if (p && (ev.type === 'project-run-end' || p.runId === ev.runId)) {
+                activatePendingLeaderBinding(m);
+                commitIndexSync();
+                const rtCur = runtimes.get(spaceId);
+                if (rtCur?.leader && typeof rtCur.leader.setSelectedLeaderProvider === 'function') {
+                  rtCur.leader.setSelectedLeaderProvider(m.leaderBinding.providerId, {
+                    model: m.leaderBinding.model,
+                    settingsRevision: m.leaderBinding.settingsRevision,
+                  });
+                }
+              }
+            }
             onLeaderEvent({
               spaceId,
               sessionId: leader && leader.getSessionId ? leader.getSessionId() : st.leader.sessionId,
@@ -1000,6 +1113,8 @@ function createSpacesManager(deps = {}) {
       },
       bindingStatus: 'ok',
       bindingWarning: null,
+      leaderBinding: normalizeLeaderBinding(null, 'auto'),
+      collaborationMode: normalizeCollaborationMode(null),
       createdAt: now,
       updatedAt: now,
     };
@@ -1121,6 +1236,162 @@ function createSpacesManager(deps = {}) {
     return { ok: true, space: toPublicSpace(meta), memberIds: valid };
   }
 
+  function setSpaceLeader({ spaceId = selectedSpaceId, providerId, model = null, expectedRevision, requestId } = {}) {
+    if (!isValidSpaceId(spaceId) || !spacesMeta.has(spaceId)) {
+      return { ok: false, error: 'SPACE_NOT_FOUND', detail: '找不到指定的项目群。' };
+    }
+    const meta = spacesMeta.get(spaceId);
+    if (meta.archived) {
+      return { ok: false, error: 'SPACE_ARCHIVED', detail: '已归档项目群不可修改负责人设置。' };
+    }
+    if (typeof providerId !== 'string' || (providerId !== 'auto' && !providerOrder.includes(providerId))) {
+      return { ok: false, error: 'INVALID_LEADER_PROVIDER', detail: `不支持的负责人模型：${providerId}` };
+    }
+    const curBinding = normalizeLeaderBinding(meta.leaderBinding);
+    if (expectedRevision !== undefined && expectedRevision !== curBinding.settingsRevision) {
+      return { ok: false, error: 'STALE_REVISION', detail: '群负责人设置版本已变更，请刷新后重试。' };
+    }
+
+    const rt = getRuntime(spaceId);
+    const pState = rt?.leader?.getState?.()?.project || null;
+    const activeRun = pState?.activeRun || null;
+    const plainActiveRun = rt?.leader?.getState?.()?.activePlanRun || null;
+    const v2On = isSpaceAutonomyV2Enabled(spaceId);
+
+    if (activeRun) {
+      const targetProvider = providerId === 'auto' ? 'openai' : providerId;
+      const targetModel = model || (targetProvider === 'openai' ? 'codex-cli' : targetProvider === 'deepseek' ? (rt?.leader?.getState?.()?.config?.deepseekModel || 'deepseek-v4-pro') : null);
+      if (v2On && activeRun.roundLeader && typeof rt?.leader?.projectManager?.scheduleRoundLeader === 'function') {
+        const sched = rt.leader.projectManager.scheduleRoundLeader({
+          runId: activeRun.runId,
+          providerId: targetProvider,
+          model: targetModel,
+          expectedRevision: activeRun.pendingRoundLeader?.settingsRevision ?? activeRun.roundLeader.settingsRevision ?? 0,
+          requestId,
+        });
+        if (!sched.ok) {
+          if (sched.error !== 'NO_NEXT_ROUND') return sched;
+          const nextRev = curBinding.settingsRevision + 1;
+          meta.leaderBinding = {
+            ...curBinding,
+            settingsRevision: nextRev,
+            pending: {
+              providerId,
+              model: model || null,
+              settingsRevision: nextRev,
+              effectiveRound: (activeRun.round || 0) + 1,
+              runId: activeRun.runId,
+              nextRunOnly: true,
+            },
+          };
+          meta.updatedAt = Date.now();
+          commitIndexSync();
+          return {
+            ok: true,
+            scheduled: true,
+            nextRunOnly: true,
+            spaceId,
+            leaderBinding: normalizeLeaderBinding(meta.leaderBinding),
+            space: toPublicSpace(meta),
+          };
+        }
+        const nextRev = curBinding.settingsRevision + 1;
+        meta.leaderBinding = {
+          ...curBinding,
+          settingsRevision: nextRev,
+          pending: {
+            providerId: targetProvider,
+            model: targetModel,
+            settingsRevision: nextRev,
+            effectiveRound: sched.effectiveRound,
+            runId: activeRun.runId,
+            nextRunOnly: false,
+          },
+        };
+        meta.updatedAt = Date.now();
+        commitIndexSync();
+        return {
+          ok: true,
+          scheduled: true,
+          effectiveRound: sched.effectiveRound,
+          spaceId,
+          leaderBinding: normalizeLeaderBinding(meta.leaderBinding),
+          space: toPublicSpace(meta),
+        };
+      }
+      const nextRev = curBinding.settingsRevision + 1;
+      meta.leaderBinding = {
+        ...curBinding,
+        settingsRevision: nextRev,
+        pending: {
+          providerId,
+          model: model || null,
+          settingsRevision: nextRev,
+          effectiveRound: (activeRun.round || 0) + 1,
+          runId: activeRun.runId,
+          nextRunOnly: true,
+        },
+      };
+      meta.updatedAt = Date.now();
+      commitIndexSync();
+      return {
+        ok: true,
+        scheduled: true,
+        nextRunOnly: true,
+        spaceId,
+        leaderBinding: normalizeLeaderBinding(meta.leaderBinding),
+        space: toPublicSpace(meta),
+      };
+    }
+
+    if (plainActiveRun) {
+      const nextRev = curBinding.settingsRevision + 1;
+      meta.leaderBinding = {
+        ...curBinding,
+        settingsRevision: nextRev,
+        pending: {
+          providerId,
+          model: model || null,
+          settingsRevision: nextRev,
+          effectiveRound: null,
+          runId: plainActiveRun.runId,
+          nextRunOnly: true,
+        },
+      };
+      meta.updatedAt = Date.now();
+      commitIndexSync();
+      return {
+        ok: true,
+        scheduled: true,
+        nextRunOnly: true,
+        spaceId,
+        leaderBinding: normalizeLeaderBinding(meta.leaderBinding),
+        space: toPublicSpace(meta),
+      };
+    }
+
+    const nextRev = curBinding.settingsRevision + 1;
+    meta.leaderBinding = {
+      providerId,
+      model: model || null,
+      settingsRevision: nextRev,
+      pending: null,
+    };
+    meta.updatedAt = Date.now();
+    if (rt?.leader && typeof rt.leader.setSelectedLeaderProvider === 'function') {
+      rt.leader.setSelectedLeaderProvider(providerId, { model: model || null, settingsRevision: nextRev });
+    }
+    commitIndexSync();
+    persistSpaceStateSync(spaceId);
+    return {
+      ok: true,
+      scheduled: false,
+      spaceId,
+      leaderBinding: normalizeLeaderBinding(meta.leaderBinding),
+      space: toPublicSpace(meta),
+    };
+  }
+
   // ── 清空短期上下文（单聊 / 群聊 / 负责人，三入口独立轮换 sessionId）─────────
 
   function resetSession({ spaceId = selectedSpaceId, channel } = {}) {
@@ -1216,6 +1487,8 @@ function createSpacesManager(deps = {}) {
     archiveSpace,
     unarchiveSpace,
     setMembers,
+    setSpaceLeader,
+    isSpaceAutonomyV2Enabled,
     resetSession,
     isSpaceBusy,
     isDeepSeekSummaryAllowed,

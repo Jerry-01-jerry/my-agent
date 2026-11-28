@@ -31,7 +31,7 @@ const failedReview = () => textResult({ verdict: 'fail', summary: '验收未完�
 
 async function withProjectFixture({ planning, work, getProvider = () => null,
   getReviewerProvider = id => id === 'zhipu' ? { projectChat: async () => failedReview() } : null,
-  isReady = id => ['openai', 'zhipu'].includes(id) }, exercise) {
+  isReady = id => ['openai', 'zhipu'].includes(id), onLog = () => {} }, exercise) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'r10-ef-project-')));
   const folder = path.join(root, 'project');
   fs.mkdirSync(folder);
@@ -41,7 +41,7 @@ async function withProjectFixture({ planning, work, getProvider = () => null,
   const spaceId = 'spc-r10-ef';
   const pauses = [];
   const pm = createProjectManager({
-    spaceId, autonomyEventsV2: true, getProvider, getReviewerProvider,
+    spaceId, autonomyEventsV2: true, getProvider, getReviewerProvider, appendLog: onLog,
     groupChat: createGroupChat({ getProvider, availabilityOf: async () => false }),
     memberDataDir: path.join(root, 'legacy'), autonomyDataDir: path.join(root, 'autonomy'),
     lockDir: path.join(root, 'locks'), backupBaseDir: path.join(root, 'backups'),
@@ -547,6 +547,124 @@ async function runR10SelectTests(test) {
         assert.ok(limits[0].size <= limits[0].cap);
       } finally { manager.closeMemberStores(); }
     }
+  });
+  await test('R10-F P3-1 次轮计划遗漏未达成验收项被拒 ACCEPTANCE_COVERAGE_LOST', async () => {
+    const unitLost = revisePendingPlan(
+      { revision: 1, tasks: [] },
+      { baseRevision: 1, reason: '第2轮', tasks: [patchTask('T2', { acceptanceIds: ['A1'] })] },
+      { allowedPaths: ['src.js'], acceptanceIds: ['A1', 'A2'], requiredAcceptanceIds: ['A1', 'A2'], remainingCalls: 3 }
+    );
+    assert.equal(unitLost.ok, false);
+    assert.equal(unitLost.error, 'ACCEPTANCE_COVERAGE_LOST');
+
+    const round2Writes = [];
+    await withProjectFixture({
+      planning: prompt => prompt.includes('当前准备进入第 2/')
+        ? draftOutput([patchTask('T2', { acceptanceIds: ['A1'] })]).roundPlan
+        : { goal: '验证次轮覆盖', acceptance: [{ id: 'A1', text: '条件1' }, { id: 'A2', text: '条件2' }],
+          testCommand: 'npm test', roundPlan: { title: '首轮', reviewer, tasks: [patchTask('T1', { acceptanceIds: ['A1', 'A2'] })] } },
+      work: request => {
+        if (request.id === 'T2') round2Writes.push(request.id);
+        return { ok: true };
+      },
+      getReviewerProvider: id => id === 'zhipu' ? { projectChat: async () => textResult({
+        verdict: 'fail', summary: 'A1与A2均未达成', unmetAcceptanceIds: ['A1', 'A2'], evidence: [],
+      }) } : null,
+    }, async ({ pm }) => {
+      const run = await runProjectDraft(pm, { maxRounds: 2 });
+      assert.equal(run.status, 'failed');
+      assert.match(run.summary, /ACCEPTANCE_COVERAGE_LOST/);
+      assert.deepEqual(round2Writes, []);
+    });
+  });
+  await test('R10-F P3-2 轮内修订被程序驳回时写审计事件并在折叠区可见', async () => {
+    const logs = [];
+    const executed = [];
+    let autonomyDir = null;
+    await withProjectFixture({
+      onLog: entry => logs.push(entry),
+      planning: prompt => prompt.includes('任务 Failed 失败')
+        ? { baseRevision: 1, reason: '无效选人理由修订', tasks: [patchTask('New', { selectionReason: ' ' })] }
+        : draftOutput([patchTask('Failed'), patchTask('Original')]),
+      work: request => {
+        executed.push(request.id);
+        return request.id === 'Failed' ? { ok: false, error: 'CLI_FAILED' } : { ok: true };
+      },
+    }, async ({ pm, root, spaceId }) => {
+      autonomyDir = path.join(root, 'autonomy');
+      const run = await runProjectDraft(pm, { maxRounds: 1 });
+      assert.deepEqual(executed, ['Failed', 'Original']);
+      assert.ok(logs.some(entry => entry && entry.event === 'plan.amendmentRejected' && entry.error === 'SELECTION_REASON_REQUIRED'), JSON.stringify(logs));
+      assert.ok(Array.isArray(run.collapsibleDetails?.rejectedPlanChanges) && run.collapsibleDetails.rejectedPlanChanges.length === 1, JSON.stringify(run.collapsibleDetails));
+      assert.equal(run.collapsibleDetails.rejectedPlanChanges[0].error, 'SELECTION_REASON_REQUIRED');
+      pm.closeMemberStores();
+      const store = openAutonomyEventStore({
+        dataDir: autonomyDir, spaceId, authorize: () => true, supportedVersions: [1, 2],
+        groupSettings: { spaceId, autonomyEventsV2: true },
+      });
+      try {
+        const auditEv = store.read().events.find(e => e.action === 'effect.resolved' && e.host.outcome === 'SELECTION_REASON_REQUIRED');
+        assert.ok(auditEv, 'v2 审计日志必须记录轮内修订驳回事件');
+      } finally {
+        store.close();
+      }
+    });
+  });
+  await test('R10-F P3-3 次轮与轮内偏离无理由均被拒 DEVIATION_REASON_REQUIRED', async () => {
+    let geminiCalls = 0;
+    await withProjectFixture({
+      isReady: id => ['openai', 'zhipu', 'gemini'].includes(id),
+      planning: prompt => prompt.includes('当前准备进入第 2/')
+        ? draftOutput([patchTask('T2', { providerId: 'gemini', model: 'gemini-3.8-flash', capability: 'text',
+          writeScope: [], deviationReason: undefined })]).roundPlan
+        : draftOutput([patchTask('T1')]),
+      getProvider: id => id === 'gemini' ? { projectChat: async () => { geminiCalls++; return textResult('不应调用'); } } : null,
+    }, async ({ pm }) => {
+      const run = await runProjectDraft(pm, { maxRounds: 2 });
+      assert.equal(run.status, 'failed');
+      assert.match(run.summary, /DEVIATION_REASON_REQUIRED/);
+      assert.equal(geminiCalls, 0);
+    });
+
+    const executed = [];
+    await withProjectFixture({
+      isReady: id => ['openai', 'zhipu', 'gemini'].includes(id),
+      planning: prompt => prompt.includes('任务 Failed 失败')
+        ? { baseRevision: 1, reason: '改派偏离无理由', tasks: [patchTask('New', {
+          providerId: 'gemini', model: 'gemini-3.8-flash', capability: 'text', writeScope: [], deviationReason: undefined,
+        })] }
+        : draftOutput([patchTask('Failed'), patchTask('Original')]),
+      work: request => {
+        executed.push(request.id);
+        return request.id === 'Failed' ? { ok: false, error: 'CLI_FAILED' } : { ok: true };
+      },
+      getProvider: id => id === 'gemini' ? { projectChat: async () => { geminiCalls++; return textResult('不应调用'); } } : null,
+    }, async ({ pm }) => {
+      const run = await runProjectDraft(pm, { maxRounds: 1 });
+      assert.deepEqual(executed, ['Failed', 'Original']);
+      assert.equal(run.collapsibleDetails.rejectedPlanChanges?.[0]?.error, 'DEVIATION_REASON_REQUIRED');
+      assert.equal(geminiCalls, 0);
+    });
+  });
+  await test('R10-F P3-3 轮内改派卡外免费模型出差额卡且零调用', async () => {
+    let geminiCalls = 0;
+    await withProjectFixture({
+      isReady: id => ['openai', 'zhipu', 'gemini'].includes(id),
+      planning: prompt => prompt.includes('任务 Failed 失败')
+        ? { baseRevision: 1, reason: '改派卡外免费文字模型', tasks: [patchTask('New', {
+          providerId: 'gemini', model: 'gemini-3.8-flash', capability: 'text', writeScope: [],
+          selectionReason: '免费分析辅助', deviationReason: '偏离首位使用免费文字模型',
+        })] }
+        : draftOutput([patchTask('Failed'), patchTask('Original')]),
+      work: request => request.id === 'Failed' ? { ok: false, error: 'CLI_FAILED' } : { ok: true },
+      getProvider: id => id === 'gemini' ? { projectChat: async () => { geminiCalls++; return textResult('不应调用'); } } : null,
+    }, async ({ pm, pauses }) => {
+      await runProjectDraft(pm, { maxRounds: 1 });
+      assert.equal(geminiCalls, 0);
+      assert.equal(pauses[0]?.type, 'plan_delta');
+      assert.equal(pauses[0]?.terminal, true);
+      assert.equal(pauses[0]?.planDelta?.selections?.[0]?.providerId, 'gemini');
+    });
   });
 }
 

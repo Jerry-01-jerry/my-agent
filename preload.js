@@ -45,6 +45,7 @@ contextBridge.exposeInMainWorld('api', {
   spaceUnarchive: (payload) => ipcRenderer.invoke('space:unarchive', payload),
   spaceSelect: (payload) => ipcRenderer.invoke('space:select', payload),
   spaceSetMembers: (payload) => ipcRenderer.invoke('space:setMembers', payload),
+  spaceSetLeader: (payload) => ipcRenderer.invoke('space:setLeader', payload),
   spaceConfirmBinding: (payload) => ipcRenderer.invoke('space:confirmBinding', payload),
   onSpaceSelected: (cb) => {
     const handler = (_event, ev) => cb(ev);
@@ -103,6 +104,11 @@ contextBridge.exposeInMainWorld('api', {
   projectMemberReadView: (payload) => ipcRenderer.invoke('projectMember:readView', payload),
   projectMemberStop: (payload) => ipcRenderer.invoke('projectMember:stop', payload),
   projectMemberUndo: (payload) => ipcRenderer.invoke('projectMember:undo', payload),
+  projectMemberProposeIndependent: (payload) => ipcRenderer.invoke('projectMember:proposeIndependent', payload),
+  projectMemberConfirmIndependent: (payload) => ipcRenderer.invoke('projectMember:confirmIndependent', payload),
+  projectMemberSelectCandidate: (payload) => ipcRenderer.invoke('projectMember:selectCandidate', payload),
+  leaderAnswerClarification: (payload) => ipcRenderer.invoke('leader:answerClarification', payload),
+  leaderDecideDraftingCard: (payload) => ipcRenderer.invoke('leader:decideDraftingCard', payload),
   onProjectMemberEvent: (cb) => {
     const handler = (_event, ev) => cb(ev);
     ipcRenderer.on('projectMember:event', handler);

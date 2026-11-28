@@ -27,6 +27,7 @@ const { buildTaskPrompt } = require('../workers/codex');
 const {
   createSnapshot,
   readSnapshotFileBytes,
+  computeTreeHash,
   computeDiff,
   detectAndRestoreViolations,
   previewUndo: snapshotPreviewUndo,
@@ -51,6 +52,9 @@ const {
   DEFAULT_DRAFTING_MAX_OUTPUT_TOKENS,
   authorizeDraftingCall,
   buildLeaderReferenceTable,
+  buildIndependentAlternativesPlan,
+  buildIndependentAutonomyCard,
+  freezeAutonomyCard,
   computeActualSpend,
   estimateCallCostBound,
   lookupPricing,
@@ -64,10 +68,10 @@ const { openOwnerPreferencesStore } = require('./owner-preferences');
 const {
   openEvidenceStore, UNAVAILABLE, checkPrivateDirectory, createPrivateDirectory, readPrivateFile, persistReplace,
 } = require('./member-evidence');
-const { appendMissingBubbles: renderMissingBubbles, buildChatView, buildTaskView } = require('./member-views');
-const { CREDENTIAL_SIGNATURES, collectHostSecrets, diffTrees, redactText } = require('./candidate-gate');
+const { appendMissingBubbles: renderMissingBubbles, buildChatView, buildTaskView, readMemberViews } = require('./member-views');
+const { CREDENTIAL_SIGNATURES, collectHostSecrets, diffTrees, redactText, evaluateCandidate } = require('./candidate-gate');
 const { createMemberNotes } = require('./member-notes');
-const { verifyFrozenStaging } = require('../workers/sandbox/launcher');
+const { freezeCandidateToStaging, verifyFrozenStaging, cleanupReadOnlyStagingDir } = require('../workers/sandbox/launcher');
 const { DEFAULT_MODEL: QODER_DEFAULT_MODEL } = require('../workers/qoder');
 const {
   DEFAULT_MODEL: CODEBUDDY_DEFAULT_MODEL,
@@ -94,6 +98,8 @@ const {
   buildUnifiedDiffFromFrozen,
   publishFrozenToBinding,
   resolveWriterSessionKey,
+  ensureSandboxAppDataLayout,
+  copyAcceptedBaselineToSandbox,
 } = require('../workers/qoder-writer');
 
 const DEFAULT_SKILL_PATH = path.join(APP_ROOT, 'skills', 'leader', 'SKILL.md');
@@ -666,9 +672,56 @@ function isOmittedReviewOrTestTask(t) {
 }
 
 function isWithinWriteScope(file, allowed) {
-  const root = path.posix.normalize(allowed).replace(/\/$/, '');
-  const candidate = path.posix.normalize(file).replace(/\/$/, '');
+  const root = path.posix.normalize(String(allowed || '')).replace(/\/$/, '');
+  const candidate = path.posix.normalize(String(file || '')).replace(/\/$/, '');
+  if (!candidate || candidate === '..' || candidate.startsWith('../') || path.posix.isAbsolute(candidate)) {
+    return false;
+  }
   return root === '.' || candidate === root || candidate.startsWith(root + '/');
+}
+
+function findOutOfScopePaths(gateRes, allowedPaths) {
+  const scope = Array.isArray(allowedPaths) && allowedPaths.length > 0 ? allowedPaths : ['.'];
+  const touched = new Set();
+  const diff = gateRes && gateRes.diff;
+  if (diff) {
+    for (const p of [...(diff.added || []), ...(diff.modified || []), ...(diff.deleted || [])]) {
+      if (typeof p === 'string' && p) touched.add(p);
+    }
+  }
+  for (const mv of (gateRes && Array.isArray(gateRes.movedFiles) ? gateRes.movedFiles : [])) {
+    if (mv && typeof mv.from === 'string' && mv.from) touched.add(mv.from);
+    if (mv && typeof mv.to === 'string' && mv.to) touched.add(mv.to);
+  }
+  const out = [];
+  for (const relPath of touched) {
+    if (!scope.some((allowed) => isWithinWriteScope(relPath, allowed))) {
+      out.push(relPath);
+    }
+  }
+  return out.sort();
+}
+
+function isInvalidWriteScopePath(file) {
+  return typeof file !== 'string'
+    || !file.trim()
+    || file.includes('\\')
+    || path.posix.isAbsolute(file)
+    || file.split('/').includes('..');
+}
+
+function mapGateAddedDependencies(gateRes) {
+  if (!gateRes || !gateRes.dependencyChanges || !Array.isArray(gateRes.dependencyChanges.packages)) {
+    return [];
+  }
+  return gateRes.dependencyChanges.packages
+    .filter((p) => p && p.from === null && p.to !== null)
+    .map((p) => ({
+      name: p.name,
+      version: p.to || '',
+      section: p.group || p.section || 'dependencies',
+      source: 'package.json',
+    }));
 }
 
 function assertLegacyWriteScope(scope, dataDir, spaceId) {
@@ -818,9 +871,7 @@ function validateRoundPlan(rawPlan, { workerRegistry, readyIds = [], experimenta
       depSet.add(d);
     }
 
-    if (autonomyEventsV2 && Array.isArray(t.writeScope) && t.writeScope.some(file =>
-      typeof file !== 'string' || !file.trim() || file.includes('\\') || path.posix.isAbsolute(file)
-      || file.split('/').includes('..'))) {
+    if (autonomyEventsV2 && Array.isArray(t.writeScope) && t.writeScope.some(isInvalidWriteScopePath)) {
       return { ok: false, error: 'INVALID_WRITE_SCOPE', detail: `任务 ${id} 写范围必须位于已绑定目录。` };
     }
     const meta = workerRegistry ? workerRegistry.getWorkerMeta(providerId) : null;
@@ -2092,6 +2143,7 @@ function createProjectManager(deps = {}) {
   const isRecoveryBlocked = typeof deps.isRecoveryBlocked === 'function' ? deps.isRecoveryBlocked : () => false;
   const setRecoveryRecord = typeof deps.setRecoveryRecord === 'function' ? deps.setRecoveryRecord : () => {};
   const onRollbackBeforeStep = typeof deps.onRollbackBeforeStep === 'function' ? deps.onRollbackBeforeStep : null;
+  const onBeforePublishApply = typeof deps.onBeforePublishApply === 'function' ? deps.onBeforePublishApply : null;
   const getNotionConfig = typeof deps.getNotionConfig === 'function' ? deps.getNotionConfig : null;
   const getReviewerProvider = typeof deps.getReviewerProvider === 'function' ? deps.getReviewerProvider : null;
   const getCodeBuddyModel = typeof deps.getCodeBuddyModel === 'function' ? deps.getCodeBuddyModel : null;
@@ -2183,6 +2235,20 @@ function createProjectManager(deps = {}) {
   let activeRun = null;
   let lastRun = null;
   let leaderMemberPlanId = null;
+  const memberDraftExtras = new Map();
+  const independentDrafts = new Map();
+  let latestIndependentDraftId = null;
+  const pendingDraftingCards = new Map();
+  let activePendingDraftingCardId = null;
+  let activeApprovedDraftingCardId = null;
+  let pendingClarification = null;
+  let lastKnownCollaborationMode = {
+    mode: deps.initialCollaborationMode?.mode || 'auto',
+    modeRevision: deps.initialCollaborationMode?.modeRevision ?? 0,
+  };
+  const getSpaceLeaderBinding = typeof deps.getSpaceLeaderBinding === 'function' ? deps.getSpaceLeaderBinding : null;
+  const onLeaderBindingActivated = typeof deps.onLeaderBindingActivated === 'function' ? deps.onLeaderBindingActivated : null;
+  const onCollaborationModeChanged = typeof deps.onCollaborationModeChanged === 'function' ? deps.onCollaborationModeChanged : null;
   const memberSpaceId = deps.spaceId || 'casual';
   const memberOwner = Object.freeze({ id: 'project-owner', role: 'owner' });
   const memberLeader = Object.freeze({ id: 'project-leader', role: 'leader' });
@@ -2190,7 +2256,7 @@ function createProjectManager(deps = {}) {
   // C: only an explicit host-side fake writer can use the question transport.
   const questionOptions = deps.memberDataDir && deps.qoderSandboxWriter && deps.memberQuestionOptions?.fakeMember === true
     ? deps.memberQuestionOptions : null;
-  const questionNow = questionOptions?.now || Date.now;
+  const questionNow = (typeof deps.now === 'function' ? deps.now : null) || questionOptions?.now || Date.now;
   const memberSubscribers = new Set();
   let memberEventStore;
   let memberEvidenceStore;
@@ -2374,6 +2440,7 @@ function createProjectManager(deps = {}) {
     const state = readClarificationState(requirementId);
     if (!state) return { ok: false, error: 'CLARIFICATION_NOT_FOUND', detail: '未找到待处理的方向澄清。' };
     if (state.status === 'answered') {
+      if (pendingClarification && pendingClarification.requirementId === requirementId) pendingClarification = null;
       return { ok: true, repeated: true, requirementId, resolved: state.resolved };
     }
     const resolved = resolveClarificationSelections(state, { answers, skip });
@@ -2403,6 +2470,10 @@ function createProjectManager(deps = {}) {
       answeredAt: questionNow(),
     };
     writeClarificationState(requirementId, nextState);
+    if (pendingClarification && pendingClarification.requirementId === requirementId) {
+      pendingClarification = null;
+    }
+    onEvent({ type: 'project-clarification-updated', pendingClarification: null });
     return { ok: true, requirementId, resolved, skipped: Boolean(skip) };
   }
 
@@ -2453,6 +2524,9 @@ function createProjectManager(deps = {}) {
       runId: run.runId,
       round: roundRecord.round,
       savedAt: questionNow(),
+      addedDependencies: Array.isArray(roundRecord.addedDependencies)
+        ? roundRecord.addedDependencies.map((d) => ({ ...d }))
+        : [],
       writerLogs: (roundRecord.tasks || []).map((t) => ({
         taskId: t.id,
         providerId: t.providerId,
@@ -2568,10 +2642,14 @@ function createProjectManager(deps = {}) {
     if (who.role === 'leader') return who.id === memberLeader.id;
     if (who.role === 'reviewer') {
       return Boolean(
-        activeRun?.memberCard &&
-        scope.runId === activeRun.runId &&
-        Array.isArray(activeRun.memberCard.reviewerPool) &&
-        activeRun.memberCard.reviewerPool.includes(who.id)
+        activeRun &&
+        scope.runId === activeRun.runId && (
+          (Array.isArray(activeRun.memberCard?.reviewerPool) && activeRun.memberCard.reviewerPool.includes(who.id)) ||
+          (Array.isArray(activeRun.approvedReviewers) && activeRun.approvedReviewers.includes(who.id)) ||
+          (REVIEWER_POOL_IDS.has(who.id) && activeRun.independentMode) ||
+          Boolean(activeRun.approvedAutonomyCard?.selections?.some(s => s.role === 'reviewer'
+            && [s.selected, ...s.alternatives].some(c => c.memberId === who.id)))
+        )
       );
     }
     return false;
@@ -2603,6 +2681,7 @@ function createProjectManager(deps = {}) {
         getAutonomyStore,
         getSpendHistoryStore,
         getBindingEpoch: () => currentMemberBinding()?.bindingEpoch ?? null,
+        getModeRevision: () => memberDispatch.getModeState().modeRevision,
         pricingTable: deps.autonomyPricingTable,
         now: questionNow,
       });
@@ -2795,22 +2874,37 @@ function createProjectManager(deps = {}) {
     return memberResult(() => {
       let stores = scopedMemberStores(spaceId);
       if (!stores) return { ok: false, error: 'MEMBER_SPACE_UNAVAILABLE' };
-      const build = view === 'chat' ? buildChatView : view === 'task' ? buildTaskView : null;
-      if (!build) return { ok: false, error: 'INVALID_VIEW' };
+      if (view !== 'chat' && view !== 'task') return { ok: false, error: 'INVALID_VIEW' };
       if (version === undefined) stores = refreshPendingMemberAudit(stores);
-      const events = readMemberEvents(stores);
+      const rawV1 = stores.events.read();
+      if (rawV1.issue) memberHostError(rawV1.issue.code);
+      const events = rawV1.events.filter(event => event.scope.bindingEpoch === stores.binding.bindingEpoch);
       const latest = events.at(-1)?.host.seq ?? 0;
       if (version !== undefined && (version !== 0 && !events.some(event => event.host.seq === version))) {
         return { ok: false, error: 'STALE_REVISION' };
       }
       const throughSeq = version ?? latest;
+      const viewsDataDir = (autonomyDataDir && fs.existsSync(autonomyDataDir)) ? autonomyDataDir : deps.memberDataDir;
+      const views = readMemberViews({
+        dataDir: viewsDataDir,
+        spaceId,
+        readV1: () => ({ events, issue: rawV1.issue }),
+        supportedVersions: autonomyEventsV2 ? [1, 2] : [1],
+      }, { throughSeq });
       const mode = events.findLast(event => event.action === 'mode.changed' && event.host.seq <= throughSeq);
-      return { ok: true, spaceId, bindingEpoch: stores.binding.bindingEpoch, version: throughSeq,
-        mode: mode?.result.mode ?? 'auto', modeRevision: mode?.host.modeRevision ?? 0,
-        view: build(events, { throughSeq }),
+      return {
+        ok: true,
+        spaceId,
+        bindingEpoch: stores.binding.bindingEpoch,
+        version: throughSeq,
+        mode: mode?.result.mode ?? 'auto',
+        modeRevision: mode?.host.modeRevision ?? 0,
+        view: views[view],
+        ...(views.autonomy ? { autonomy: views.autonomy } : {}),
         closedDrafts: events.filter(event => event.host.seq <= throughSeq && event.action === 'draft.closed'
           && event.host.reason === 'restart-unavailable')
-          .map(event => ({ draftId: event.host.draftId, revision: event.host.revision, code: 'MEMBER_DRAFT_LOST' })) };
+          .map(event => ({ draftId: event.host.draftId, revision: event.host.revision, code: 'MEMBER_DRAFT_LOST' })),
+      };
     });
   }
 
@@ -4057,6 +4151,9 @@ function createProjectManager(deps = {}) {
       ...(d.draftingUsed ? { draftingUsed: structuredClone(d.draftingUsed) } : {}),
       projectNotesTruncated: Boolean(d.projectNotesTruncated),
       projectNotesNotice: d.projectNotesNotice || null,
+      ...(d.collaborationMode ? { collaborationMode: d.collaborationMode } : {}),
+      ...(d.modeRevision !== undefined ? { modeRevision: d.modeRevision } : {}),
+      ...(d.modeSource ? { modeSource: d.modeSource } : {}),
       ...(d.collapsibleDetails ? { collapsibleDetails: structuredClone(d.collapsibleDetails) } : {}),
       dispatched: Boolean(d.dispatched),
       dispatchable: Boolean(!d.dispatched && d.testCommand && d.roundPlan && d.roundPlan.tasks.length > 0),
@@ -4083,6 +4180,13 @@ function createProjectManager(deps = {}) {
       expectedRecovery: a.expectedRecovery || null,
       affectedTasks: Array.isArray(a.affectedTasks) ? a.affectedTasks.slice() : [],
       executableConfigFiles: Array.isArray(a.executableConfigFiles) ? a.executableConfigFiles.map((f) => ({ ...f })) : [],
+      deletedFiles: Array.isArray(a.deletedFiles) ? a.deletedFiles.slice() : [],
+      movedFiles: Array.isArray(a.movedFiles) ? a.movedFiles.map((m) => ({ ...m })) : [],
+      sensitiveOperations: Array.isArray(a.sensitiveOperations) ? a.sensitiveOperations.map((op) => ({ ...op })) : [],
+      baselineTreeHash: a.baselineTreeHash || null,
+      candidateTreeHash: a.candidateTreeHash || null,
+      expiresAt: a.expiresAt || null,
+      ...(Array.isArray(a.candidates) ? { candidates: a.candidates.map((c) => ({ ...c })) } : {}),
       dependencyChanges: a.dependencyChanges ? { ...a.dependencyChanges, packages: Array.isArray(a.dependencyChanges.packages) ? a.dependencyChanges.packages.map((p) => ({ ...p })) : [] } : null,
       confirmationCard: a.confirmationCard ? { residualRisk: a.confirmationCard.residualRisk, lines: (a.confirmationCard.lines || []).slice() } : null,
       residualRisk: a.residualRisk || null,
@@ -4123,7 +4227,11 @@ function createProjectManager(deps = {}) {
       pendingAction: sanitizeAction(r.pendingAction),
       ...(r.planChanges ? { planRevision: r.planRevision, roundLeader: { ...r.roundLeader },
         pendingRoundLeader: r.pendingRoundLeader ? { ...r.pendingRoundLeader } : null,
-        collapsibleDetails: { defaultCollapsed: true, planChanges: structuredClone(r.planChanges) } } : {}),
+        collapsibleDetails: {
+          defaultCollapsed: true,
+          planChanges: structuredClone(r.planChanges),
+          rejectedPlanChanges: structuredClone(r.rejectedPlanChanges || []),
+        } } : {}),
       rounds: (r.rounds || []).map((rd) => ({
         round: rd.round,
         status: rd.status,
@@ -4215,6 +4323,7 @@ function createProjectManager(deps = {}) {
           }
         : null,
       summary: r.summary || null,
+      failReason: r.failReason || null,
     };
   }
 
@@ -4230,9 +4339,84 @@ function createProjectManager(deps = {}) {
   }
 
   function getState() {
+    let rawDraft = leaderMemberPlanId ? memberDispatch.getPendingDraft(leaderMemberPlanId) : draft;
+    if (rawDraft && leaderMemberPlanId && memberDraftExtras.has(rawDraft.planId)) {
+      const extra = memberDraftExtras.get(rawDraft.planId);
+      rawDraft = {
+        ...rawDraft,
+        ...extra,
+        ...(rawDraft.memberCard ? {
+          memberCard: {
+            ...rawDraft.memberCard,
+            projectNotesTruncated: extra.projectNotesTruncated,
+            projectNotesNotice: extra.projectNotesNotice,
+            ...(extra.collapsibleDetails ? { collapsibleDetails: structuredClone(extra.collapsibleDetails) } : {}),
+          },
+        } : {}),
+      };
+    }
+    const pubDraft = sanitizeDraft(rawDraft);
+    let curMode = lastKnownCollaborationMode;
+    try {
+      const liveMode = memberDispatch.getModeState();
+      if (liveMode && typeof liveMode.mode === 'string') {
+        curMode = liveMode;
+        lastKnownCollaborationMode = { mode: liveMode.mode, modeRevision: liveMode.modeRevision ?? 0 };
+      }
+    } catch (_) {
+      curMode = lastKnownCollaborationMode;
+    }
+    const curBinding = currentMemberBinding();
+    const curEpoch = curBinding?.bindingEpoch ?? null;
+    const indepRaw = latestIndependentDraftId ? independentDrafts.get(latestIndependentDraftId) : null;
+    const independentDraft =
+      indepRaw &&
+      !indepRaw.dispatched &&
+      indepRaw.modeRevision === curMode.modeRevision &&
+      (curEpoch === null || indepRaw.bindingEpoch === curEpoch)
+        ? {
+            planId: indepRaw.planId,
+            revision: indepRaw.revision,
+            mode: 'independent',
+            modeRevision: indepRaw.modeRevision,
+            goal: indepRaw.goal,
+            acceptance: indepRaw.acceptance.map((a) => ({ ...a })),
+            testCommand: indepRaw.testCommand,
+            deadline: indepRaw.deadline,
+            count: indepRaw.plan.count,
+            multiplier: indepRaw.plan.multiplier,
+            singleBaseline: indepRaw.plan.singleBaseline,
+            perCandidate: indepRaw.plan.perCandidate,
+            comparisonAndReviewEstimate: indepRaw.plan.comparisonAndReviewEstimate,
+            totalEstimate: indepRaw.plan.totalEstimate,
+            multiplierNotice: indepRaw.plan.multiplierNotice,
+            summaryText: indepRaw.plan.summaryText,
+            selections: indepRaw.card.selections,
+            projectNotesTruncated: Boolean(indepRaw.projectNotesTruncated),
+            projectNotesNotice: indepRaw.projectNotesNotice || null,
+            ...(indepRaw.collapsibleDetails ? { collapsibleDetails: structuredClone(indepRaw.collapsibleDetails) } : {}),
+          }
+        : null;
+    const pendingCardEntry = activePendingDraftingCardId ? pendingDraftingCards.get(activePendingDraftingCardId) : null;
+    const pendingDraftingCard =
+      pendingCardEntry &&
+      pendingCardEntry.status === 'pending' &&
+      pendingCardEntry.modeRevision === curMode.modeRevision &&
+      (curEpoch === null || pendingCardEntry.bindingEpoch === curEpoch) &&
+      questionNow() < Date.parse(pendingCardEntry.card.deadline)
+        ? sanitizeDraftingCardPublic(pendingCardEntry)
+        : null;
     return {
       selectedFolder: selectedFolder ? { ...selectedFolder } : null,
-      draft: sanitizeDraft(leaderMemberPlanId ? memberDispatch.getPendingDraft(leaderMemberPlanId) : draft),
+      autonomyEventsV2,
+      collaborationMode: curMode,
+      draft: pubDraft,
+      independentDraft,
+      pendingDraftingCard,
+      pendingClarification:
+        pendingClarification && pendingClarification.modeRevision === curMode.modeRevision
+          ? structuredClone(pendingClarification)
+          : null,
       activeDraft: activeDraft ? { draftId: activeDraft.draftId, status: activeDraft.status } : null,
       activeRun: sanitizeRun(activeRun),
       lastRun: sanitizeRun(lastRun),
@@ -4320,9 +4504,11 @@ function createProjectManager(deps = {}) {
     signal,
     memberWriterReady = false,
     budgetLedger = null,
+    approvalModeRevision,
     budgetPurpose = 'drafting',
     round = null,
     includeReferenceSummary = true,
+    isDiscussion = false,
     protectedUserTail = null,
     selectedLeader = null,
   }) {
@@ -4365,6 +4551,29 @@ function createProjectManager(deps = {}) {
       };
     };
 
+    const staleApproval = () => approvalModeRevision !== undefined &&
+      approvalModeRevision !== memberDispatch.getModeState().modeRevision
+      ? { ok: false, error: 'STALE_REVISION', detail: '协作模式已切换，旧模式的付费起草卡已失效。' }
+      : null;
+
+    async function reserveLeaderCall(request) {
+      const staleBeforeReserve = staleApproval();
+      if (staleBeforeReserve) return staleBeforeReserve;
+      const reserved = await budgetLedger.reserve(request);
+      if (!reserved.ok) return reserved;
+      const staleBeforeIntent = staleApproval();
+      if (staleBeforeIntent) {
+        await budgetLedger.abortUnsent(request.reservationId, { reason: 'stale_revision' });
+        return staleBeforeIntent;
+      }
+      const intent = await budgetLedger.markIntended(request.reservationId, { effectId: `eff-${crypto.randomUUID()}`, round });
+      if (!intent.ok) {
+        await budgetLedger.abortUnsent(request.reservationId, { reason: 'intent_failed' });
+        return intent;
+      }
+      return reserved;
+    }
+
     // 默认优先使用 GPT Codex CLI 只读模式（--sandbox read-only -C <项目文件夹>）
     const openaiAvail = await checkAvail('openai');
     const codexExec = workerRegistry.getExecutor('openai');
@@ -4405,7 +4614,7 @@ function createProjectManager(deps = {}) {
       let codexResId = null;
       if (autonomyEventsV2 && budgetLedger) {
         codexResId = `leader-codex-${crypto.randomUUID()}`;
-        const rev = await budgetLedger.reserve({
+        const rev = await reserveLeaderCall({
           reservationId: codexResId,
           purpose: budgetPurpose,
           provider: 'openai',
@@ -4415,16 +4624,15 @@ function createProjectManager(deps = {}) {
           round,
         });
         if (!rev.ok) return mapReserveFailure(rev);
-        const intent = await budgetLedger.markIntended(codexResId, { effectId: `eff-${crypto.randomUUID()}`, round });
-        if (!intent.ok) {
-          await budgetLedger.abortUnsent(codexResId, { reason: 'intent_failed' });
-          return mapReserveFailure(intent);
-        }
       }
 
+      const staleBeforeCodex = staleApproval();
+      if (staleBeforeCodex) return staleBeforeCodex;
+
       let exitEv = null;
+      let handle = null;
       try {
-        const handle = codexExec.start(
+        handle = codexExec.start(
           {
             mode: 'read-only',
             capability: 'projectRead',
@@ -4438,20 +4646,29 @@ function createProjectManager(deps = {}) {
         if (activeRun) activeRun.currentHandle = handle;
         if (activeDraft) activeDraft.currentHandle = handle;
         exitEv = await handle.result;
-        if (activeRun && activeRun.currentHandle === handle) activeRun.currentHandle = null;
-        if (activeDraft && activeDraft.currentHandle === handle) activeDraft.currentHandle = null;
+      } catch (err) {
+        if (!isDiscussion) throw err;
+        exitEv = { ok: false, error: ErrorCode.CLI_FAILED, detail: err?.message || '负责人执行失败' };
       } finally {
+        if (handle && activeRun?.currentHandle === handle) activeRun.currentHandle = null;
+        if (handle && activeDraft?.currentHandle === handle) activeDraft.currentHandle = null;
         if (autonomyEventsV2 && budgetLedger && codexResId) {
           const outcome = exitEv?.ok ? 'ok' : (exitEv?.error === ErrorCode.CANCELLED ? 'cancelled' : (exitEv?.error || 'error'));
-          await budgetLedger.settle(codexResId, {
-            callId: exitEv?.ok ? `codex-${codexResId}` : null,
-            outcome,
-            amount: exitEv?.ok ? 0 : null,
-            unit: 'calls',
-            quality: exitEv?.ok ? 'reported' : 'unknown',
-            durationMs: exitEv?.durationMs || 0,
-            taskType: budgetPurpose,
-          }).catch(() => {});
+          const released = isDiscussion && !exitEv?.ok && await budgetLedger.abortUnsent(codexResId, {
+            reason: outcome,
+            failedDiscussion: true,
+          }).catch(() => null);
+          if (!released?.ok) {
+            await budgetLedger.settle(codexResId, {
+              callId: exitEv?.ok ? `codex-${codexResId}` : null,
+              outcome,
+              amount: exitEv?.ok ? 0 : null,
+              unit: 'calls',
+              quality: exitEv?.ok ? 'reported' : 'unknown',
+              durationMs: exitEv?.durationMs || 0,
+              taskType: budgetPurpose,
+            }).catch(() => {});
+          }
         }
       }
 
@@ -4524,7 +4741,7 @@ function createProjectManager(deps = {}) {
       let reservedBound = null;
       if (autonomyEventsV2 && budgetLedger) {
         dsResId = `leader-ds-${crypto.randomUUID()}`;
-        const rev = await budgetLedger.reserve({
+        const rev = await reserveLeaderCall({
           reservationId: dsResId,
           purpose: budgetPurpose,
           provider: 'deepseek',
@@ -4536,12 +4753,10 @@ function createProjectManager(deps = {}) {
         });
         if (!rev.ok) return mapReserveFailure(rev);
         reservedBound = rev.reservation;
-        const intent = await budgetLedger.markIntended(dsResId, { effectId: `eff-${crypto.randomUUID()}`, round });
-        if (!intent.ok) {
-          await budgetLedger.abortUnsent(dsResId, { reason: 'intent_failed' });
-          return mapReserveFailure(intent);
-        }
       }
+
+      const staleBeforeDeepSeek = staleApproval();
+      if (staleBeforeDeepSeek) return staleBeforeDeepSeek;
 
       let res = null;
       let thrown = null;
@@ -4552,27 +4767,31 @@ function createProjectManager(deps = {}) {
         res = { ok: false, error: ErrorCode.HTTP, detail: (err && err.message) || 'DeepSeek 调用异常' };
       } finally {
         if (autonomyEventsV2 && budgetLedger && dsResId) {
-          const actual = res && res.ok
-            ? computeActualSpend({
-                provider: 'deepseek',
-                model: deepseekModel,
-                inputTokens: res.usage?.inputTokens,
-                outputTokens: res.usage?.outputTokens,
-                pricingTable: deps.autonomyPricingTable,
-              })
-            : { amount: null, unit: reservedBound?.unit || 'cny_fen', quality: 'unknown' };
           const outcome = res?.ok ? 'ok' : (res?.error === ErrorCode.CANCELLED ? 'cancelled' : (res?.error || 'error'));
-          await budgetLedger.settle(dsResId, {
-            callId: res?.ok ? `ds-${dsResId}` : null,
-            outcome,
-            amount: actual.amount,
-            unit: actual.unit,
-            quality: actual.quality,
-            inputTokens: res?.usage?.inputTokens ?? null,
-            outputTokens: res?.usage?.outputTokens ?? null,
-            durationMs: Date.now() - started,
-            taskType: budgetPurpose,
-          }).catch(() => {});
+          const released = isDiscussion && !res?.ok && reservedBound?.paid === false
+            && await budgetLedger.abortUnsent(dsResId, { reason: outcome, failedDiscussion: true }).catch(() => null);
+          if (!released?.ok) {
+            const actual = res?.ok || res?.usage
+              ? computeActualSpend({
+                  provider: 'deepseek',
+                  model: deepseekModel,
+                  inputTokens: res.usage?.inputTokens,
+                  outputTokens: res.usage?.outputTokens,
+                  pricingTable: deps.autonomyPricingTable,
+                })
+              : { amount: null, unit: reservedBound?.unit || 'cny_fen', quality: 'unknown' };
+            await budgetLedger.settle(dsResId, {
+              callId: res?.callId || (res?.ok || res?.usage ? `ds-${dsResId}` : null),
+              outcome,
+              amount: actual.amount,
+              unit: actual.unit,
+              quality: actual.quality,
+              inputTokens: res?.usage?.inputTokens ?? null,
+              outputTokens: res?.usage?.outputTokens ?? null,
+              durationMs: Date.now() - started,
+              taskType: budgetPurpose,
+            }).catch(() => {});
+          }
         }
       }
       if (thrown) {
@@ -4609,6 +4828,218 @@ function createProjectManager(deps = {}) {
 
   // ── 首次起草（只读理解项目 + 写 PROJECT.md 草稿；零工人写/测试/复核调用）──
 
+  function resolveEffectiveProjectLeader(payloadProviderId = null) {
+    const fromPayload = typeof payloadProviderId === 'string' && payloadProviderId.trim() ? payloadProviderId.trim() : null;
+    if (fromPayload && fromPayload !== 'auto') {
+      return { providerId: fromPayload };
+    }
+    const spaceBinding = getSpaceLeaderBinding ? getSpaceLeaderBinding() : null;
+    const boundProv = typeof spaceBinding?.providerId === 'string' && spaceBinding.providerId.trim() ? spaceBinding.providerId.trim() : null;
+    if (boundProv && boundProv !== 'auto') {
+      return { providerId: boundProv, ...(spaceBinding?.model ? { model: spaceBinding.model } : {}) };
+    }
+    return null;
+  }
+
+  function sanitizeDraftingCardPublic(entry) {
+    if (!entry || !entry.card) return null;
+    return {
+      cardId: entry.card.cardId,
+      spaceId: entry.card.spaceId,
+      bindingEpoch: entry.card.bindingEpoch,
+      modeRevision: entry.modeRevision,
+      providerId: entry.providerId,
+      model: entry.model,
+      quotaSource: entry.quotaSource,
+      selectionReason: entry.selectionReason,
+      budget: structuredClone(entry.card.budget),
+      paidGrants: structuredClone(entry.card.paidGrants),
+      deadline: entry.card.deadline,
+      status: entry.status,
+    };
+  }
+
+  function createPendingDraftingCard({ providerId = 'deepseek', model = null, purpose = 'drafting', maxCalls = 5, goal = '授权付费负责人起草与讨论' } = {}) {
+    if (!autonomyEventsV2) return { ok: false, error: 'AUTONOMY_DISABLED' };
+    const binding = currentMemberBinding();
+    if (!binding) return { ok: false, error: 'INVALID_BINDING', detail: '请先绑定有效项目目录。' };
+    const targetProv = typeof providerId === 'string' && providerId.trim() ? providerId.trim() : 'deepseek';
+    const targetModel = typeof model === 'string' && model.trim()
+      ? model.trim()
+      : (targetProv === 'deepseek' ? deepseekModel : targetProv === 'openai' ? 'codex-cli' : targetProv);
+    const derived = resolveModelVendorPolicy(targetModel, targetProv);
+    const family = derived.vendorKnown ? derived.vendor : targetProv;
+    const strength = targetProv === 'deepseek' ? 'high' : 'default';
+    const perCall = estimateCallCostBound({
+      provider: targetProv,
+      model: targetModel,
+      strength,
+      maxInputTokens: 16384,
+      maxOutputTokens: DEFAULT_DRAFTING_MAX_OUTPUT_TOKENS,
+      pricingTable: deps.autonomyPricingTable,
+    });
+    if (!perCall.ok) return perCall;
+    const callsCap = Number.isSafeInteger(maxCalls) && maxCalls >= 1 && maxCalls <= 32 ? maxCalls : 5;
+    const unit = perCall.unit || 'cny_fen';
+    const perAmount = perCall.paid ? Math.max(1, perCall.upperBoundAmount || 0) : 0;
+    const totalSpend = perCall.paid ? perAmount * callsCap : 0;
+    const modeState = memberDispatch.getModeState();
+    const cardId = `draftcard-${++planSeq}-${crypto.randomBytes(3).toString('hex')}`;
+    const deadline = new Date(questionNow() + 30 * 60 * 1000).toISOString();
+    const quotaSource = perCall.paid ? `${targetProv} 按量 API 余额` : '订阅/免费额度';
+    const selectionReason = '老板确认授权付费负责人用于只读讨论与规划';
+    const paidGrants = perCall.paid
+      ? ['drafting', 'planning'].map((p) => ({
+          provider: targetProv,
+          model: targetModel,
+          family,
+          strength,
+          purpose: p,
+          unit,
+          maxSpend: totalSpend,
+        }))
+      : [];
+    const curLeader = getSpaceLeaderBinding ? getSpaceLeaderBinding() : null;
+    const frozen = freezeAutonomyCard({
+      cardId,
+      cardVersion: 2,
+      planRevision: 1,
+      priorApprovalRef: null,
+      source: 'owner',
+      spaceId: memberSpaceId,
+      bindingEpoch: binding.bindingEpoch,
+      modeRevision: modeState.modeRevision,
+      goal: typeof goal === 'string' && goal.trim() ? goal.trim().slice(0, 500) : '授权付费负责人起草与讨论',
+      acceptanceIds: ['draft'],
+      testFingerprint: '0'.repeat(64),
+      risks: perCall.paid ? ['产生按量 API 费用，受硬上限约束'] : ['零增量费用'],
+      deadline,
+      roundLeader: {
+        provider: targetProv,
+        model: targetModel,
+        family,
+        settingsRevision: Number.isSafeInteger(curLeader?.settingsRevision) ? curLeader.settingsRevision : 0,
+        round: 0,
+      },
+      scopePolicy: {
+        paths: ['.'],
+        acceptanceIds: ['draft'],
+        capabilities: ['projectRead'],
+        quality: 'balanced',
+      },
+      selections: [{
+        role: 'leader',
+        selected: {
+          memberId: targetProv,
+          provider: targetProv,
+          model: targetModel,
+          family,
+          strength,
+          quotaSource,
+          paid: Boolean(perCall.paid),
+        },
+        alternatives: [],
+        selectionReason,
+        deviationReason: null,
+      }],
+      referenceSnapshotRef: { kind: 'reference-snapshot', sha256: '0'.repeat(64) },
+      budget: {
+        estimatedCalls: callsCap,
+        estimatedSpend: [{ unit, amount: totalSpend }],
+        maxCalls: callsCap,
+        maxSpend: [{ unit, amount: totalSpend }],
+        acceptanceReserve: { calls: 0, spend: [] },
+        estimateRevision: 1,
+        draftingUsed: { calls: 0, spend: [] },
+      },
+      paidGrants,
+      collaboration: { mode: modeState.mode === 'group' ? 'group' : 'auto', source: 'owner', memberIds: [], discussionMaxCalls: callsCap },
+      alternatives: null,
+      assumptions: ['仅授权本群只读起草与讨论调用，实写任务另行出卡'],
+      decompositionReason: selectionReason,
+      clarificationRef: null,
+    });
+    const entry = {
+      card: frozen.card,
+      cardRef: frozen.cardRef,
+      providerId: targetProv,
+      model: targetModel,
+      quotaSource,
+      selectionReason,
+      bindingEpoch: binding.bindingEpoch,
+      modeRevision: modeState.modeRevision,
+      status: 'pending',
+      createdAt: questionNow(),
+    };
+    pendingDraftingCards.set(cardId, entry);
+    activePendingDraftingCardId = cardId;
+    const pubCard = sanitizeDraftingCardPublic(entry);
+    onEvent({ type: 'project-drafting-card-ready', draftingCard: pubCard });
+    return { ok: true, card: pubCard };
+  }
+
+  function decidePendingDraftingCard({ cardId, decision, expectedModeRevision, requestId } = {}) {
+    if (!autonomyEventsV2) return { ok: false, error: 'AUTONOMY_DISABLED' };
+    if (typeof cardId !== 'string' || !cardId || !['approve', 'reject'].includes(decision)) {
+      return { ok: false, error: 'INVALID_INPUT', detail: '缺少有效的起草卡 ID 或审批决定。' };
+    }
+    const entry = pendingDraftingCards.get(cardId);
+    if (!entry) {
+      return { ok: false, error: 'CARD_NOT_FOUND', detail: '未找到对应的付费起草确认卡。' };
+    }
+    const binding = currentMemberBinding();
+    const curMode = memberDispatch.getModeState();
+    if (!binding || entry.bindingEpoch !== binding.bindingEpoch) {
+      return { ok: false, error: 'STALE_BINDING_EPOCH', detail: '项目目录绑定已变更，原起草卡已失效。' };
+    }
+    if (entry.modeRevision !== curMode.modeRevision || (expectedModeRevision !== undefined && expectedModeRevision !== curMode.modeRevision)) {
+      return { ok: false, error: 'STALE_REVISION', detail: '协作模式已切换，旧模式的付费起草卡已失效。' };
+    }
+    if (entry.status !== 'pending') {
+      return { ok: false, error: 'CARD_ALREADY_DECIDED', detail: '该付费起草卡已处理。' };
+    }
+    if (questionNow() >= Date.parse(entry.card.deadline)) {
+      entry.status = 'expired';
+      if (activePendingDraftingCardId === cardId) activePendingDraftingCardId = null;
+      return { ok: false, error: 'APPROVAL_EXPIRED', detail: '付费起草卡已过期。' };
+    }
+    if (decision === 'reject') {
+      entry.status = 'rejected';
+      if (activePendingDraftingCardId === cardId) activePendingDraftingCardId = null;
+      onEvent({ type: 'project-drafting-card-ready', draftingCard: null });
+      return { ok: true, cardId, decision: 'reject' };
+    }
+    const approved = approveDraftingCard({ card: entry.card, ownerWho: memberOwner, requestId });
+    if (!approved.ok) return approved;
+    entry.status = 'approved';
+    entry.approvalRef = approved.approvalRef;
+    if (activePendingDraftingCardId === cardId) activePendingDraftingCardId = null;
+    activeApprovedDraftingCardId = cardId;
+    onEvent({ type: 'project-drafting-card-ready', draftingCard: null });
+    return {
+      ok: true,
+      cardId,
+      decision: 'approve',
+      approvalRef: approved.approvalRef,
+      deadline: approved.deadline,
+    };
+  }
+
+  function resolveCurrentActiveApprovedCard() {
+    if (!activeApprovedDraftingCardId) return null;
+    const entry = pendingDraftingCards.get(activeApprovedDraftingCardId);
+    const binding = currentMemberBinding();
+    const curMode = memberDispatch.getModeState();
+    if (!entry || entry.status !== 'approved' || !binding || entry.bindingEpoch !== binding.bindingEpoch
+      || entry.modeRevision !== curMode.modeRevision || questionNow() >= Date.parse(entry.card.deadline)) {
+      activeApprovedDraftingCardId = null;
+      return null;
+    }
+    return getDraftingApprovalStore()?.resolveApprovedDrafting({
+      approvalRef: entry.approvalRef, cardId: entry.card.cardId, modeRevision: curMode.modeRevision,
+    }) || null;
+  }
+
   async function handleOwnerMessage(payload = {}) {
     if (!isPlainObject(payload)) {
       return { ok: false, error: 'INVALID_INPUT', detail: '请求参数格式不正确。' };
@@ -4628,22 +5059,36 @@ function createProjectManager(deps = {}) {
     if (!text) {
       return { ok: false, error: 'EMPTY_TEXT', detail: '请输入讨论内容。' };
     }
+    const selectedLeader = resolveEffectiveProjectLeader(payload.providerId);
+    if (selectedLeader && !['openai', 'deepseek'].includes(selectedLeader.providerId)) {
+      return { ok: false, error: 'UNSUPPORTED_LEADER_MODEL', detail: '项目负责人只支持已接入的只读模型。' };
+    }
     const readyIds = await resolveReadyIds();
     let ledger = null;
+    let approvalModeRevision;
     if (autonomyEventsV2) {
       const approvalStore = getDraftingApprovalStore();
       const curEpoch = currentMemberBinding()?.bindingEpoch ?? 0;
+      const curModeRev = memberDispatch.getModeState().modeRevision;
       if (payload.draftingApprovalRef || payload.draftingCardId) {
         const resolvedApproval = approvalStore?.resolveApprovedDrafting({
           approvalRef: payload.draftingApprovalRef || null,
           cardId: payload.draftingCardId || null,
+          modeRevision: curModeRev,
         });
         if (!resolvedApproval || !resolvedApproval.ok) {
           return resolvedApproval || { ok: false, error: 'PAID_DRAFTING_UNAUTHORIZED', detail: '未找到宿主批准的起草卡。' };
         }
         ledger = resolvedApproval.ledger;
-      } else if (approvalStore) {
-        ledger = approvalStore.buildFreeDefaultLedger(`discuss-free-${curEpoch}-${Date.now().toString(36)}`, curEpoch);
+        approvalModeRevision = resolvedApproval.modeRevision;
+      } else {
+        const activeApproved = resolveCurrentActiveApprovedCard();
+        if (activeApproved && activeApproved.ok) {
+          ledger = activeApproved.ledger;
+          approvalModeRevision = activeApproved.modeRevision;
+        } else if (approvalStore) {
+          ledger = approvalStore.buildDailyDiscussionLedger(curEpoch, deps.defaultDiscussionMaxCalls);
+        }
       }
     }
     const prefBlock = autonomyEventsV2
@@ -4658,11 +5103,29 @@ function createProjectManager(deps = {}) {
       binding,
       promptText,
       readyIds,
+      selectedLeader,
       budgetLedger: ledger,
+      approvalModeRevision,
       budgetPurpose: 'drafting',
       includeReferenceSummary: false,
+      isDiscussion: true,
     });
-    if (!res.ok) return res;
+    if (!res.ok) {
+      if (autonomyEventsV2 && res.error === 'PAID_DRAFTING_UNAUTHORIZED') {
+        const cardRes = createPendingDraftingCard({
+          providerId: selectedLeader?.providerId || 'deepseek',
+          model: selectedLeader?.model || deepseekModel,
+          purpose: 'drafting',
+          goal: text,
+        });
+        if (cardRes.ok) {
+          return { ...res, draftingCard: cardRes.card };
+        }
+      }
+      return res;
+    }
+    appendLog({ kind: 'user', text });
+    appendLog({ kind: 'leader', text: res.text || '' });
     return {
       ok: true,
       mode: 'discuss',
@@ -4671,6 +5134,7 @@ function createProjectManager(deps = {}) {
       draft: null,
       providerId: res.providerId,
       model: res.model,
+      budgetSnapshot: ledger ? ledger.getSnapshot() : null,
     };
   }
 
@@ -4686,6 +5150,10 @@ function createProjectManager(deps = {}) {
     }
     if (activeDraft) {
       return { ok: false, error: 'DRAFT_BUSY', detail: '负责人正在理解项目并生成草稿，请稍候。' };
+    }
+    const explicitApproval = autonomyEventsV2 && (payload.draftingApprovalRef || payload.draftingCardId);
+    if (autonomyEventsV2 && !explicitApproval && memberDispatch.getModeState().mode === 'independent') {
+      return { ok: false, error: 'MODE_FORBIDS_LEADER', detail: '各自独立模式禁止负责人自动派发，请由老板显式选择成员。' };
     }
 
     const folderId = payload.folderId || (selectedFolder && selectedFolder.folderId);
@@ -4739,6 +5207,30 @@ function createProjectManager(deps = {}) {
 
     try {
       const readyIds = await resolveReadyIds();
+      let draftingLedger = null;
+      let draftingApprovalRef = null;
+      let approvalModeRevision;
+      let approvedDraftingCard = null;
+      if (explicitApproval) {
+        const approvalStore = getDraftingApprovalStore();
+        const currentMode = memberDispatch.getModeState();
+        const resolvedApproval = approvalStore?.resolveApprovedDrafting({
+          approvalRef: payload.draftingApprovalRef || null,
+          cardId: payload.draftingCardId || null,
+          modeRevision: currentMode.modeRevision,
+        });
+        if (!resolvedApproval || !resolvedApproval.ok) {
+          return resolvedApproval || { ok: false, error: 'PAID_DRAFTING_UNAUTHORIZED', detail: '未找到宿主批准的起草卡。' };
+        }
+        if (currentMode.mode === 'independent') {
+          return { ok: false, error: 'MODE_FORBIDS_LEADER', detail: '各自独立模式禁止负责人自动派发，请由老板显式选择成员。' };
+        }
+        draftingLedger = resolvedApproval.ledger;
+        draftingApprovalRef = resolvedApproval.approvalRef;
+        approvalModeRevision = resolvedApproval.modeRevision;
+        approvedDraftingCard = resolvedApproval.card;
+      }
+
       const candidates = discoverTestCandidates(binding);
       const memberWriterReady = Boolean(canDispatchQoder(binding, payload.experimentalQoderSandbox ?? experimentalQoderSandbox)
         && mode.mode !== 'independent' && deps.parseMemberPlan
@@ -4844,33 +5336,24 @@ function createProjectManager(deps = {}) {
         promptContractTail,
       ].join('\n');
 
-      let draftingLedger = null;
-      let draftingApprovalRef = null;
-      let approvedDraftingCard = null;
-      if (autonomyEventsV2) {
+      const selectedLeader = resolveEffectiveProjectLeader(payload.providerId);
+      if (selectedLeader && !['openai', 'deepseek'].includes(selectedLeader.providerId)) {
+        return { ok: false, error: 'UNSUPPORTED_LEADER_MODEL', detail: '项目负责人只支持已接入的只读模型。' };
+      }
+      if (autonomyEventsV2 && !explicitApproval) {
         const approvalStore = getDraftingApprovalStore();
         const curEpoch = currentMemberBinding()?.bindingEpoch ?? 0;
-        if (payload.draftingApprovalRef || payload.draftingCardId) {
-          const resolvedApproval = approvalStore?.resolveApprovedDrafting({
-            approvalRef: payload.draftingApprovalRef || null,
-            cardId: payload.draftingCardId || null,
-          });
-          if (!resolvedApproval || !resolvedApproval.ok) {
-            return resolvedApproval || { ok: false, error: 'PAID_DRAFTING_UNAUTHORIZED', detail: '未找到宿主批准的起草卡。' };
-          }
-          draftingLedger = resolvedApproval.ledger;
-          draftingApprovalRef = resolvedApproval.approvalRef;
-          approvedDraftingCard = resolvedApproval.card;
+        const activeApproved = resolveCurrentActiveApprovedCard();
+        if (activeApproved && activeApproved.ok) {
+          draftingLedger = activeApproved.ledger;
+          draftingApprovalRef = activeApproved.approvalRef;
+          approvalModeRevision = activeApproved.modeRevision;
+          approvedDraftingCard = activeApproved.card;
         } else if (approvalStore) {
           draftingLedger = approvalStore.buildFreeDefaultLedger(`draft-free-${curEpoch}-${draftRun.draftId}`, curEpoch);
         }
       }
 
-      const selectedLeader = autonomyEventsV2 && payload.providerId && payload.providerId !== 'auto'
-        ? { providerId: payload.providerId } : null;
-      if (selectedLeader && !['openai', 'deepseek'].includes(selectedLeader.providerId)) {
-        return { ok: false, error: 'UNSUPPORTED_LEADER_MODEL', detail: '项目负责人只支持已接入的只读模型。' };
-      }
       const leaderRes = await invokeProjectLeader({
         binding,
         promptText,
@@ -4879,6 +5362,7 @@ function createProjectManager(deps = {}) {
         selectedLeader,
         memberWriterReady,
         budgetLedger: draftingLedger,
+        approvalModeRevision,
         budgetPurpose: 'drafting',
         protectedUserTail: promptContractTail,
       });
@@ -4888,6 +5372,17 @@ function createProjectManager(deps = {}) {
       }
       if (!leaderRes.ok) {
         appendLog({ kind: 'error', text: `项目理解失败：${leaderRes.detail || leaderRes.error}`, technicalDetail: leaderRes.technicalDetail });
+        if (autonomyEventsV2 && leaderRes.error === 'PAID_DRAFTING_UNAUTHORIZED') {
+          const cardRes = createPendingDraftingCard({
+            providerId: selectedLeader?.providerId || 'deepseek',
+            model: selectedLeader?.model || deepseekModel,
+            purpose: 'drafting',
+            goal: text,
+          });
+          if (cardRes.ok) {
+            return { ...leaderRes, draftingCard: cardRes.card };
+          }
+        }
         return leaderRes;
       }
 
@@ -4950,6 +5445,13 @@ function createProjectManager(deps = {}) {
           clarification: checkedClarify.clarification,
           createdAt: questionNow(),
         });
+        pendingClarification = {
+          requirementId,
+          goal: text,
+          modeRevision: memberDispatch.getModeState().modeRevision,
+          clarification: checkedClarify.clarification,
+        };
+        onEvent({ type: 'project-clarification-updated', pendingClarification: structuredClone(pendingClarification) });
         return {
           ok: true,
           needsClarification: true,
@@ -4957,6 +5459,7 @@ function createProjectManager(deps = {}) {
           clarification: checkedClarify.clarification,
         };
       }
+      pendingClarification = null;
 
       const goal = typeof obj.goal === 'string' && obj.goal.trim() ? obj.goal.trim() : text;
       const statusSummary = typeof obj.statusSummary === 'string' ? obj.statusSummary.trim() : '';
@@ -4981,12 +5484,42 @@ function createProjectManager(deps = {}) {
         const member = deps.parseMemberPlan?.(obj);
         if (!member?.ok) return member || { ok: false, error: 'INVALID_MEMBER_PROPOSAL' };
         if (currentMemberBinding()?.folderId !== binding.folderId) return { ok: false, error: 'STALE_REVISION' };
-        const result = await proposeMemberTask({ ...member.proposal, modeRevision: mode.modeRevision }, memberLeader);
+        const curMode = memberDispatch.getModeState();
+        const result = await proposeMemberTask({ ...member.proposal, modeRevision: curMode.modeRevision }, memberLeader);
         if (!result.ok) return result;
         if (controller.signal.aborted) return { ok: false, error: ErrorCode.CANCELLED };
         leaderMemberPlanId = result.card.planId;
         draft = null;
-        const pubDraft = sanitizeDraft(memberDispatch.getPendingDraft(leaderMemberPlanId));
+        const memberCollapsible = autonomyEventsV2 ? {
+          defaultCollapsed: true,
+          assumptions: Array.isArray(obj.assumptions)
+            ? obj.assumptions.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim()).slice(0, 12)
+            : [],
+          decompositionReason: typeof obj.decompositionReason === 'string' ? obj.decompositionReason.trim() : '',
+          clarificationSummary: clarifyState && Array.isArray(clarifyState.resolved)
+            ? clarifyState.resolved.map((r) => `${r.prompt} → ${r.label} (${r.skipped ? 'skip/按推荐' : '老板选择'})`)
+            : [],
+          existingSolutions: normalizeExistingSolutions(obj.existingSolutions || payload.existingSolutions),
+        } : null;
+        const memberExtras = {
+          collaborationMode: curMode.mode,
+          modeRevision: curMode.modeRevision,
+          modeSource: curMode.modeRevision > 0 ? 'owner' : 'default',
+          projectNotesTruncated: Boolean(notesPrep.truncated),
+          projectNotesNotice: notesPrep.cardNotice || null,
+          ...(memberCollapsible ? { collapsibleDetails: memberCollapsible } : {}),
+        };
+        memberDraftExtras.set(leaderMemberPlanId, memberExtras);
+        const pendingMember = memberDispatch.getPendingDraft(leaderMemberPlanId);
+        const pubDraft = sanitizeDraft({
+          ...pendingMember,
+          ...memberExtras,
+        });
+        if (pubDraft && pubDraft.memberCard) {
+          pubDraft.memberCard.projectNotesTruncated = Boolean(notesPrep.truncated);
+          pubDraft.memberCard.projectNotesNotice = notesPrep.cardNotice || null;
+          if (memberCollapsible) pubDraft.memberCard.collapsibleDetails = memberCollapsible;
+        }
         onEvent({ type: 'project-draft-ready', draft: pubDraft });
         return { ...result, draft: pubDraft };
       }
@@ -5070,6 +5603,7 @@ function createProjectManager(deps = {}) {
 
       const planId = `pplan-${++planSeq}-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
       const revision = ++revisionSeq;
+      const curModeState = memberDispatch.getModeState();
       const newDraft = {
         planId,
         revision,
@@ -5077,6 +5611,9 @@ function createProjectManager(deps = {}) {
         projectId: binding.projectId,
         displayPath: binding.displayPath,
         isGitRepo: binding.isGitRepo,
+        collaborationMode: curModeState.mode,
+        modeRevision: curModeState.modeRevision,
+        modeSource: curModeState.modeRevision > 0 ? 'owner' : 'default',
         goal,
         statusSummary,
         acceptance,
@@ -5464,9 +6001,939 @@ function createProjectManager(deps = {}) {
     });
   }
 
+  // ── 各自独立模式（R10-F）：老板选 N → 单写手排队分别冻结 → 唯一选定 → 只选中树进测试/复核/发布 ──
+
+  async function proposeIndependentCandidates(payload = {}, actor = memberOwner) {
+    if (!autonomyEventsV2) {
+      return { ok: false, error: 'AUTONOMY_DISABLED', detail: '当前未开启自主度 v2 开关。' };
+    }
+    if (actor?.role === 'leader') {
+      return { ok: false, error: 'MODE_FORBIDS_LEADER', detail: '各自独立模式禁止负责人自动派发，必须由老板显式发起。' };
+    }
+    if (actor?.role !== 'owner' || actor?.id !== memberOwner.id) {
+      return { ok: false, error: 'INVALID_ACTOR' };
+    }
+    if (!isPlainObject(payload)) {
+      return { ok: false, error: 'INVALID_INPUT' };
+    }
+    const { mode, modeRevision } = memberDispatch.getModeState();
+    if (mode !== 'independent') {
+      return { ok: false, error: 'MODE_NOT_INDEPENDENT', detail: '请先将协作模式切换为「各自独立」。' };
+    }
+    const binding = currentMemberBinding();
+    if (!binding) {
+      return { ok: false, error: 'INVALID_BINDING', detail: '请先绑定有效项目目录。' };
+    }
+    const sensCheck = checkProjectSensitiveFiles(binding);
+    if (!sensCheck.ok) return sensCheck;
+
+    const goal = typeof payload.goal === 'string' && payload.goal.trim() ? payload.goal.trim() : '';
+    const rawAcc = Array.isArray(payload.acceptance) ? payload.acceptance : [];
+    const acceptance = rawAcc
+      .filter((a) => isPlainObject(a) && typeof a.id === 'string' && a.id.trim() && typeof a.text === 'string' && a.text.trim())
+      .map((a) => ({ id: a.id.trim(), text: a.text.trim() }));
+    if (!goal || acceptance.length === 0) {
+      return { ok: false, error: 'INVALID_PROPOSAL', detail: '必须提供明确目标与至少一条验收标准。' };
+    }
+    const testCommand = typeof payload.testCommand === 'string' && payload.testCommand.trim() ? payload.testCommand.trim() : 'npm test';
+    const parsedCmd = parseTestCommand(testCommand);
+    if (!parsedCmd.ok) return parsedCmd;
+    const testFingerprint = computeTestConfigFingerprint(binding, parsedCmd.steps);
+    if (!testFingerprint.ok) return testFingerprint;
+
+    const listed = enumerateProjectFiles(binding, { includeProjectMd: false, includeHostMeta: false });
+    if (!listed.ok) return listed;
+    const entriesMap = {};
+    for (const f of listed.files) {
+      const r = readSafeFile(binding, f.relPath, { allowProjectMd: false, encoding: null });
+      if (!r.ok) return r;
+      entriesMap[f.relPath] = { relPath: f.relPath, size: r.size, mode: r.mode, sha256: r.sha256 };
+    }
+    const baselineTreeHash = computeTreeHash(entriesMap);
+
+    const plan = buildIndependentAlternativesPlan({
+      members: payload.members,
+      comparisonCalls: payload.comparisonCalls ?? 1,
+      reviewCalls: payload.reviewCalls ?? 1,
+      reviewSpec: payload.reviewSpec || null,
+      baselineTreeHash,
+      pricingTable: deps.autonomyPricingTable,
+    });
+    if (!plan.ok) return plan;
+
+    if (payload.allowedPaths !== undefined) {
+      if (!Array.isArray(payload.allowedPaths) || payload.allowedPaths.length === 0
+        || payload.allowedPaths.some(isInvalidWriteScopePath)) {
+        return { ok: false, error: 'INVALID_WRITE_SCOPE', detail: '允许路径（allowedPaths）必须位于已绑定目录内，禁止绝对路径、反斜杠或 .. 上跳。' };
+      }
+    }
+    const allowedPaths = Array.isArray(payload.allowedPaths) && payload.allowedPaths.length ? payload.allowedPaths.slice() : ['.'];
+
+    const planId = `pplan-indep-${++planSeq}-${crypto.randomBytes(3).toString('hex')}`;
+    const revision = ++revisionSeq;
+    const deadline = typeof payload.deadline === 'string' && payload.deadline.trim()
+      ? payload.deadline.trim()
+      : new Date(questionNow() + 30 * 60 * 1000).toISOString();
+    const curPm = readProjectMd(binding);
+    if (!curPm.ok) return curPm;
+    const indepNotesPrep = curPm.exists
+      ? prepareUntrustedProjectNotes(extractProjectMdHandwritten(curPm.content))
+      : { text: '', truncated: false, cardNotice: null };
+
+    const frozenCard = buildIndependentAutonomyCard({
+      cardId: planId,
+      spaceId: memberSpaceId,
+      bindingEpoch: binding.bindingEpoch,
+      modeRevision,
+      goal,
+      acceptanceIds: acceptance.map((a) => a.id),
+      testFingerprint: testFingerprint.hash,
+      deadline,
+      allowedPaths,
+      plan,
+      paidGrants: Array.isArray(payload.paidGrants) ? payload.paidGrants : [],
+      maxCalls: payload.maxCalls ?? null,
+      maxSpend: payload.maxSpend ?? null,
+    });
+
+    const indepCollapsible = {
+      defaultCollapsed: true,
+      assumptions: ['各自独立模式：各候选从同一基线副本排队冻结，老板最终选定唯一候选'],
+      decompositionReason: typeof payload.decompositionReason === 'string' && payload.decompositionReason.trim()
+        ? payload.decompositionReason.trim()
+        : plan.summaryText,
+      clarificationSummary: [],
+      existingSolutions: [],
+    };
+    const indepDraft = {
+      planId,
+      revision,
+      folderId: binding.folderId,
+      projectId: binding.projectId,
+      displayPath: binding.displayPath,
+      bindingEpoch: binding.bindingEpoch,
+      modeRevision,
+      goal,
+      acceptance,
+      instruction: typeof payload.instruction === 'string' && payload.instruction.trim() ? payload.instruction.trim() : goal,
+      testCommand,
+      parsedTestSteps: parsedCmd.steps,
+      testFingerprint: testFingerprint.hash,
+      baselineTreeHash,
+      projectMdSha256: curPm.sha256,
+      plan,
+      card: frozenCard.card,
+      cardRef: frozenCard.cardRef,
+      projectNotesTruncated: Boolean(indepNotesPrep.truncated),
+      projectNotesNotice: indepNotesPrep.cardNotice || null,
+      collapsibleDetails: indepCollapsible,
+      deadline,
+      dispatched: false,
+    };
+    independentDrafts.set(planId, indepDraft);
+    latestIndependentDraftId = planId;
+    const pubIndep = {
+      planId,
+      revision,
+      mode: 'independent',
+      modeRevision,
+      goal,
+      acceptance,
+      testCommand,
+      baselineTreeHash,
+      deadline,
+      count: plan.count,
+      multiplier: plan.multiplier,
+      singleBaseline: plan.singleBaseline,
+      perCandidate: plan.perCandidate,
+      comparisonAndReviewEstimate: plan.comparisonAndReviewEstimate,
+      totalEstimate: plan.totalEstimate,
+      multiplierNotice: plan.multiplierNotice,
+      summaryText: plan.summaryText,
+      selections: frozenCard.card.selections,
+      projectNotesTruncated: Boolean(indepNotesPrep.truncated),
+      projectNotesNotice: indepNotesPrep.cardNotice || null,
+      collapsibleDetails: structuredClone(indepCollapsible),
+    };
+    onEvent({ type: 'project-independent-draft', independentDraft: pubIndep });
+
+    return {
+      ok: true,
+      draft: pubIndep,
+      card: frozenCard.card,
+      cardRef: frozenCard.cardRef,
+    };
+  }
+
+  async function confirmIndependentCandidates(payload = {}, actor = memberOwner) {
+    if (!autonomyEventsV2) {
+      return { ok: false, error: 'AUTONOMY_DISABLED', detail: '当前未开启自主度 v2 开关。' };
+    }
+    if (actor?.role !== 'owner' || actor?.id !== memberOwner.id) {
+      return { ok: false, error: 'INVALID_ACTOR' };
+    }
+    if (!isPlainObject(payload)) return { ok: false, error: 'INVALID_INPUT' };
+    if (activeRun) return { ok: false, error: 'BUSY', detail: '当前已有项目正在执行中。' };
+    if (activeDraft) return { ok: false, error: 'DRAFT_BUSY', detail: '草稿仍在生成中。' };
+
+    const indepDraft = independentDrafts.get(payload.planId);
+    if (!indepDraft || indepDraft.revision !== payload.revision) {
+      return { ok: false, error: 'STALE_REVISION', detail: '独立候选草稿版本已过时或不存在。' };
+    }
+    if (indepDraft.dispatched) {
+      return { ok: false, error: 'ALREADY_DISPATCHED' };
+    }
+    if (questionNow() >= Date.parse(indepDraft.card.deadline)) {
+      return { ok: false, error: 'APPROVAL_EXPIRED', detail: '独立候选确认卡已过期，零执行、零写入。' };
+    }
+
+    const binding = currentMemberBinding();
+    if (!binding || binding.folderId !== indepDraft.folderId || binding.bindingEpoch !== indepDraft.bindingEpoch) {
+      return { ok: false, error: 'STALE_REVISION', detail: '项目绑定已变化。' };
+    }
+    const { mode, modeRevision } = memberDispatch.getModeState();
+    if (mode !== 'independent' || modeRevision !== indepDraft.modeRevision
+      || (payload.expectedModeRevision !== undefined && payload.expectedModeRevision !== modeRevision)) {
+      return { ok: false, error: 'STALE_REVISION', detail: '协作模式或版本已变化。' };
+    }
+    const fpNow = computeTestConfigFingerprint(binding, indepDraft.parsedTestSteps);
+    if (!fpNow.ok || fpNow.hash !== indepDraft.testFingerprint) {
+      return { ok: false, error: 'STALE_TEST_FINGERPRINT' };
+    }
+
+    const approved = approveDraftingCard({
+      card: indepDraft.card,
+      ownerWho: memberOwner,
+      requestId: payload.requestId || crypto.randomUUID(),
+    });
+    if (!approved.ok) return approved;
+    const resolvedApproval = getDraftingApprovalStore()?.resolveApprovedDrafting({ approvalRef: approved.approvalRef, modeRevision });
+    if (!resolvedApproval || !resolvedApproval.ok) {
+      return resolvedApproval || { ok: false, error: 'PAID_DRAFTING_UNAUTHORIZED' };
+    }
+
+    const acq = groupChat.acquireExternalRun({
+      kind: 'project',
+      planId: indepDraft.planId,
+      onStop: () => {
+        if (activeRun && activeRun.runId === acq.runId) {
+          cancelActiveRun(activeRun);
+        }
+      },
+    });
+    if (!acq.ok) return { ok: false, error: acq.error, detail: acq.detail };
+
+    const lock = lockManager.acquire(binding, { owner: indepDraft.planId, kind: 'run' });
+    if (!lock.ok) {
+      groupChat.releaseExternalRun(acq.runId, 'rejected');
+      return lock;
+    }
+
+    const ledger = openRunBudgetLedger({ runId: acq.runId, card: resolvedApproval.card }, resolvedApproval);
+    if (!ledger) {
+      lock.release();
+      groupChat.releaseExternalRun(acq.runId, 'rejected');
+      return { ok: false, error: 'INVALID_BINDING' };
+    }
+    getAutonomyStore()?.appendInternal({
+      action: 'run.started',
+      scope: memberScope(binding, { runId: acq.runId }),
+      causationId: null,
+      host: { approvalRef: resolvedApproval.approvalRef, deadline: resolvedApproval.card.deadline },
+    });
+
+    indepDraft.dispatched = true;
+    if (latestIndependentDraftId === indepDraft.planId) latestIndependentDraftId = null;
+    const run = {
+      runId: acq.runId,
+      planId: indepDraft.planId,
+      revision: indepDraft.revision,
+      folderId: binding.folderId,
+      displayPath: binding.displayPath,
+      binding,
+      lock,
+      goal: indepDraft.goal,
+      statusSummary: indepDraft.plan.summaryText,
+      acceptance: indepDraft.acceptance.map((a) => ({ ...a })),
+      testCommand: indepDraft.testCommand,
+      parsedTestSteps: indepDraft.parsedTestSteps,
+      testConfigFingerprint: fpNow,
+      maxRounds: 1,
+      kimiSummaryEnabled: false,
+      experimentalQoderSandbox: false,
+      independentMode: true,
+      independentDraft: indepDraft,
+      expectedBaselineTreeHash: indepDraft.baselineTreeHash,
+      deadlineMs: Date.parse(resolvedApproval.card.deadline),
+      autonomyBudgetLedger: ledger,
+      approvedAutonomyCard: resolvedApproval.card,
+      autonomyApprovalRef: resolvedApproval.approvalRef,
+      projectMdSha256: indepDraft.projectMdSha256,
+      round: 0,
+      status: 'running',
+      phase: 'running',
+      cancelled: false,
+      signal: acq.signal,
+      currentHandle: null,
+      pendingAction: null,
+      issueStreaks: {},
+      rounds: [],
+      undoneRounds: [],
+      summary: null,
+      summarySettled: false,
+      failReason: null,
+      promise: null,
+    };
+    activeRun = run;
+    run.promise = executeIndependentCandidatesLoop(run);
+    if (typeof groupChat.setExternalRunPromise === 'function') {
+      groupChat.setExternalRunPromise(run.runId, run.promise);
+    }
+    return {
+      ok: true,
+      runId: run.runId,
+      planId: run.planId,
+      revision: run.revision,
+      done: run.promise,
+    };
+  }
+
+  function selectIndependentCandidate({ runId, round = 1, candidateId, candidateVersion = 1, requestId = null } = {}, actor = memberOwner) {
+    if (!autonomyEventsV2) {
+      return Promise.resolve({ ok: false, error: 'AUTONOMY_DISABLED' });
+    }
+    if (actor?.role !== 'owner' || actor?.id !== memberOwner.id) {
+      return Promise.resolve({ ok: false, error: 'INVALID_ACTOR' });
+    }
+    const run = (activeRun && activeRun.runId === runId ? activeRun : null) || (lastRun && lastRun.runId === runId ? lastRun : null);
+    const roundRecord = run && Array.isArray(run.rounds) ? run.rounds.find((r) => r.round === round) : null;
+    if (!run || !roundRecord || !Array.isArray(roundRecord.candidates)) {
+      return Promise.resolve({ ok: false, error: 'RUN_NOT_FOUND' });
+    }
+    if (questionNow() >= run.deadlineMs) {
+      return Promise.resolve({ ok: false, error: 'APPROVAL_EXPIRED', detail: '独立候选批准已过期，禁止选择或发布。' });
+    }
+    const existing = roundRecord.selectionState;
+    if (existing) {
+      if (requestId && existing.requestId === requestId) {
+        if (existing.candidateId === candidateId && existing.candidateVersion === candidateVersion) {
+          return Promise.resolve({
+            ok: true,
+            repeated: true,
+            candidateId: existing.candidateId,
+            candidateVersion: existing.candidateVersion,
+            treeHash: existing.treeHash,
+            eventId: existing.eventId,
+          });
+        }
+        return Promise.resolve({ ok: false, error: 'REQUEST_CONFLICT', detail: '同一请求 ID 提交了不同候选参数。' });
+      }
+      return Promise.resolve({ ok: false, error: 'ALTERNATIVE_ALREADY_SELECTED', detail: '本轮已选定唯一候选，禁止二次选择或二次发布。' });
+    }
+
+    const approvedAllowedPaths = Array.isArray(run.approvedAutonomyCard?.scopePolicy?.paths)
+      && run.approvedAutonomyCard.scopePolicy.paths.length > 0
+      ? run.approvedAutonomyCard.scopePolicy.paths
+      : ['.'];
+    const cand = roundRecord.candidates.find((c) => c.candidateId === candidateId);
+    if (
+      cand &&
+      (cand.status === 'out_of_scope' ||
+        (Array.isArray(cand.outOfScopeFiles) && cand.outOfScopeFiles.length > 0) ||
+        findOutOfScopePaths(cand.gateRes, approvedAllowedPaths).length > 0)
+    ) {
+      return Promise.resolve({ ok: false, error: 'OUT_OF_WRITE_SCOPE', detail: '该候选触及确认卡允许路径之外的文件，禁止选择或发布。' });
+    }
+    if (!cand || cand.status !== 'frozen' || cand.candidateVersion !== candidateVersion) {
+      return Promise.resolve({ ok: false, error: 'INVALID_CANDIDATE', detail: '候选不存在、版本不符或已作废。' });
+    }
+    const verified = verifyFrozenStaging(cand.frozen);
+    if (!verified.ok || verified.treeHash !== cand.treeHash) {
+      return Promise.resolve({ ok: false, error: 'FROZEN_STAGING_TAMPERED', detail: '选中候选的冻结树校验失败，已拒绝选择。' });
+    }
+
+    const reqId = typeof requestId === 'string' && requestId.trim() ? requestId.trim() : `pick-${crypto.randomUUID()}`;
+    const journal = getAutonomyStore();
+    if (!journal) {
+      return Promise.resolve({ ok: false, error: 'AUTONOMY_DISABLED' });
+    }
+    const roundScope = memberScope(run.binding, { runId: run.runId, round });
+    const selEvent = journal.append(JSON.stringify({
+      schemaVersion: 2,
+      requestId: reqId,
+      scope: roundScope,
+      to: null,
+      action: 'alternative.selected',
+      causationId: cand.frozenEventId,
+      result: { candidateId, candidateVersion },
+    }), memberOwner);
+
+    roundRecord.selectionState = {
+      candidateId,
+      candidateVersion,
+      requestId: reqId,
+      treeHash: cand.treeHash,
+      eventId: selEvent.eventId,
+      selectedAt: questionNow(),
+      published: false,
+    };
+    cand.status = 'selected';
+    for (const other of roundRecord.candidates) {
+      if (other.candidateId === candidateId) continue;
+      other.status = 'discarded';
+      try {
+        if (other.layout?.appDataRoot) cleanupReadOnlyStagingDir(other.layout.appDataRoot);
+      } catch (_) {}
+    }
+
+    if (run.pendingAction && run.pendingAction.type === 'alternative_selection' && !run.pendingAction.resolved) {
+      const act = run.pendingAction;
+      act.resolved = true;
+      run.pendingAction = null;
+      act.resolve({ decision: 'select', candidateId, candidateVersion });
+    }
+
+    return Promise.resolve({
+      ok: true,
+      repeated: false,
+      candidateId,
+      candidateVersion,
+      treeHash: cand.treeHash,
+      eventId: selEvent.eventId,
+    });
+  }
+
+  async function executeIndependentCandidatesLoop(run) {
+    const roundNum = 1;
+    run.round = 1;
+    const roundStart = Date.now();
+    const snapRes = createSnapshot(run.binding, { backupBaseDir, runId: run.runId, round: roundNum, tag: 'indep-base' });
+    if (!snapRes.ok) {
+      run.status = 'failed';
+      run.failReason = `基线快照失败：${snapRes.detail || snapRes.error}`;
+      try { run.lock?.release(); } catch (_) {}
+      if (activeRun === run) activeRun = null;
+      lastRun = run;
+      groupChat.releaseExternalRun(run.runId, 'complete');
+      return;
+    }
+    if (snapRes.snapshot.treeHash !== run.expectedBaselineTreeHash) {
+      run.status = 'failed';
+      run.failReason = 'BASELINE_CHANGED：启动前项目基线已发生变化，已中止独立候选生成。';
+      try { run.lock?.release(); } catch (_) {}
+      if (activeRun === run) activeRun = null;
+      lastRun = run;
+      groupChat.releaseExternalRun(run.runId, 'complete');
+      return;
+    }
+
+    const roundRecord = {
+      round: roundNum,
+      status: 'executing',
+      undone: false,
+      snapshot: snapRes.snapshot,
+      tasks: [],
+      candidates: [],
+      selectionState: null,
+      diff: null,
+      addedDependencies: [],
+      testResult: null,
+      reviewResult: null,
+      gateResult: { status: 'pending', published: false, frozenTreeHash: null },
+      usage: { inputTokens: null, outputTokens: null, calls: 0, durationMs: 0, providers: [], cost: '未提供' },
+      conclusion: '',
+    };
+    run.rounds.push(roundRecord);
+    const createdLayouts = [];
+    const journal = getAutonomyStore();
+    const baselineRef = { kind: 'baseline', sha256: roundRecord.snapshot.treeHash };
+
+    try {
+      const approvedAllowedPaths = Array.isArray(run.approvedAutonomyCard?.scopePolicy?.paths)
+        && run.approvedAutonomyCard.scopePolicy.paths.length > 0
+        ? run.approvedAutonomyCard.scopePolicy.paths.slice()
+        : ['.'];
+      const members = run.independentDraft.plan.perCandidate;
+      let activeWriterInFlight = false;
+
+      // 单写手排队依次在各自副本生成并分别冻结，互不可见
+      for (let i = 0; i < members.length; i += 1) {
+        if (!isRunAlive(run)) break;
+        if (questionNow() >= run.deadlineMs) {
+          run.status = 'failed';
+          run.failReason = 'APPROVAL_EXPIRED：独立候选确认卡已过期。';
+          break;
+        }
+        if (activeWriterInFlight) {
+          throw new Error('SINGLE_WRITER_QUEUE_VIOLATION');
+        }
+        activeWriterInFlight = true;
+        const m = members[i];
+        const candidateId = `cand-${i + 1}-${m.memberId}`.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 48);
+        const layout = ensureSandboxAppDataLayout(path.join(backupBaseDir, run.binding.projectId || 'proj', `r10-indep-${run.runId}-${candidateId}`));
+        createdLayouts.push(layout);
+        const baselineDir = path.join(layout.baselinesRoot, 'base');
+        const copyDir = path.join(layout.copiesRoot, 'work');
+        try {
+          const copied = copyAcceptedBaselineToSandbox({ binding: run.binding, baselineDir, copyDir });
+          if (!copied.ok) {
+            throw new Error(copied.detail || copied.error || 'BASELINE_COPY_FAILED');
+          }
+          const copyStat = fs.statSync(copyDir);
+          const isoBinding = {
+            ...run.binding,
+            realPath: fs.realpathSync(copyDir),
+            dev: copyStat.dev,
+            ino: copyStat.ino,
+            isGitRepo: false,
+            gitDir: null,
+          };
+          const executor = workerRegistry.getExecutor(m.memberId);
+          if (!executor) {
+            throw new Error(`执行型成员 ${m.memberId} 未接入`);
+          }
+          const send = async () => {
+            const handle = executor.start(
+              {
+                id: `${candidateId}-work`,
+                mode: 'workspace-write',
+                capability: 'projectWrite',
+                writeScope: approvedAllowedPaths.slice(),
+                instruction: run.independentDraft.instruction,
+                acceptanceIds: run.acceptance.map((a) => a.id),
+                depConclusions: [],
+                testCommand: run.testCommand,
+                model: m.model,
+                strength: m.strength,
+              },
+              isoBinding,
+              { signal: run.signal, timeoutMs: taskTimeoutMs }
+            );
+            run.currentHandle = handle;
+            try { return await handle.result; }
+            finally { if (run.currentHandle === handle) run.currentHandle = null; }
+          };
+          const execRes = await invokeRunMember(run, {
+            provider: m.provider,
+            model: m.model,
+            strength: m.strength,
+            promptText: run.independentDraft.instruction,
+          }, send);
+          roundRecord.usage.calls += 1;
+          if (!roundRecord.usage.providers.includes(m.memberId)) roundRecord.usage.providers.push(m.memberId);
+          if (!execRes || !execRes.ok) {
+            throw new Error((execRes && (execRes.detail || execRes.error)) || '候选生成失败');
+          }
+          const frozen = freezeCandidateToStaging({
+            runId: `${run.runId}-${candidateId}`.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 60),
+            sourceDir: copyDir,
+            realHome: fs.realpathSync(os.homedir()),
+            ...layout,
+          });
+          // 冻结后立即清理可写副本
+          cleanupReadOnlyStagingDir(copyDir);
+
+          const gateRes = await evaluateCandidate({
+            baselineDir,
+            candidateDir: frozen.stagingDir,
+            runTests: false,
+            secrets: resolveAllHostSecrets(),
+          });
+          const candDiff = buildUnifiedDiffFromFrozen({
+            baselineDir,
+            frozenDir: frozen.stagingDir,
+            diff: gateRes.diff,
+            snapshotId: roundRecord.snapshot.snapshotId,
+          });
+          const gateAddedDeps = mapGateAddedDependencies(gateRes);
+          if (gateAddedDeps.length > 0) {
+            candDiff.addedDependencies = gateAddedDeps;
+          }
+          const outOfScopeFiles = findOutOfScopePaths(gateRes, approvedAllowedPaths);
+          const writerFamily = resolveModelVendorPolicy(m.model, m.provider).vendor;
+          if (outOfScopeFiles.length > 0) {
+            try { cleanupReadOnlyStagingDir(layout.appDataRoot); } catch (_) {}
+            roundRecord.candidates.push({
+              candidateId,
+              candidateVersion: 1,
+              memberId: m.memberId,
+              provider: m.provider,
+              model: m.model,
+              writerFamily,
+              status: 'out_of_scope',
+              outOfScopeFiles,
+              treeHash: frozen.treeHash,
+              frozenEventId: null,
+              layout,
+              baselineDir,
+              frozen: null,
+              gateRes,
+              diff: candDiff,
+              addedDependencies: gateAddedDeps,
+              summaryText: execRes.text || candDiff.summary,
+            });
+            roundRecord.status = 'blocked';
+            roundRecord.conclusion = `OUT_OF_WRITE_SCOPE：独立候选 ${candidateId} 触及确认卡允许范围之外的文件（${outOfScopeFiles.join('、')}），已停止，禁止选择或发布，真实项目目录保持未修改。`;
+            run.status = 'failed';
+            run.failReason = roundRecord.conclusion;
+            break;
+          }
+          const candScope = memberScope(run.binding, { runId: run.runId, round: roundNum, candidateId });
+          const frozenEv = journal.appendInternal({
+            action: 'alternative.frozen',
+            scope: candScope,
+            causationId: null,
+            host: {
+              baselineRef,
+              treeRef: { kind: 'tree', sha256: frozen.treeHash },
+              candidateVersion: 1,
+            },
+          });
+          roundRecord.candidates.push({
+            candidateId,
+            candidateVersion: 1,
+            memberId: m.memberId,
+            provider: m.provider,
+            model: m.model,
+            writerFamily,
+            status: 'frozen',
+            outOfScopeFiles: [],
+            treeHash: frozen.treeHash,
+            frozenEventId: frozenEv.eventId,
+            layout,
+            baselineDir,
+            frozen,
+            gateRes,
+            diff: candDiff,
+            addedDependencies: gateAddedDeps,
+            summaryText: execRes.text || candDiff.summary,
+          });
+        } finally {
+          activeWriterInFlight = false;
+        }
+      }
+
+      if (!isRunAlive(run) || run.status === 'failed') {
+        if (run.cancelled) finalizeCancelledRound(roundRecord, roundStart);
+        return;
+      }
+
+      // 暂停等待老板按候选 ID 选出唯一候选（选前零测试、零复核、零真实写入）
+      const selDecision = await waitForUserAction(run, {
+        type: 'alternative_selection',
+        baselineTreeHash: roundRecord.snapshot.treeHash,
+        expiresAt: run.deadlineMs,
+        candidates: roundRecord.candidates.map((c) => ({
+          candidateId: c.candidateId,
+          candidateVersion: c.candidateVersion,
+          memberId: c.memberId,
+          model: c.model,
+          treeHash: c.treeHash,
+          stagingDir: c.frozen.stagingDir,
+          diffSummary: c.diff.summary,
+          summaryText: c.summaryText,
+        })),
+        detail: `已各自独立生成并冻结 ${roundRecord.candidates.length} 份候选，请选定唯一一份进入测试、异厂复核与发布。`,
+      });
+      if (!isRunAlive(run) || selDecision.decision === 'stop' || !roundRecord.selectionState) {
+        run.cancelled = true;
+        finalizeCancelledRound(roundRecord, roundStart);
+        return;
+      }
+
+      const selected = roundRecord.candidates.find((c) => c.candidateId === roundRecord.selectionState.candidateId);
+      if (!selected || selected.status !== 'selected') {
+        run.status = 'failed';
+        run.failReason = 'INVALID_CANDIDATE_SELECTION';
+        return;
+      }
+
+      const verifySelectionInvariant = () => {
+        if (questionNow() >= run.deadlineMs) {
+          throw Object.assign(new Error('APPROVAL_EXPIRED：确认卡已过期。'), { code: 'APPROVAL_EXPIRED' });
+        }
+        const oosFiles = findOutOfScopePaths(selected.gateRes, approvedAllowedPaths);
+        if (oosFiles.length > 0) {
+          throw Object.assign(new Error(`OUT_OF_WRITE_SCOPE：选中候选触及确认卡允许范围外路径（${oosFiles.join('、')}）。`), { code: 'OUT_OF_WRITE_SCOPE' });
+        }
+        const v = verifyFrozenStaging(selected.frozen);
+        if (!v.ok || v.treeHash !== selected.treeHash) {
+          throw Object.assign(new Error(`FROZEN_STAGING_TAMPERED：选中候选树已变化 (${v.reason || 'hash'})`), { code: 'FROZEN_STAGING_TAMPERED' });
+        }
+        const baseCheck = verifyWorkingTreeMatchesSnapshot(run.binding, roundRecord.snapshot, { includeHostMeta: false });
+        if (!baseCheck.ok) {
+          throw Object.assign(new Error(`BASELINE_CHANGED：真实项目基线已变动，请重验。`), { code: 'BASELINE_CHANGED' });
+        }
+      };
+
+      verifySelectionInvariant();
+      if (selected.gateRes.status === 'blocked') {
+        roundRecord.status = 'blocked';
+        run.status = 'failed';
+        run.failReason = '选中候选未通过安全闸门（blocked）。';
+        return;
+      }
+
+      // 仅对选中树运行最终测试
+      const attemptScope = memberScope(run.binding, { runId: run.runId, round: roundNum, taskId: selected.candidateId, attempt: 1 });
+      const selectedTreeRef = { kind: 'tree', sha256: selected.treeHash };
+      journal.appendInternal({
+        action: 'test.started',
+        scope: attemptScope,
+        causationId: null,
+        who: { id: 'project-tester', role: 'tester' },
+        host: { treeRef: selectedTreeRef, commandFingerprint: run.testConfigFingerprint.hash },
+      });
+      const frozenStat = fs.statSync(selected.frozen.stagingDir);
+      const frozenBinding = {
+        ...run.binding,
+        realPath: fs.realpathSync(selected.frozen.stagingDir),
+        dev: frozenStat.dev,
+        ino: frozenStat.ino,
+        isGitRepo: false,
+        gitDir: null,
+      };
+      run.phase = 'testing';
+      const testRes = await testRunnerFn(frozenBinding, run.testCommand, {
+        timeoutMs: testTimeoutMs,
+        signal: run.signal,
+        forceUnsandboxed: forceUnsandboxedTests,
+      });
+      testRes.treeHash = selected.treeHash;
+      roundRecord.testResult = testRes;
+      await run.autonomyBudgetLedger.recordLocalTest({ testId: `${run.runId}-${selected.candidateId}`, durationMs: testRes.durationMs || 0, passed: Boolean(testRes.passed) });
+      journal.appendInternal({
+        action: 'test.finished',
+        scope: attemptScope,
+        causationId: null,
+        who: { id: 'project-tester', role: 'tester' },
+        host: {
+          treeRef: selectedTreeRef,
+          exitCode: Number.isSafeInteger(testRes.exitCode) && testRes.exitCode >= 0 ? testRes.exitCode : null,
+          termination: testRes.timedOut ? 'timeout' : testRes.signal ? 'signal' : 'exit',
+        },
+      });
+
+      verifySelectionInvariant();
+
+      // 仅对选中树运行异厂独立复核
+      run.phase = 'reviewing';
+      const selectedAddedDeps = Array.isArray(selected.addedDependencies) ? selected.addedDependencies : [];
+      roundRecord.diff = selected.diff;
+      roundRecord.addedDependencies = selectedAddedDeps;
+      const revRes = await runIndependentReview({
+        writerProviderId: selected.memberId,
+        writerFamilies: new Set([selected.writerFamily]),
+        diff: selected.diff,
+        addedDependencies: selectedAddedDeps,
+        acceptance: run.acceptance,
+        testResult: testRes,
+        workerRegistry,
+        getProvider,
+        getReviewerProvider,
+        availabilityFn: checkAvail,
+        quotaService,
+        spaceMembers: getSpaceMembers ? getSpaceMembers() : null,
+        hostConfigMap: resolveHostConfig(),
+        deepseekModel,
+        codebuddyModel: resolveCodeBuddyModel(),
+        zhipuModel: resolveZhipuModel(),
+        signal: run.signal,
+        invokeReview: (candidate, messages, chosenStrength, send) => {
+          const strength = chosenStrength || (candidate.id === 'kimi' ? 'low' : candidate.id === 'deepseek' ? 'high' : 'default');
+          return invokeRunMember(run, {
+            provider: candidate.id, model: candidate.model, strength, purpose: 'review', isAcceptance: true,
+            messages, maxOutputTokens: DEFAULT_DRAFTING_MAX_OUTPUT_TOKENS,
+          }, send);
+        },
+      });
+      revRes.treeHash = selected.treeHash;
+      roundRecord.reviewResult = revRes;
+      if (revRes.ok) {
+        const findingsHash = crypto.createHash('sha256').update(canonicalize({ verdict: revRes.verdict, summary: revRes.summary || '' })).digest('hex');
+        journal.append(JSON.stringify({
+          schemaVersion: 2,
+          requestId: `review-${run.runId}-${selected.candidateId}`,
+          scope: attemptScope,
+          to: null,
+          action: 'review.decided',
+          causationId: null,
+          result: { verdict: revRes.verdict, summary: memberFactText(revRes.summary) || '复核完成' },
+        }), { id: revRes.reviewerProviderId, role: 'reviewer' }, () => ({
+          treeRef: selectedTreeRef,
+          findingsRef: { kind: 'findings', sha256: findingsHash },
+        }));
+      }
+
+      verifySelectionInvariant();
+
+      const testPassed = Boolean(testRes.ran && testRes.passed && testRes.exitCode === 0 && !testRes.treeChangedDuringTest);
+      const reviewPassed = Boolean(revRes.ok && revRes.verdict === 'pass');
+      const allAcceptanceEvidenced = run.acceptance.length === 0 || (reviewPassed && (revRes.unmetAcceptanceIds || []).length === 0);
+
+      if (!testPassed || !reviewPassed || !allAcceptanceEvidenced) {
+        roundRecord.status = 'needs_more';
+        roundRecord.conclusion = `选中候选未通过验证：测试${testPassed ? '通过' : '失败'}，复核${reviewPassed ? '通过' : '未通过'}`;
+        run.status = 'failed';
+        run.failReason = roundRecord.conclusion;
+        return;
+      }
+
+      roundRecord.gateResult = {
+        status: selected.gateRes.status,
+        releaseAllowed: Boolean(selected.gateRes.releaseAllowed),
+        requiresOwnerApproval: Boolean(selected.gateRes.requiresOwnerApproval),
+        deletedFiles: selected.gateRes.deletedFiles || [],
+        movedFiles: selected.gateRes.movedFiles || [],
+        sensitiveOperations: selected.gateRes.sensitiveOperations || [],
+        executableConfigFiles: selected.gateRes.executableConfigFiles || [],
+        dependencyChanges: selected.gateRes.dependencyChanges || null,
+        confirmationCard: selected.gateRes.confirmationCard || { residualRisk: RESIDUAL_RISK_TEXT, lines: [] },
+        frozenTreeHash: selected.treeHash,
+        published: false,
+        ownerApproved: false,
+        ownerRejected: false,
+      };
+
+      let ownerApproval = null;
+      if (selected.gateRes.requiresOwnerApproval) {
+        const dec = await waitForUserAction(run, {
+          type: 'candidate_gate_approval',
+          deletedFiles: selected.gateRes.deletedFiles || [],
+          movedFiles: selected.gateRes.movedFiles || [],
+          sensitiveOperations: selected.gateRes.sensitiveOperations || [],
+          baselineTreeHash: roundRecord.snapshot.treeHash,
+          candidateTreeHash: selected.treeHash,
+          expiresAt: run.deadlineMs,
+          executableConfigFiles: selected.gateRes.executableConfigFiles || [],
+          dependencyChanges: selected.gateRes.dependencyChanges || null,
+          confirmationCard: selected.gateRes.confirmationCard || { residualRisk: RESIDUAL_RISK_TEXT, lines: [] },
+          residualRisk: RESIDUAL_RISK_TEXT,
+          detail: `选中候选 ${selected.candidateId} 包含需老板确认的删除/移动或敏感配置。`,
+        });
+        if (!isRunAlive(run) || dec.decision !== 'approve') {
+          run.cancelled = dec.decision === 'stop';
+          roundRecord.gateResult.ownerRejected = dec.decision !== 'stop';
+          run.status = run.cancelled ? 'cancelled' : 'failed';
+          run.failReason = '老板拒绝敏感操作发布。';
+          return;
+        }
+        roundRecord.gateResult.ownerApproved = true;
+        ownerApproval = {
+          approved: true,
+          candidateTreeHash: selected.treeHash,
+          baselineTreeHash: roundRecord.snapshot.treeHash,
+          expiresAt: run.deadlineMs,
+          approvedDeletes: (selected.gateRes.sensitiveOperations || []).filter((op) => op.type === 'delete'),
+          approvedMoves: selected.gateRes.movedFiles || [],
+        };
+      }
+
+      verifySelectionInvariant();
+      if (roundRecord.selectionState.published === true
+        || roundRecord.testResult.treeHash !== selected.treeHash
+        || roundRecord.reviewResult.treeHash !== selected.treeHash) {
+        throw Object.assign(new Error('STATE_CONFLICT：只能发布一次且必须绑定同一候选树。'), { code: 'STATE_CONFLICT' });
+      }
+
+      run.phase = 'publishing';
+      journal.appendInternal({
+        action: 'publish.started',
+        scope: attemptScope,
+        causationId: null,
+        host: {
+          treeRef: selectedTreeRef,
+          baseCheckpointRef: { kind: 'checkpoint', sha256: roundRecord.snapshot.treeHash },
+        },
+      });
+      const pubRes = publishFrozenToBinding({
+        binding: run.binding,
+        baselineSnapshot: roundRecord.snapshot,
+        frozen: selected.frozen,
+        gateResult: selected.gateRes,
+        ownerApproval,
+        requireSensitiveApproval: true,
+        now: questionNow,
+        onBeforeApply: onBeforePublishApply,
+      });
+      if (!pubRes.ok || pubRes.treeHash !== selected.treeHash) {
+        journal.appendInternal({
+          action: 'publish.finished',
+          scope: attemptScope,
+          causationId: null,
+          host: { treeRef: selectedTreeRef, checkpointRef: null, outcome: 'failed' },
+        });
+        roundRecord.gateResult.published = false;
+        roundRecord.status = 'failed';
+        run.status = 'failed';
+        run.failReason = (pubRes && (pubRes.detail || pubRes.error)) || '发布失败';
+        return;
+      }
+
+      roundRecord.selectionState.published = true;
+      roundRecord.gateResult.published = true;
+      journal.appendInternal({
+        action: 'publish.finished',
+        scope: attemptScope,
+        causationId: null,
+        host: { treeRef: selectedTreeRef, checkpointRef: selectedTreeRef, outcome: 'ok' },
+      });
+
+      const postPubDiff = computeDiff(run.binding, roundRecord.snapshot);
+      const publishedDiff = resolvePublishedDiff({
+        frozenDiff: roundRecord.diff,
+        postPubDiff,
+        publishedWrites: (Number(pubRes.writtenCount) || 0) + (Number(pubRes.deletedCount) || 0),
+        addedDependencies: selectedAddedDeps,
+      });
+      roundRecord.diff = publishedDiff.diff;
+      roundRecord.diffSource = publishedDiff.source;
+      roundRecord.diffAnomaly = publishedDiff.anomaly;
+      roundRecord.status = 'passed';
+      roundRecord.conclusion = `独立候选 ${selected.candidateId} 已通过测试与异厂复核并发布。`;
+      roundRecord.usage.durationMs = Math.max(0, Date.now() - roundStart);
+      if (autonomyEventsV2) {
+        try { archiveRoundRawEvidence(run, roundRecord); } catch (_) {}
+      }
+
+      const pmWr = writeProjectMdManaged(
+        run.binding,
+        renderProjectMdManagedSection({ draft: projectMdDraftView(run), run }),
+        { expectedSha256: run.projectMdSha256 }
+      );
+      if (pmWr.ok) run.projectMdSha256 = pmWr.afterHash;
+
+      run.status = 'completed';
+      run.phase = 'completed';
+    } catch (err) {
+      run.status = run.cancelled ? 'cancelled' : 'failed';
+      run.phase = run.status;
+      run.failReason = redactHostKeys((err && err.message) || String(err), resolveHostConfig());
+    } finally {
+      for (const layout of createdLayouts) {
+        try { cleanupReadOnlyStagingDir(layout.appDataRoot); } catch (_) {}
+      }
+      try { run.lock?.release(); } catch (_) {}
+      settleProjectSummaryOnce(run);
+      lastRun = run;
+      if (activeRun === run) activeRun = null;
+      groupChat.releaseExternalRun(run.runId, run.cancelled ? 'cancelled' : 'complete');
+      onEvent({
+        type: 'project-run-end',
+        runId: run.runId,
+        planId: run.planId,
+        status: run.status,
+        projectRun: sanitizeRun(run),
+      });
+    }
+  }
+
   function dispatchProject(payload = {}) {
     if (typeof payload?.planId === 'string' && payload.planId.startsWith('pplan-member-')) {
       return confirmMemberTask(payload);
+    }
+    if (typeof payload?.planId === 'string' && payload.planId.startsWith('pplan-indep-')) {
+      return confirmIndependentCandidates(payload);
     }
     return dispatchProjectDraft(payload, draft);
   }
@@ -5482,6 +6949,13 @@ function createProjectManager(deps = {}) {
     }
     if (payload.planId !== draft.planId || payload.revision !== draft.revision) {
       return { ok: false, error: 'STALE_REVISION', detail: '草稿版本已过时（revision 不匹配），请确认最新版本后再派发。' };
+    }
+    const curModeState = memberDispatch.getModeState();
+    if (!memberAuthorization && draft.modeRevision !== undefined && curModeState.modeRevision !== draft.modeRevision) {
+      return { ok: false, error: 'STALE_REVISION', detail: '协作模式已切换，旧模式的确认卡已失效，请重新出卡。' };
+    }
+    if (payload.expectedModeRevision !== undefined && payload.expectedModeRevision !== curModeState.modeRevision) {
+      return { ok: false, error: 'STALE_REVISION', detail: '协作模式版本已变更，请刷新确认卡后再派发。' };
     }
     if (draft.dispatched) {
       return { ok: false, error: 'ALREADY_DISPATCHED', detail: '该版本草稿已派发，请勿重复点击。' };
@@ -5499,6 +6973,9 @@ function createProjectManager(deps = {}) {
     if (!memberAuthorization && (payload.experimentalQoderSandbox ?? draft.experimentalQoderSandbox)
       && memberDispatch.getModeState().mode === 'independent') {
       return { ok: false, error: 'MODE_FORBIDS_LEADER', detail: '各自独立模式下请由老板在二期卡直接指派 Qoder。' };
+    }
+    if (autonomyEventsV2 && !memberAuthorization && memberDispatch.getModeState().mode === 'independent') {
+      return { ok: false, error: 'MODE_FORBIDS_LEADER', detail: '各自独立模式禁止负责人自动派发，请由老板显式选择成员。' };
     }
 
     const testCommand =
@@ -5624,7 +7101,7 @@ function createProjectManager(deps = {}) {
       currentHandle: null,
       pendingAction: null,
       issueStreaks: {},
-      ...(autonomyEventsV2 && !targetDraft.memberCard && !useQoderSandbox ? { planRevision: 1, planChanges: [], revisedIssues: new Set(),
+      ...(autonomyEventsV2 && !targetDraft.memberCard && !useQoderSandbox ? { planRevision: 1, planChanges: [], rejectedPlanChanges: [], revisedIssues: new Set(),
         roundLeader: targetDraft.leaderRuntime || { providerId: 'openai', model: 'codex-cli' } } : {}),
       rounds: [],
       undoneRounds: [],
@@ -5682,7 +7159,10 @@ function createProjectManager(deps = {}) {
         const approvalStore = getDraftingApprovalStore();
         if (!approvalStore) memberHostError('RUN_BUDGET_REQUIRED');
         if (targetDraft.draftingApprovalRef && !run.memberCard) {
-          const approved = approvalStore.resolveApprovedDrafting({ approvalRef: targetDraft.draftingApprovalRef });
+          const approved = approvalStore.resolveApprovedDrafting({
+            approvalRef: targetDraft.draftingApprovalRef,
+            modeRevision: memberDispatch.getModeState().modeRevision,
+          });
           if (!approved.ok) throw Object.assign(new Error(approved.detail || approved.error), { code: approved.error });
           const ledger = openRunBudgetLedger({ runId: run.runId, card: approved.card }, approved);
           if (!ledger) memberHostError('INVALID_BINDING');
@@ -5834,7 +7314,7 @@ function createProjectManager(deps = {}) {
     });
   }
 
-  function scheduleRoundLeader({ runId, providerId, model, expectedRevision } = {}) {
+  function scheduleRoundLeader({ runId, providerId, model, expectedRevision, requestId } = {}) {
     const run = activeRun;
     if (!run?.planChanges || !currentMemberBinding()) return { ok: false, error: 'AUTONOMY_DISABLED' };
     const revision = run.pendingRoundLeader?.settingsRevision ?? run.roundLeader.settingsRevision ?? 0;
@@ -5850,7 +7330,42 @@ function createProjectManager(deps = {}) {
     if (!((providerId === 'openai' && model === 'codex-cli') || (providerId === 'deepseek' && model === deepseekModel))) {
       return { ok: false, error: 'UNSUPPORTED_LEADER_MODEL' };
     }
-    run.pendingRoundLeader = { providerId, model, settingsRevision: revision + 1, effectiveRound: run.round + 1 };
+    let scheduledEventId = null;
+    let nextSettingsRevision = revision + 1;
+    const binding = currentMemberBinding();
+    const store = autonomyEventsV2 ? getAutonomyStore() : null;
+    if (store && binding) {
+      try {
+        const priorRev = store.read().events
+          .filter(e => e.action === 'leader.bindingScheduled' && e.scope.spaceId === binding.spaceId && e.scope.bindingEpoch === binding.bindingEpoch)
+          .at(-1)?.host?.settingsRevision;
+        const expectedSettingsRev = Number.isSafeInteger(priorRev) ? priorRev : revision;
+        const policy = resolveModelVendorPolicy(model, providerId);
+        const family = policy.vendorKnown ? policy.vendor : providerId;
+        const rec = store.append(JSON.stringify({
+          schemaVersion: 2,
+          requestId: typeof requestId === 'string' && requestId.trim() ? requestId.trim() : `bind-sched-${run.runId}-${run.round + 1}-${crypto.randomUUID().slice(0, 8)}`,
+          scope: memberScope(binding),
+          to: null,
+          action: 'leader.bindingScheduled',
+          causationId: null,
+          result: {
+            model: { provider: providerId, model, family },
+            expectedSettingsRevision: expectedSettingsRev,
+            effectiveRound: run.round + 1,
+          },
+        }), memberOwner);
+        scheduledEventId = rec.eventId;
+        nextSettingsRevision = expectedSettingsRev + 1;
+      } catch (_) {}
+    }
+    run.pendingRoundLeader = {
+      providerId,
+      model,
+      settingsRevision: nextSettingsRevision,
+      effectiveRound: run.round + 1,
+      ...(scheduledEventId ? { scheduledEventId } : {}),
+    };
     onEvent({ type: 'project-update', projectRun: sanitizeRun(run) });
     return { ok: true, ...run.pendingRoundLeader };
   }
@@ -5961,6 +7476,51 @@ function createProjectManager(deps = {}) {
     run.planChanges.push({ round: run.round, ...change });
   }
 
+  function recordRejectedPlanAmendment(run, { baseRevision = null, reason = '', error = 'AMENDMENT_REJECTED', detail = '' } = {}) {
+    if (!run) return;
+    if (!Array.isArray(run.rejectedPlanChanges)) run.rejectedPlanChanges = [];
+    const safeReason = String(reason || '').trim().slice(0, 500);
+    const safeDetail = String(detail || error).trim().slice(0, 500);
+    run.rejectedPlanChanges.push({
+      round: run.round,
+      baseRevision,
+      reason: safeReason,
+      error,
+      detail: safeDetail,
+      rejectedAt: questionNow(),
+    });
+    try {
+      appendLog({
+        kind: 'notice',
+        runId: run.runId,
+        round: run.round,
+        event: 'plan.amendmentRejected',
+        error,
+        text: `第 ${run.round} 轮轮内修订被程序驳回（${error}）：${safeDetail}`,
+      });
+    } catch (_) {}
+    if (autonomyEventsV2) {
+      const store = getAutonomyStore();
+      const binding = currentMemberBinding();
+      if (store && binding) {
+        try {
+          const scope = { spaceId: memberSpaceId, bindingEpoch: binding.bindingEpoch, runId: run.runId, round: run.round, taskId: null, attempt: null };
+          const evHash = crypto.createHash('sha256').update(canonicalize({ round: run.round, baseRevision, error, reason: safeReason })).digest('hex');
+          store.appendInternal({
+            action: 'effect.resolved',
+            scope,
+            causationId: null,
+            host: {
+              effectId: 'amend-reject-' + crypto.randomUUID(),
+              outcome: String(error || 'AMENDMENT_REJECTED').slice(0, 128),
+              evidenceRef: { kind: 'plan-amendment-rejected', sha256: evHash },
+            },
+          });
+        } catch (_) {}
+      }
+    }
+  }
+
   async function amendAfterTaskFailure(run, roundRecord, task, readyIds) {
     if (!run.planChanges || !run.lock || roundRecord.amendmentConsidered || !isRunAlive(run)) return null;
     const pending = roundRecord.tasks.filter(item => item.status === 'pending');
@@ -5982,25 +7542,41 @@ function createProjectManager(deps = {}) {
     });
     if (!isRunAlive(run) || run.planRevision !== baseRevision || !result.ok) return null;
     const parsed = parseStrictJsonObject(result.text);
-    if (!parsed.ok || parsed.value.keep === true) return null;
+    if (!parsed.ok) {
+      recordRejectedPlanAmendment(run, { baseRevision, error: parsed.error || 'INVALID_PLAN_AMENDMENT', detail: parsed.detail });
+      return null;
+    }
+    if (parsed.value.keep === true) return null;
     const amendment = parsed.value;
     if (amendment.baseRevision !== baseRevision || typeof amendment.reason !== 'string'
       || !amendment.reason.trim() || amendment.reason.length > 500 || !Array.isArray(amendment.tasks)
       || amendment.tasks.some(item => (item?.writeScope != null && !Array.isArray(item.writeScope))
-        || (item?.acceptanceIds != null && !Array.isArray(item.acceptanceIds)))) return null;
+        || (item?.acceptanceIds != null && !Array.isArray(item.acceptanceIds)))) {
+      recordRejectedPlanAmendment(run, { baseRevision, reason: amendment?.reason, error: 'INVALID_PLAN_AMENDMENT', detail: '修订字段或版本号不合法' });
+      return null;
+    }
     const started = roundRecord.tasks.filter(item => item.status !== 'pending');
     const normalized = validateRoundPlan({ tasks: [...started, ...amendment.tasks] }, {
       workerRegistry, autonomyEventsV2: true,
     });
-    if (!normalized.ok) return null;
+    if (!normalized.ok) {
+      recordRejectedPlanAmendment(run, { baseRevision, reason: amendment.reason, error: normalized.error, detail: normalized.detail });
+      return null;
+    }
     const startedIds = new Set(started.map(item => item.id));
     const pendingRevision = normalized.plan.tasks.filter(item => !startedIds.has(item.id));
     const selections = checkAutonomySelections({ tasks: pendingRevision }, readyIds, run.approvedAutonomyCard, { revising: true });
-    if (!selections.ok) return null;
+    if (!selections.ok) {
+      recordRejectedPlanAmendment(run, { baseRevision, reason: amendment.reason, error: selections.error, detail: selections.detail });
+      return null;
+    }
     const limits = planLimits(run, run.autonomyBudgetLedger.getSnapshot().callsRemainingForWork);
     const revised = revisePendingPlan({ revision: baseRevision, tasks: roundRecord.tasks },
       { ...amendment, tasks: pendingRevision }, limits);
-    if (!revised.ok && revised.error !== 'PLAN_DELTA_APPROVAL_REQUIRED') return null;
+    if (!revised.ok && revised.error !== 'PLAN_DELTA_APPROVAL_REQUIRED') {
+      recordRejectedPlanAmendment(run, { baseRevision, reason: amendment.reason, error: revised.error, detail: revised.detail });
+      return null;
+    }
     const spend = amendmentSpendDelta(pending, pendingRevision);
     const preview = revised.ok ? previewProjectWork(run, pendingRevision) : null;
     if (!revised.ok || selections.pendingPaidSelections.length || (preview && !preview.ok) || spend.length) {
@@ -6144,10 +7720,13 @@ function createProjectManager(deps = {}) {
         return { ok: false, error: 'RECOVERY_EXPLANATION_REQUIRED', detail: '改计划需要写清哪里错了和新计划。' };
       }
       const selections = checkAutonomySelections(checked.plan, readyIds, run.approvedAutonomyCard, { revising: true });
-      if (!selections.ok && selections.error !== 'INELIGIBLE_SELECTION') return selections;
-      if (selections.reasons?.includes('NOT_READY')) return selections;
       const reviewer = checked.plan.reviewerPreference;
-      if (reviewer && !reviewSelectionAllowed(run, reviewer.providerId, reviewer.model, reviewer.strength)) {
+      const canPromptReviewerDelta = !selections.ok
+        && selections.error === 'INELIGIBLE_SELECTION'
+        && !selections.reasons?.includes('NOT_READY')
+        && reviewer
+        && !reviewSelectionAllowed(run, reviewer.providerId, reviewer.model, reviewer.strength);
+      if (canPromptReviewerDelta || (selections.ok && reviewer && !reviewSelectionAllowed(run, reviewer.providerId, reviewer.model, reviewer.strength))) {
         return { ok: false, error: 'PLAN_DELTA_APPROVAL_REQUIRED', planReason: raw.reason,
           delta: { selections: [reviewer] } };
       }
@@ -6157,11 +7736,13 @@ function createProjectManager(deps = {}) {
           delta: { selections: selections.pendingPaidSelections } };
       }
       const remainingCalls = run.autonomyBudgetLedger.getSnapshot().callsRemainingForWork;
+      const knownAccIds = new Set(run.acceptance.map((a) => a.id));
+      const requiredAcceptanceIds = unmet.filter((id) => knownAccIds.has(id));
       const revised = revisePendingPlan({ revision: run.planRevision, tasks: [] }, {
         baseRevision: raw.baseRevision ?? (run.recoveryKeys ? null : run.planRevision),
         reason: raw.reason || (run.recoveryKeys ? recovery.newPlan : '按上一轮验收和测试结果继续'),
         tasks: checked.plan.tasks,
-      }, planLimits(run, remainingCalls));
+      }, { ...planLimits(run, remainingCalls), requiredAcceptanceIds });
       if (!revised.ok) return { ...revised, planReason: raw.reason || recovery?.newPlan };
       const preview = previewProjectWork(run, checked.plan.tasks);
       if (!preview.ok) return { ok: false, error: 'PLAN_DELTA_APPROVAL_REQUIRED',
@@ -6220,8 +7801,47 @@ function createProjectManager(deps = {}) {
         run.round += 1;
         const roundNum = run.round;
         if (run.pendingRoundLeader?.effectiveRound === roundNum) {
-          run.roundLeader = run.pendingRoundLeader;
+          const nextLeader = run.pendingRoundLeader;
+          run.roundLeader = nextLeader;
           run.pendingRoundLeader = null;
+          if (autonomyEventsV2 && nextLeader.scheduledEventId) {
+            const store = getAutonomyStore();
+            if (store) {
+              try {
+                const policy = resolveModelVendorPolicy(nextLeader.model, nextLeader.providerId);
+                const family = policy.vendorKnown ? policy.vendor : nextLeader.providerId;
+                const actBinding = currentMemberBinding() || {
+                  ...run.binding,
+                  spaceId: memberSpaceId,
+                  bindingEpoch: run.approvedAutonomyCard?.bindingEpoch,
+                };
+                store.appendInternal({
+                  action: 'leader.bindingActivated',
+                  scope: memberScope(actBinding, { runId: run.runId, round: roundNum }),
+                  causationId: nextLeader.scheduledEventId,
+                  host: {
+                    roundLeader: {
+                      provider: nextLeader.providerId,
+                      model: nextLeader.model,
+                      family,
+                      settingsRevision: nextLeader.settingsRevision,
+                      round: roundNum,
+                    },
+                  },
+                });
+              } catch (_) {}
+            }
+          }
+          if (onLeaderBindingActivated) {
+            try {
+              onLeaderBindingActivated({
+                providerId: nextLeader.providerId,
+                model: nextLeader.model,
+                settingsRevision: nextLeader.settingsRevision,
+                round: roundNum,
+              });
+            } catch (_) {}
+          }
         }
         const roundStart = Date.now();
         currentRoundStart = roundStart;
@@ -6761,8 +8381,12 @@ function createProjectManager(deps = {}) {
 
             if (testPassed && reviewPassed && allAcceptanceEvidenced && gateRes.releaseAllowed) {
               // 若涉及可执行配置、依赖或删除/移动文件（needs-owner），必须暂停上确认卡由老板逐项批准
+              let gateActionExpiresAt = null;
               if (gateRes.requiresOwnerApproval) {
                 roundUsage.durationMs = Math.max(0, Date.now() - roundStart);
+                gateActionExpiresAt = Number.isFinite(run.memberDeadline)
+                  ? run.memberDeadline
+                  : questionNow() + 30 * 60 * 1000;
                 const execPaths = (gateRes.executableConfigFiles || []).map((f) => `${f.path}（${f.status}）`);
                 const tunText = (writeRun.tunDecision && writeRun.tunDecision.statusText) || '未检测';
                 const cardLines = (gateRes.confirmationCard && gateRes.confirmationCard.lines) || [];
@@ -6778,6 +8402,12 @@ function createProjectManager(deps = {}) {
 
                 const dec = await waitForUserAction(run, {
                   type: 'candidate_gate_approval',
+                  deletedFiles: gateRes.deletedFiles || [],
+                  movedFiles: gateRes.movedFiles || [],
+                  sensitiveOperations: gateRes.sensitiveOperations || [],
+                  baselineTreeHash: roundRecord.snapshot.treeHash,
+                  candidateTreeHash: writeRun.frozen.treeHash,
+                  expiresAt: gateActionExpiresAt,
                   executableConfigFiles: gateRes.executableConfigFiles || [],
                   dependencyChanges: gateRes.dependencyChanges || null,
                   confirmationCard: gateRes.confirmationCard || { residualRisk: RESIDUAL_RISK_TEXT, lines: [] },
@@ -6825,11 +8455,23 @@ function createProjectManager(deps = {}) {
                 appendMemberEvent(memberBinding, 'publish.started', { scope,
                   host: { treeRef: roundRecord.memberTreeRef, baseCheckpointRef } });
               });
+              const ownerApproval = roundRecord.gateResult.ownerApproved ? {
+                approved: true,
+                candidateTreeHash: writeRun.frozen.treeHash,
+                baselineTreeHash: roundRecord.snapshot.treeHash,
+                expiresAt: gateActionExpiresAt,
+                approvedDeletes: (gateRes.sensitiveOperations || []).filter(op => op.type === 'delete'),
+                approvedMoves: gateRes.movedFiles || [],
+              } : null;
               const pubRes = publishFrozenToBinding({
                 binding: run.binding,
                 baselineSnapshot: roundRecord.snapshot,
                 frozen: writeRun.frozen,
                 gateResult: gateRes,
+                ownerApproval,
+                requireSensitiveApproval: Boolean(autonomyEventsV2),
+                now: questionNow,
+                onBeforeApply: onBeforePublishApply,
               });
               if (!pubRes.ok || (run.memberCard && pubRes.treeHash !== treeHash)) {
                 roundRecord.status = 'failed';
@@ -6959,11 +8601,59 @@ function createProjectManager(deps = {}) {
           return null;
         };
 
-        // ── 按拓扑序串行执行本轮子任务（支持写手中途耗尽回滚与恢复/换写手）────
+        // ── 按拓扑序串行执行本轮子任务（v2 普通写手也先在隔离副本运行，冻结→测试→复核→确认→发布）──
+        const useNormalIsolatedSandbox = Boolean(autonomyEventsV2 && !run.experimentalQoderSandbox);
+        let normalLayout = null;
+        let normalBaselineDir = null;
+        let normalCopyDir = null;
+        let normalBinding = run.binding;
+        if (useNormalIsolatedSandbox) {
+          const tag = `${run.runId}-r${roundNum}-${crypto.randomBytes(2).toString('hex')}`.replace(/[^A-Za-z0-9._-]/g, '_');
+          normalLayout = ensureSandboxAppDataLayout(path.join(backupBaseDir, run.binding.projectId || 'proj', `r10-norm-${tag}`));
+          normalBaselineDir = path.join(normalLayout.baselinesRoot, 'base');
+          normalCopyDir = path.join(normalLayout.copiesRoot, 'work');
+          const copied = copyAcceptedBaselineToSandbox({ binding: run.binding, baselineDir: normalBaselineDir, copyDir: normalCopyDir });
+          if (!copied.ok) {
+            cleanupReadOnlyStagingDir(normalLayout.appDataRoot);
+            run.status = 'failed';
+            run.failReason = copied.detail || copied.error || '创建隔离工作副本失败。';
+            roundRecord.status = 'failed';
+            break;
+          }
+          const copyStat = fs.statSync(normalCopyDir);
+          normalBinding = {
+            ...run.binding,
+            realPath: fs.realpathSync(normalCopyDir),
+            dev: copyStat.dev,
+            ino: copyStat.ino,
+            isGitRepo: false,
+            gitDir: null,
+          };
+        }
+
+        const findSymlinkInCopy = (rootDir) => {
+          const stack = [''];
+          while (stack.length > 0) {
+            const relDir = stack.pop();
+            const absDir = relDir ? path.join(rootDir, relDir) : rootDir;
+            let ents;
+            try { ents = fs.readdirSync(absDir, { withFileTypes: true }); } catch (_) { continue; }
+            for (const ent of ents) {
+              const rel = relDir ? `${relDir}/${ent.name}` : ent.name;
+              if (ent.isSymbolicLink()) return rel;
+              if (ent.isDirectory()) stack.push(rel);
+            }
+          }
+          return null;
+        };
+
+        try {
         const taskMap = new Map(roundRecord.tasks.map((t) => [t.id, t]));
         const taskAttempts = new Map();
         let confirmedWritesMap = new Map();
-        let expectedTreeHash = roundRecord.snapshot.treeHash;
+        let expectedTreeHash = useNormalIsolatedSandbox
+          ? createSnapshot(normalBinding, { backupBaseDir, runId: run.runId, round: roundNum, tag: 'iso-init' })?.snapshot?.treeHash || roundRecord.snapshot.treeHash
+          : roundRecord.snapshot.treeHash;
         let roundAbortedByConflict = false;
         let restartRoundTasks = true;
 
@@ -7031,7 +8721,7 @@ function createProjectManager(deps = {}) {
 
             // 任务前快照用于事后违例检测、自动还原与并发人工修改检测
             const preTaskSnap =
-              createSnapshot(run.binding, {
+              createSnapshot(normalBinding, {
                 backupBaseDir,
                 runId: run.runId,
                 round: roundNum,
@@ -7093,7 +8783,7 @@ function createProjectManager(deps = {}) {
                         testCommand: run.testCommand,
                         ...(run.planChanges ? { model: task.model, strength: task.strength } : {}),
                       },
-                      run.binding,
+                      normalBinding,
                       { signal: run.signal, timeoutMs: taskTimeoutMs }
                     );
                     run.currentHandle = handle;
@@ -7148,45 +8838,61 @@ function createProjectManager(deps = {}) {
               isQuotaOrRateError(execRes.error, Boolean(execRes.localRateLimited));
 
             if (task.capability === 'projectWrite') {
-              const guard = detectAndRestoreViolations(run.binding, guardSnapshot);
-              if (guard.hasViolations && isRunAlive(run) && !hitWriterQuota) {
-                for (const v of guard.violations) {
-                  const actionType =
-                    v.type === 'delete'
-                      ? 'delete'
-                      : v.type === 'git_modified'
-                        ? 'git_merge_push'
-                        : 'outside_folder';
+              if (useNormalIsolatedSandbox) {
+                const symRel = findSymlinkInCopy(normalCopyDir);
+                const outsideErr = ['OUTSIDE_ROOT', 'OUTSIDE_FOLDER', 'SYMLINK_ESCAPE'].includes(execRes.error);
+                if (symRel || outsideErr) {
                   roundUsage.durationMs = Math.max(0, Date.now() - roundStart);
-                  const decisionRes = await waitForUserAction(run, {
-                    type: actionType,
-                    path: v.relPath,
-                    expectedSha256: v.beforeHash || null,
-                    detail: v.detail,
+                  await waitForUserAction(run, {
+                    type: 'outside_folder',
+                    path: symRel || task.writeScope?.[0] || '.',
+                    detail: '检测到目录外访问或符号链接越界，已停止执行并保持真实目录零写入，请停止后另选绑定目录。',
                   });
-                  if (!isRunAlive(run) || decisionRes.decision === 'stop') {
-                    run.cancelled = true;
-                    task.status = 'cancelled';
-                    break;
-                  }
-                  if (decisionRes.decision === 'approve' && actionType === 'delete' && v.relPath && v.beforeHash) {
-                    deleteSafeFile(run.binding, v.relPath, { expectedSha256: v.beforeHash });
-                  }
-                  run.status = 'running';
-                  run.phase = 'executing';
-                  onEvent({ type: 'project-update', projectRun: sanitizeRun(run) });
+                  run.cancelled = true;
+                  task.status = 'cancelled';
+                  break;
                 }
-                if (!isRunAlive(run)) break;
-              } else if (guard.hasViolations) {
-                appendLog({
-                  kind: 'notice',
-                  runId: run.runId,
-                  text: `子任务终止时检测到越权改动，已自动还原 ${guard.violations.filter((v) => v.restored).length}/${guard.violations.length} 处（删除/权限/敏感路径），其余待用户核查。`,
-                });
+              } else {
+                const guard = detectAndRestoreViolations(normalBinding, guardSnapshot);
+                if (guard.hasViolations && isRunAlive(run) && !hitWriterQuota) {
+                  for (const v of guard.violations) {
+                    const actionType =
+                      v.type === 'delete'
+                        ? 'delete'
+                        : v.type === 'git_modified'
+                          ? 'git_merge_push'
+                          : 'outside_folder';
+                    roundUsage.durationMs = Math.max(0, Date.now() - roundStart);
+                    const decisionRes = await waitForUserAction(run, {
+                      type: actionType,
+                      path: v.relPath,
+                      expectedSha256: v.beforeHash || null,
+                      detail: v.detail,
+                    });
+                    if (!isRunAlive(run) || decisionRes.decision === 'stop') {
+                      run.cancelled = true;
+                      task.status = 'cancelled';
+                      break;
+                    }
+                    if (decisionRes.decision === 'approve' && actionType === 'delete' && v.relPath && v.beforeHash) {
+                      deleteSafeFile(normalBinding, v.relPath, { expectedSha256: v.beforeHash });
+                    }
+                    run.status = 'running';
+                    run.phase = 'executing';
+                    onEvent({ type: 'project-update', projectRun: sanitizeRun(run) });
+                  }
+                  if (!isRunAlive(run)) break;
+                } else if (guard.hasViolations) {
+                  appendLog({
+                    kind: 'notice',
+                    runId: run.runId,
+                    text: `子任务终止时检测到越权改动，已自动还原 ${guard.violations.filter((v) => v.restored).length}/${guard.violations.length} 处（删除/权限/敏感路径），其余待用户核查。`,
+                  });
+                }
               }
 
               // 记录本任务已确认的工人写入路径、事后哈希与权限位（changedHints 只作线索，未申报的路径不纳入已确认归属）
-              const postTaskDiff = computeDiff(run.binding, guardSnapshot);
+              const postTaskDiff = computeDiff(normalBinding, guardSnapshot);
               if (run.planChanges && !postTaskDiff.ok) {
                 run.status = 'failed';
                 run.failReason = '无法验证写手的文件范围，已停止。';
@@ -7198,7 +8904,7 @@ function createProjectManager(deps = {}) {
                   ? postTaskDiff.files.filter(file => !task.writeScope.some(allowed => isWithinWriteScope(file.path, allowed)))
                   : [];
                 if (outOfScope.length) {
-                  const rollback = snapshotUndoRound(run.binding, guardSnapshot, postTaskDiff);
+                  const rollback = snapshotUndoRound(normalBinding, guardSnapshot, postTaskDiff);
                   await waitForUserAction(run, { type: 'plan_delta', terminal: true,
                     planDelta: { paths: outOfScope.map(file => file.path), restored: rollback.ok },
                     planReason: task.selectionReason, detail: '写手触及卡外路径，已停止。' });
@@ -7565,6 +9271,419 @@ function createProjectManager(deps = {}) {
           break;
         }
 
+        if (useNormalIsolatedSandbox) {
+          const freezeTag = `${run.runId}-r${roundNum}-freeze`.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 60);
+          let frozen;
+          try {
+            frozen = freezeCandidateToStaging({
+              runId: freezeTag,
+              sourceDir: normalCopyDir,
+              realHome: fs.realpathSync(os.homedir()),
+              ...normalLayout,
+            });
+          } catch (freezeErr) {
+            const code = freezeErr && freezeErr.code;
+            if (['SYMLINK_IN_CANDIDATE', 'HARDLINK_IN_CANDIDATE', 'CROSS_DEVICE_IN_CANDIDATE'].includes(code)) {
+              roundUsage.durationMs = Math.max(0, Date.now() - roundStart);
+              await waitForUserAction(run, {
+                type: 'outside_folder',
+                path: freezeErr.relPath || '.',
+                detail: `检测到不安全路径或目录外逃逸（${freezeErr.message}），已停止执行，请停止后另选绑定目录。`,
+              });
+              run.cancelled = true;
+              finalizeCancelledRound(roundRecord, roundStart);
+              break;
+            }
+            roundRecord.status = 'failed';
+            run.status = 'failed';
+            run.failReason = `冻结候选副本失败：${(freezeErr && freezeErr.message) || String(freezeErr)}`;
+            break;
+          }
+
+          const rawGateRes = await evaluateCandidate({
+            baselineDir: normalBaselineDir,
+            candidateDir: frozen.stagingDir,
+            runTests: false,
+            secrets: resolveAllHostSecrets(),
+          });
+          const onlyPreexistingInvalidPkg = rawGateRes.status === 'blocked'
+            && rawGateRes.reasons?.length === 1
+            && rawGateRes.reasons[0]?.code === 'INVALID_PACKAGE_JSON'
+            && rawGateRes.diff?.files?.find(f => f.path === 'package.json')?.status === 'unchanged';
+          const gateRes = onlyPreexistingInvalidPkg
+            ? {
+                ...rawGateRes,
+                status: (rawGateRes.deletedFiles?.length || rawGateRes.movedFiles?.length || rawGateRes.executableConfigFiles?.length) ? 'needs-owner' : 'pass',
+                ok: true,
+                releaseAllowed: true,
+                requiresOwnerApproval: Boolean(rawGateRes.deletedFiles?.length || rawGateRes.movedFiles?.length || rawGateRes.executableConfigFiles?.length),
+                reasons: [],
+              }
+            : rawGateRes;
+          if (gateRes.status === 'blocked') {
+            const symOrLink = (gateRes.reasons || []).some(r => ['SYMLINK_IN_STAGING', 'HARDLINK_IN_STAGING'].includes(r.code));
+            if (symOrLink) {
+              roundUsage.durationMs = Math.max(0, Date.now() - roundStart);
+              await waitForUserAction(run, {
+                type: 'outside_folder',
+                path: gateRes.symlinks?.[0]?.path || '.',
+                detail: '候选包含符号链接或硬链接越界，已停止执行并保持真实目录零写入。',
+              });
+              run.cancelled = true;
+              finalizeCancelledRound(roundRecord, roundStart);
+              break;
+            }
+            const safeBlock = redactHostKeys((gateRes.reasons || []).map(r => r.detail || r.code).join('；'), resolveHostConfig());
+            roundRecord.status = 'blocked';
+            roundRecord.conclusion = safeBlock;
+            run.status = 'failed';
+            run.failReason = safeBlock;
+            roundUsage.durationMs = Math.max(0, Date.now() - roundStart);
+            break;
+          }
+
+          const frozenDiff = buildUnifiedDiffFromFrozen({
+            baselineDir: normalBaselineDir,
+            frozenDir: frozen.stagingDir,
+            diff: gateRes.diff,
+            snapshotId: roundRecord.snapshot.snapshotId,
+          });
+          const gateAddedDeps = mapGateAddedDependencies(gateRes);
+          if (gateAddedDeps.length > 0) {
+            frozenDiff.addedDependencies = gateAddedDeps;
+          }
+          roundRecord.diff = frozenDiff;
+          roundRecord.addedDependencies = gateAddedDeps;
+          roundRecord.gateResult = {
+            status: gateRes.status,
+            releaseAllowed: Boolean(gateRes.releaseAllowed),
+            requiresOwnerApproval: Boolean(gateRes.requiresOwnerApproval),
+            deletedFiles: gateRes.deletedFiles || [],
+            movedFiles: gateRes.movedFiles || [],
+            sensitiveOperations: gateRes.sensitiveOperations || [],
+            executableConfigFiles: gateRes.executableConfigFiles || [],
+            dependencyChanges: gateRes.dependencyChanges || null,
+            confirmationCard: gateRes.confirmationCard || { residualRisk: RESIDUAL_RISK_TEXT, lines: [] },
+            frozenTreeHash: frozen.treeHash,
+            published: false,
+            ownerApproved: false,
+            ownerRejected: false,
+          };
+
+          const frozenStat = fs.statSync(frozen.stagingDir);
+          const frozenBinding = {
+            ...run.binding,
+            realPath: fs.realpathSync(frozen.stagingDir),
+            dev: frozenStat.dev,
+            ino: frozenStat.ino,
+            isGitRepo: false,
+            gitDir: null,
+          };
+          const latestFp = computeTestConfigFingerprint(frozenBinding, run.parsedTestSteps);
+          if (latestFp.ok) {
+            const fpDiff = diffTestConfigFingerprint(run.testConfigFingerprint, latestFp);
+            if (fpDiff.changed) {
+              roundUsage.durationMs = Math.max(0, Date.now() - roundStart);
+              const dec = await waitForUserAction(run, {
+                type: 'test_command_change',
+                newCommand: run.testCommand,
+                diffs: fpDiff.diffs,
+                detail: `检测到测试脚本、runner 配置或依赖锁文件发生变化：\n${fpDiff.diffs.join('\n')}\n需确认新版本后才运行测试。`,
+              });
+              if (!isRunAlive(run) || dec.decision === 'stop') {
+                run.cancelled = true;
+                finalizeCancelledRound(roundRecord, roundStart);
+                break;
+              }
+              if (dec.decision === 'approve') {
+                run.testConfigFingerprint = latestFp;
+                run.revision = ++revisionSeq;
+                run.status = 'running';
+                run.phase = 'testing';
+                onEvent({ type: 'project-update', projectRun: sanitizeRun(run) });
+              } else {
+                roundRecord.testResult = { ok: false, ran: false, passed: false, exitCode: null, detail: '用户拒绝执行被修改的测试配置', steps: [] };
+              }
+            }
+          }
+
+          if (!roundRecord.testResult && isRunAlive(run)) {
+            run.phase = 'testing';
+            onEvent({ type: 'project-update', projectRun: sanitizeRun(run) });
+            roundRecord.testResult = await testRunnerFn(frozenBinding, run.testCommand, {
+              timeoutMs: testTimeoutMs,
+              signal: run.signal,
+              forceUnsandboxed: forceUnsandboxedTests,
+            });
+            if (!isRunAlive(run) || run.status === 'failed') {
+              finalizeCancelledRound(roundRecord, roundStart);
+              break;
+            }
+          }
+
+          const writerTask = roundRecord.tasks.find((t) => t.capability === 'projectWrite');
+          const writerProviderId = writerTask ? writerTask.providerId : 'openai';
+          let revRes = null;
+          while (isRunAlive(run)) {
+            run.phase = 'reviewing';
+            onEvent({ type: 'project-update', projectRun: sanitizeRun(run) });
+            revRes = await runIndependentReview({
+              writerProviderId,
+              diff: roundRecord.diff,
+              addedDependencies: roundRecord.addedDependencies,
+              acceptance: run.acceptance,
+              testResult: roundRecord.testResult,
+              workerRegistry,
+              getProvider,
+              getReviewerProvider,
+              availabilityFn: checkAvail,
+              quotaService,
+              spaceMembers: getSpaceMembers ? getSpaceMembers() : null,
+              hostConfigMap: resolveHostConfig(),
+              deepseekModel,
+              codebuddyModel: resolveCodeBuddyModel(),
+              zhipuModel: resolveZhipuModel(),
+              signal: run.signal,
+              reviewerPreference: roundPlan && roundPlan.reviewerPreference,
+              ...(run.planChanges ? {
+                writerFamilies: new Set(roundRecord.tasks.filter(task => task.capability === 'projectWrite')
+                  .map(task => resolveModelVendorPolicy(task.model, task.providerId).vendor)),
+                invokeReview: (candidate, messages, chosenStrength, send) => {
+                  const { id, model } = candidate;
+                  const strength = chosenStrength || (id === 'kimi' ? 'low' : id === 'deepseek' ? 'high' : 'default');
+                  const paid = lookupPricing(id, model, deps.autonomyPricingTable).paid;
+                  const preference = roundPlan.reviewerPreference;
+                  if ((preference && !reviewSelectionAllowed(run, id, model, strength))
+                    || (paid && (preference?.providerId !== id || preference.model !== model))) {
+                    return { ok: false, error: 'REVIEWER_OUTSIDE_APPROVED_POOL' };
+                  }
+                  return invokeRunMember(run, { provider: id, model, strength, purpose: 'review', isAcceptance: true,
+                    messages, maxOutputTokens: DEFAULT_DRAFTING_MAX_OUTPUT_TOKENS }, send);
+                },
+              } : {}),
+            });
+            roundRecord.reviewResult = revRes;
+            if (Array.isArray(revRes.attempts)) {
+              for (const att of revRes.attempts) {
+                if (att && att.calls > 0) {
+                  for (let c = 0; c < att.calls; c++) addProviderUsage(att.providerId, null);
+                }
+              }
+            }
+            if (revRes.ok) {
+              const cCount = Math.max(1, revRes.calls || 1);
+              for (let c = 0; c < cCount; c++) addProviderUsage(revRes.reviewerProviderId, null);
+              break;
+            }
+            if (!isRunAlive(run)) break;
+            if (revRes.pauseRequired) {
+              roundUsage.durationMs = Math.max(0, Date.now() - roundStart);
+              const pType = revRes.pauseType === 'paused_quota' ? 'paused_quota' : 'no_independent_reviewer';
+              const dec = await waitForUserAction(run, {
+                type: pType,
+                expectedRecovery: revRes.expectedRecovery || null,
+                detail: revRes.detail,
+              });
+              if (!isRunAlive(run) || dec.decision !== 'approve') {
+                run.cancelled = true;
+                finalizeCancelledRound(roundRecord, roundStart);
+                break;
+              }
+              run.status = 'running';
+              continue;
+            }
+            break;
+          }
+          if (!isRunAlive(run)) {
+            finalizeCancelledRound(roundRecord, roundStart);
+            break;
+          }
+
+          const testPassed = Boolean(
+            roundRecord.testResult &&
+            roundRecord.testResult.ran &&
+            roundRecord.testResult.passed &&
+            (!run.planChanges || roundRecord.testResult.exitCode === 0) &&
+            !roundRecord.testResult.treeChangedDuringTest
+          );
+          const reviewPassed = Boolean(revRes && revRes.ok && revRes.verdict === 'pass');
+          const unmetIds = revRes && revRes.ok ? revRes.unmetAcceptanceIds || [] : run.acceptance.map((a) => a.id);
+          const allAcceptanceEvidenced = run.acceptance.length === 0 || (reviewPassed && unmetIds.length === 0);
+
+          try {
+            recordMemberTrackRecord({
+              memberId: writerProviderId,
+              model: (writerTask && writerTask.model) || (writerProviderId === 'openai' ? 'codex-cli' : writerProviderId),
+              role: 'writer',
+              taskType: 'projectWrite',
+              testRan: Boolean(roundRecord.testResult && roundRecord.testResult.ran),
+              testPassed,
+              reviewIssueCount: revRes && revRes.ok ? (revRes.unmetAcceptanceIds?.length || 0) : null,
+              falseGreen: Boolean(reviewPassed && !testPassed),
+              rateLimited: Boolean(writerTask && writerTask.errorCode === ErrorCode.RATE_LIMIT),
+              timedOut: Boolean(roundRecord.testResult && roundRecord.testResult.timedOut),
+            });
+            if (revRes && revRes.reviewerProviderId) {
+              recordMemberTrackRecord({
+                memberId: revRes.reviewerProviderId,
+                model: revRes.reviewerModel || revRes.reviewerProviderId,
+                role: 'reviewer',
+                taskType: 'review',
+                testRan: Boolean(roundRecord.testResult && roundRecord.testResult.ran),
+                testPassed,
+                reviewIssueCount: revRes.ok ? (revRes.unmetAcceptanceIds?.length || 0) : null,
+                falseGreen: Boolean(reviewPassed && !testPassed),
+                rateLimited: revRes.error === ErrorCode.RATE_LIMIT || revRes.error === ErrorCode.QUOTA,
+                timedOut: revRes.error === ErrorCode.TIMEOUT,
+              });
+            }
+          } catch (_) {}
+
+          if (testPassed && reviewPassed && allAcceptanceEvidenced && gateRes.releaseAllowed && !run.pendingAction) {
+            let ownerApproval = null;
+            if (gateRes.requiresOwnerApproval) {
+              roundUsage.durationMs = Math.max(0, Date.now() - roundStart);
+              const actionExpiresAt = questionNow() + 30 * 60 * 1000;
+              const cardLines = (gateRes.confirmationCard && gateRes.confirmationCard.lines) || [];
+              const approvalDetail = [
+                '候选已通过测试与异厂复核，但包含需老板审批的可执行配置、依赖或删除/移动文件：',
+                `待发布文件清单：${describeDiffFileList(roundRecord.diff)}`,
+                ...cardLines,
+              ].join('\n');
+              const dec = await waitForUserAction(run, {
+                type: 'candidate_gate_approval',
+                deletedFiles: gateRes.deletedFiles || [],
+                movedFiles: gateRes.movedFiles || [],
+                sensitiveOperations: gateRes.sensitiveOperations || [],
+                baselineTreeHash: roundRecord.snapshot.treeHash,
+                candidateTreeHash: frozen.treeHash,
+                expiresAt: actionExpiresAt,
+                executableConfigFiles: gateRes.executableConfigFiles || [],
+                dependencyChanges: gateRes.dependencyChanges || null,
+                confirmationCard: gateRes.confirmationCard || { residualRisk: RESIDUAL_RISK_TEXT, lines: [] },
+                residualRisk: RESIDUAL_RISK_TEXT,
+                detail: approvalDetail,
+              });
+              if (!isRunAlive(run) || dec.decision === 'stop') {
+                run.cancelled = true;
+                finalizeCancelledRound(roundRecord, roundStart);
+                break;
+              }
+              if (dec.decision !== 'approve') {
+                roundRecord.gateResult.ownerRejected = true;
+                roundRecord.status = 'rejected_by_owner';
+                roundRecord.conclusion = '老板拒绝发布含可执行配置/依赖/删除/移动文件的候选，真实项目目录保持未修改。';
+                roundUsage.durationMs = Math.max(0, Date.now() - roundStart);
+                appendLog({ kind: 'notice', runId: run.runId, text: roundRecord.conclusion });
+                onEvent({ type: 'project-update', projectRun: sanitizeRun(run) });
+                if (roundNum >= run.maxRounds) {
+                  run.status = 'round_limit';
+                  run.phase = 'round_limit';
+                  break;
+                }
+                run.status = 'running';
+                run.phase = 'running';
+                continue;
+              }
+              roundRecord.gateResult.ownerApproved = true;
+              ownerApproval = {
+                approved: true,
+                candidateTreeHash: frozen.treeHash,
+                baselineTreeHash: roundRecord.snapshot.treeHash,
+                expiresAt: actionExpiresAt,
+                approvedDeletes: (gateRes.sensitiveOperations || []).filter(op => op.type === 'delete'),
+                approvedMoves: gateRes.movedFiles || [],
+              };
+            }
+
+            if (frozenDiff.files.length > 0) {
+              const pubRes = publishFrozenToBinding({
+                binding: run.binding,
+                baselineSnapshot: roundRecord.snapshot,
+                frozen,
+                gateResult: gateRes,
+                ownerApproval,
+                requireSensitiveApproval: true,
+                now: questionNow,
+                onBeforeApply: onBeforePublishApply,
+              });
+              if (!pubRes.ok) {
+                roundRecord.status = 'failed';
+                roundRecord.conclusion = `发布失败：${pubRes.detail || pubRes.error}`;
+                run.status = 'failed';
+                run.failReason = roundRecord.conclusion;
+                roundUsage.durationMs = Math.max(0, Date.now() - roundStart);
+                onEvent({ type: 'project-update', projectRun: sanitizeRun(run) });
+                break;
+              }
+              const postPubDiff = computeDiff(run.binding, roundRecord.snapshot);
+              const publishedDiff = resolvePublishedDiff({
+                frozenDiff: roundRecord.diff,
+                postPubDiff,
+                publishedWrites: (Number(pubRes.writtenCount) || 0) + (Number(pubRes.deletedCount) || 0),
+                addedDependencies: gateAddedDeps,
+              });
+              roundRecord.diff = publishedDiff.diff;
+              roundRecord.diffSource = publishedDiff.source;
+              roundRecord.diffAnomaly = publishedDiff.anomaly;
+            }
+            roundRecord.gateResult.published = true;
+            roundRecord.conclusion = `测试通过且独立复核通过（${revRes.reviewerProviderId}）：${revRes.summary}`;
+            roundRecord.status = 'passed';
+            roundUsage.durationMs = Math.max(0, Date.now() - roundStart);
+            try { archiveRoundRawEvidence(run, roundRecord); } catch (_) {}
+            const pmWr = writeProjectMdManaged(
+              run.binding,
+              renderProjectMdManagedSection({ draft: projectMdDraftView(run), run }),
+              { expectedSha256: run.projectMdSha256 }
+            );
+            if (pmWr.ok) run.projectMdSha256 = pmWr.afterHash;
+            onEvent({ type: 'project-update', projectRun: sanitizeRun(run) });
+            run.status = 'completed';
+            run.phase = 'completed';
+            break;
+          }
+
+          roundRecord.conclusion = `未完成：测试${testPassed ? '通过' : `失败(exit=${roundRecord.testResult?.exitCode ?? 'N/A'})`}，复核${reviewPassed ? '通过' : `未通过(${revRes?.summary || revRes?.error || '待修'})`}`;
+          roundRecord.status = 'needs_more';
+          roundUsage.durationMs = Math.max(0, Date.now() - roundStart);
+          try { archiveRoundRawEvidence(run, roundRecord); } catch (_) {}
+          const pmWr = writeProjectMdManaged(
+            run.binding,
+            renderProjectMdManagedSection({ draft: projectMdDraftView(run), run }),
+            { expectedSha256: run.projectMdSha256 }
+          );
+          if (pmWr.ok) run.projectMdSha256 = pmWr.afterHash;
+          onEvent({ type: 'project-update', projectRun: sanitizeRun(run) });
+
+          if (run.planChanges && await handleAutonomyIssues(run, roundRecord, unmetIds)) break;
+          if (roundNum >= run.maxRounds) {
+            run.status = 'round_limit';
+            run.phase = 'round_limit';
+            break;
+          }
+          if (run.planChanges) continue;
+          const curKeys = extractRoundIssueKeys({ unmetAcceptanceIds: unmetIds, testResult: roundRecord.testResult });
+          const streakRes = updateIssueStreaks(run.issueStreaks, curKeys);
+          run.issueStreaks = streakRes.nextStreaks;
+          if (streakRes.stuckKeys.length > 0) {
+            const dec = await waitForUserAction(run, {
+              type: 'stuck',
+              stuckKeys: streakRes.stuckKeys,
+              detail: `以下问题已连续 2 轮未解决：${streakRes.stuckKeys.map((s) => s.key).join('、')}。是否继续下一轮或停止？`,
+            });
+            if (!isRunAlive(run) || dec.decision === 'stop' || dec.decision === 'reject') {
+              run.cancelled = true;
+              break;
+            }
+            run.issueStreaks = {};
+            run.status = 'running';
+            run.phase = 'running';
+            onEvent({ type: 'project-update', projectRun: sanitizeRun(run) });
+          }
+          continue;
+        }
+
         // 计算真实 diff（即使停止也保留快照和真实部分 diff），并单列本轮新增依赖交复核
         const diffRes = computeDiff(run.binding, roundRecord.snapshot);
         const alreadyPublished = Boolean(roundRecord.gateResult && roundRecord.gateResult.published);
@@ -7844,6 +9963,11 @@ function createProjectManager(deps = {}) {
           run.phase = 'running';
           onEvent({ type: 'project-update', projectRun: sanitizeRun(run) });
         }
+        } finally {
+          if (normalLayout) {
+            try { cleanupReadOnlyStagingDir(normalLayout.appDataRoot); } catch (_) {}
+          }
+        }
       }
 
       if (run.cancelled) {
@@ -7955,9 +10079,6 @@ function createProjectManager(deps = {}) {
     if (act.runId !== runId || act.round !== round || act.requestId !== requestId || act.revision !== revision) {
       return { ok: false, error: 'ACTION_MISMATCH', detail: '审批请求标识、轮次或版本不匹配，已拒绝。' };
     }
-    if (act.terminal && decision === 'approve') {
-      return { ok: false, error: 'NEW_CARD_REQUIRED', detail: '本次运行不能自行增加授权，请停止后重新出卡。' };
-    }
     if (act.type === 'outside_folder' && decision === 'approve') {
       return {
         ok: false,
@@ -7965,11 +10086,21 @@ function createProjectManager(deps = {}) {
         detail: '单次确认不能扩展当前绑定项目根目录；请拒绝并调整计划，或停止后另选项目。',
       };
     }
+    if (act.terminal && decision === 'approve') {
+      return { ok: false, error: 'NEW_CARD_REQUIRED', detail: '本次运行不能自行增加授权，请停止后重新出卡。' };
+    }
     if (act.type === 'no_independent_reviewer' && decision === 'approve') {
       return {
         ok: false,
         error: 'APPROVE_FORBIDDEN',
         detail: '独立复核不可用时不能批准继续（按规则严禁无复核或同家模型判定完成）；请停止计划并配置 DeepSeek 或 Kimi 后重试。',
+      };
+    }
+    if (decision === 'approve' && Number.isFinite(act.expiresAt) && questionNow() >= act.expiresAt) {
+      return {
+        ok: false,
+        error: 'APPROVAL_EXPIRED',
+        detail: '确认卡已过期，拒绝批准，真实项目目录保持未修改。',
       };
     }
     if (act.type === 'rollback_conflict' && !['force_restore', 'keep_current', 'stop'].includes(decision)) {
@@ -8161,9 +10292,28 @@ function createProjectManager(deps = {}) {
     revokeTunTrust,
     dispatchProject,
     scheduleRoundLeader,
+    proposeIndependentCandidates,
+    confirmIndependentCandidates,
+    selectIndependentCandidate,
     proposeMemberTask,
     confirmMemberTask,
-    setMemberMode: (payload) => memberResult(() => memberDispatch.setMode(payload, memberOwner)),
+    setMemberMode: (payload) => memberResult(() => {
+      const res = memberDispatch.setMode(payload, memberOwner);
+      if (res && res.ok) {
+        latestIndependentDraftId = null;
+        activePendingDraftingCardId = null;
+        activeApprovedDraftingCardId = null;
+        pendingClarification = null;
+        lastKnownCollaborationMode = { mode: res.mode, modeRevision: res.modeRevision };
+        if (onCollaborationModeChanged) {
+          try { onCollaborationModeChanged({ mode: res.mode, modeRevision: res.modeRevision }); } catch (_) {}
+        }
+        onEvent({ type: 'project-mode-changed', mode: res.mode, modeRevision: res.modeRevision });
+      }
+      return res;
+    }),
+    createPendingDraftingCard,
+    decidePendingDraftingCard,
     readView,
     readEvidence,
     postChat,
@@ -8227,6 +10377,7 @@ module.exports = {
   loadLeaderSkill,
   checkProjectSensitiveFiles,
   validateRoundPlan,
+  mapGateAddedDependencies,
   assertLegacyWriteScope,
   reserveMemberCall,
   memberWriterInstruction,

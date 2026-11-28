@@ -1055,6 +1055,8 @@ async function main() {
   await require('./r10-budget').runR10BudgetTests(test);
   await require('./r10-intent').runR10IntentTests(test);
   await require('./r10-select').runR10SelectTests(test);
+  await require('./r10-alternatives').runR10AlternativesTests(test);
+  await require('./r10-group').runR10GroupTests(test);
 
   // 还原环境变量
   for (const [k, v] of Object.entries(savedEnv)) {

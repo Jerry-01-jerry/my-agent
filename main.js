@@ -601,7 +601,24 @@ function createProjectMemberIpcBridge(deps) {
     CHAT_DAILY_LIMIT: '今日该项目群的纯文本聊天额度已达上限。',
     MEMBER_DRAFT_LOST: '宿主重启后旧确认卡已关闭，请重新发起提案。',
     UNSUPPORTED_DIRECT_MEMBER: '当前仅支持 @Qoder 直派，@Codex 暂不支持直派。',
+    UPGRADE_REQUIRED: '当前群事件日志版本高于此版本支持范围，请升级应用后再查看。',
+    LOG_CORRUPT: '项目成员事件日志校验失败或已损坏，已中止读取。',
+    RUN_FORMAT_CONFLICT: '检测到同一运行混用新旧事件格式，已中止读取。',
+    RECOVERY_REQUIRED: '事件日志需要恢复后才可读取。',
+    UNSAFE_STORAGE: '本地存储目录或文件权限不安全，已拒绝读取。',
+    MEMBER_STORE_FAILED: '读取项目成员视图失败。',
   };
+  const ALLOWED_READVIEW_ERROR_CODES = new Set([
+    'UPGRADE_REQUIRED', 'LOG_CORRUPT', 'RUN_FORMAT_CONFLICT', 'RECOVERY_REQUIRED',
+    'UNSAFE_STORAGE', 'STALE_REVISION', 'MEMBER_SPACE_UNAVAILABLE', 'INVALID_VIEW', 'MEMBER_STORE_FAILED',
+  ]);
+  const FORBIDDEN_DRAFTING_CARD_FIELDS = [
+    'card', 'paidGrants', 'budget', 'maxSpend', 'maxCalls', 'amount', 'unit',
+    'draftingAuth', 'approvedDraftingCard', 'draftingLedger', 'draftingReceipt', 'ownerWho', 'actor', 'host',
+  ];
+  const FORBIDDEN_INDEP_FIELDS = [
+    'card', 'paidGrants', 'budget', 'maxSpend', 'maxCalls', 'amount', 'unit', 'actor', 'ownerWho', 'treeHash', 'frozen',
+  ];
 
   const pendingCardsBySpace = new Map();
   const subscriptions = { main: null, leader: null };
@@ -1099,23 +1116,44 @@ function createProjectMemberIpcBridge(deps) {
       ensureWindowSubscription(ctx.winRole, ctx);
     }
 
-    const taskRes = viewKind === 'task' || viewKind === 'both'
-      ? ctx.rt.leader.readView(ctx.spaceId, 'task', version)
-      : null;
-    if (taskRes && !taskRes.ok) return withFriendlyDetail(taskRes);
-
-    const chatRes = viewKind === 'chat' || viewKind === 'both'
-      ? ctx.rt.leader.readView(ctx.spaceId, 'chat', version)
-      : null;
-    if (chatRes && !chatRes.ok) return withFriendlyDetail(chatRes);
+    let taskRes = null;
+    let chatRes = null;
+    try {
+      taskRes = viewKind === 'task' || viewKind === 'both'
+        ? ctx.rt.leader.readView(ctx.spaceId, 'task', version)
+        : null;
+      if (taskRes && !taskRes.ok) {
+        const code = ALLOWED_READVIEW_ERROR_CODES.has(taskRes.error) ? taskRes.error : 'MEMBER_STORE_FAILED';
+        return withFriendlyDetail({ ok: false, error: code });
+      }
+      chatRes = viewKind === 'chat' || viewKind === 'both'
+        ? ctx.rt.leader.readView(ctx.spaceId, 'chat', version)
+        : null;
+      if (chatRes && !chatRes.ok) {
+        const code = ALLOWED_READVIEW_ERROR_CODES.has(chatRes.error) ? chatRes.error : 'MEMBER_STORE_FAILED';
+        return withFriendlyDetail({ ok: false, error: code });
+      }
+    } catch (err) {
+      const code = ALLOWED_READVIEW_ERROR_CODES.has(err?.code) ? err.code : 'MEMBER_STORE_FAILED';
+      return withFriendlyDetail({ ok: false, error: code });
+    }
 
     const base = chatRes || taskRes;
+    const pState = ctx.rt.leader.getState()?.project || null;
     const pendingEntry = pendingCardsBySpace.get(ctx.spaceId);
-    const pendingCard = pendingEntry && pendingEntry.bindingEpoch === ctx.bindingEpoch && pendingEntry.modeRevision === base.modeRevision
+    let pendingCard = pendingEntry && pendingEntry.bindingEpoch === ctx.bindingEpoch && pendingEntry.modeRevision === base.modeRevision
       ? pendingEntry.card
-      : (ctx.rt.leader.getState()?.project?.draft?.memberCard || null);
+      : (pState?.draft?.memberCard || null);
+    if (pendingCard && pState?.draft?.memberCard?.planId === pendingCard.planId) {
+      if (pState.draft.projectNotesNotice && !pendingCard.projectNotesNotice) {
+        pendingCard = { ...pendingCard, projectNotesNotice: pState.draft.projectNotesNotice, projectNotesTruncated: Boolean(pState.draft.projectNotesTruncated) };
+      }
+      if (pState.draft.collapsibleDetails && !pendingCard.collapsibleDetails) {
+        pendingCard = { ...pendingCard, collapsibleDetails: pState.draft.collapsibleDetails };
+      }
+    }
 
-    const activeRun = ctx.rt.leader.getState()?.project?.activeRun;
+    const activeRun = pState?.activeRun;
     return sanitizeOut({
       ok: true,
       spaceId: ctx.spaceId,
@@ -1126,11 +1164,187 @@ function createProjectMemberIpcBridge(deps) {
       version: base.version,
       mode: base.mode,
       modeRevision: base.modeRevision,
+      autonomyEventsV2: Boolean(pState?.autonomyEventsV2),
+      leaderBinding: ctx.meta?.leaderBinding || null,
+      independentDraft: pState?.independentDraft || null,
+      pendingDraftingCard: pState?.pendingDraftingCard || null,
+      pendingClarification: pState?.pendingClarification || null,
+      activeIndependentAction: activeRun?.pendingAction?.type === 'alternative_selection'
+        ? { ...activeRun.pendingAction, runId: activeRun.runId }
+        : null,
+      projectDraftSummary: pState?.draft && !pState.draft.dispatched ? {
+        planId: pState.draft.planId,
+        revision: pState.draft.revision,
+        goal: pState.draft.goal,
+        collaborationMode: pState.draft.collaborationMode || base.mode,
+        modeRevision: pState.draft.modeRevision ?? base.modeRevision,
+        projectNotesTruncated: Boolean(pState.draft.projectNotesTruncated),
+        projectNotesNotice: pState.draft.projectNotesNotice || null,
+        collapsibleDetails: pState.draft.collapsibleDetails || null,
+        reviewerPreference: pState.draft.roundPlan?.reviewerPreference || null,
+        tasks: (pState.draft.roundPlan?.tasks || []).map((t) => ({
+          id: t.id,
+          title: t.title,
+          providerId: t.providerId,
+          model: t.model,
+          strength: t.strength,
+          quotaSource: t.quotaSource,
+          selectionReason: t.selectionReason,
+          deviationReason: t.deviationReason,
+        })),
+      } : null,
       ...(taskRes ? { task: taskRes.view } : {}),
       ...(chatRes ? { chat: chatRes.view } : {}),
       openQuestions: taskRes ? extractOpenQuestions(taskRes.view, chatRes?.view) : [],
       pendingCard,
     });
+  });
+
+  ipc.handle('leader:decideDraftingCard', (event, payload = {}) => {
+    const fromMain = checkMainSender(event);
+    const fromLeader = checkLeaderSender(event);
+    if (!fromMain && !fromLeader) return { ok: false, error: 'INVALID_SENDER', detail: '无效的窗口发送者。' };
+    if (!isPlain(payload)) return { ok: false, error: 'INVALID_INPUT', detail: '请求参数格式不正确。' };
+    for (const k of FORBIDDEN_DRAFTING_CARD_FIELDS) {
+      if (Object.hasOwn(payload, k)) {
+        return { ok: false, error: 'FORBIDDEN_PAYLOAD_FIELD', detail: '起草卡审批只允许提交卡 ID 与决定，金额与授权仅由宿主侧读取。' };
+      }
+    }
+    const channel = fromLeader ? 'leader' : 'group';
+    const chk = sm.validateScope(payload.scope, { allowUnscopedOnInitialCasual: true, channel });
+    if (!chk.ok) return sanitizeOut(chk);
+    if (typeof payload.cardId !== 'string' || !payload.cardId.trim() || !['approve', 'reject'].includes(payload.decision)) {
+      return { ok: false, error: 'INVALID_INPUT', detail: '缺少有效的起草卡 ID 或审批决定。' };
+    }
+    if (payload.expectedModeRevision !== undefined && (!Number.isSafeInteger(payload.expectedModeRevision) || payload.expectedModeRevision < 0)) {
+      return { ok: false, error: 'STALE_REVISION', detail: '非法的协作模式版本。' };
+    }
+    const rt = sm.getRuntime(chk.spaceId);
+    if (!rt?.leader?.decidePendingDraftingCard) return { ok: false, error: 'AUTONOMY_DISABLED' };
+    const res = rt.leader.decidePendingDraftingCard({
+      cardId: payload.cardId.trim(),
+      decision: payload.decision,
+      ...(payload.expectedModeRevision !== undefined ? { expectedModeRevision: payload.expectedModeRevision } : {}),
+      ...(typeof payload.requestId === 'string' && payload.requestId.trim() ? { requestId: payload.requestId.trim() } : {}),
+    });
+    if (res && res.ok && chk.spaceId !== 'casual') {
+      const meta = sm.getSpaceMeta(chk.spaceId);
+      const epoch = meta?.binding ? computeMemberBindingEpoch(meta.binding) : null;
+      if (epoch !== null) {
+        const vRes = rt.leader.readView ? rt.leader.readView(chk.spaceId, 'chat') : null;
+        const ver = vRes && vRes.ok ? vRes.version : 0;
+        pushToWindow('main', chk.spaceId, epoch, ver);
+        pushToWindow('leader', chk.spaceId, epoch, ver);
+      }
+    }
+    return withFriendlyDetail(res);
+  });
+
+  ipc.handle('projectMember:proposeIndependent', async (event, payload = {}) => {
+    const ctx = validateMemberRequest(event, payload, {
+      allowMain: true,
+      allowLeader: true,
+      requireRequestId: true,
+      requireHealthyBinding: true,
+    });
+    if (!ctx.ok) return ctx;
+    for (const k of FORBIDDEN_INDEP_FIELDS) {
+      if (Object.hasOwn(payload, k)) {
+        return { ok: false, error: 'FORBIDDEN_PAYLOAD_FIELD', detail: '禁止经渲染进程提交预算、授权或身份字段。' };
+      }
+    }
+    const clean = {
+      goal: typeof payload.goal === 'string' ? payload.goal : '',
+      acceptance: Array.isArray(payload.acceptance) ? payload.acceptance : [],
+      members: Array.isArray(payload.members) ? payload.members : [],
+      ...(typeof payload.testCommand === 'string' ? { testCommand: payload.testCommand } : {}),
+      ...(payload.allowedPaths !== undefined ? { allowedPaths: payload.allowedPaths } : {}),
+      ...(typeof payload.instruction === 'string' ? { instruction: payload.instruction } : {}),
+      ...(payload.comparisonCalls !== undefined ? { comparisonCalls: payload.comparisonCalls } : {}),
+      ...(payload.reviewCalls !== undefined ? { reviewCalls: payload.reviewCalls } : {}),
+      requestId: ctx.requestId,
+    };
+    const { current, res } = await checkedMemberResult(ctx, () => ctx.rt.leader.proposeIndependentCandidates(clean, {
+      spaceId: ctx.spaceId,
+      sessionId: ctx.rt.leader.getSessionId(),
+    }));
+    if (!current) return staleContext();
+    if (res && res.ok) notifyActiveSubscribers(ctx);
+    return withFriendlyDetail(res);
+  });
+
+  async function confirmIndependent(event, payload = {}) {
+    const ctx = validateMemberRequest(event, payload, {
+      allowMain: true,
+      allowLeader: true,
+      requireRequestId: true,
+      requireHealthyBinding: true,
+    });
+    if (!ctx.ok) return ctx;
+    for (const k of FORBIDDEN_INDEP_FIELDS) {
+      if (Object.hasOwn(payload, k)) {
+        return { ok: false, error: 'FORBIDDEN_PAYLOAD_FIELD', detail: '禁止经渲染进程提交预算、授权或身份字段。' };
+      }
+    }
+    if (typeof payload.planId !== 'string' || !payload.planId.startsWith('pplan-indep-')
+      || !Number.isSafeInteger(payload.revision) || payload.revision < 1) {
+      return { ok: false, error: 'INVALID_INPUT', detail: '缺少有效的独立候选确认卡标识或版本。' };
+    }
+    if (!Number.isSafeInteger(payload.expectedModeRevision) || payload.expectedModeRevision < 0) {
+      return { ok: false, error: 'STALE_REVISION', detail: '缺少或非法的 expectedModeRevision。' };
+    }
+    const curMode = ctx.rt.leader.projectManager?.getMemberMode ? ctx.rt.leader.projectManager.getMemberMode() : { mode: 'auto', modeRevision: 0 };
+    if (payload.expectedModeRevision !== curMode.modeRevision) {
+      return { ok: false, error: 'STALE_REVISION', detail: '协作模式版本已变更，请刷新确认卡后再派发。' };
+    }
+    const { current, res } = await checkedMemberResult(ctx, () => ctx.rt.leader.confirmIndependentCandidates(
+      {
+        planId: payload.planId,
+        revision: payload.revision,
+        expectedModeRevision: payload.expectedModeRevision,
+        requestId: ctx.requestId,
+      },
+      { spaceId: ctx.spaceId, sessionId: ctx.rt.leader.getSessionId() },
+    ));
+    if (!current) return staleContext();
+    const cleaned = stripDone(res);
+    if (cleaned && cleaned.ok) notifyActiveSubscribers(ctx);
+    return withFriendlyDetail(cleaned);
+  }
+
+  ipc.handle('projectMember:confirmIndependent', confirmIndependent);
+
+  ipc.handle('projectMember:selectCandidate', async (event, payload = {}) => {
+    const ctx = validateMemberRequest(event, payload, {
+      allowMain: true,
+      allowLeader: true,
+      requireRequestId: true,
+      requireHealthyBinding: true,
+    });
+    if (!ctx.ok) return ctx;
+    for (const k of FORBIDDEN_INDEP_FIELDS) {
+      if (Object.hasOwn(payload, k)) {
+        return { ok: false, error: 'FORBIDDEN_PAYLOAD_FIELD', detail: '禁止提交未授权字段。' };
+      }
+    }
+    if (!validMemberId(payload.runId) || typeof payload.candidateId !== 'string' || !payload.candidateId.trim()
+      || !Number.isSafeInteger(payload.round) || payload.round < 1
+      || !Number.isSafeInteger(payload.candidateVersion) || payload.candidateVersion < 1) {
+      return { ok: false, error: 'INVALID_INPUT', detail: '缺少有效的候选标识或版本。' };
+    }
+    const { current, res } = await checkedMemberResult(ctx, () => ctx.rt.leader.selectIndependentCandidate(
+      {
+        runId: payload.runId,
+        round: payload.round,
+        candidateId: payload.candidateId.trim(),
+        candidateVersion: payload.candidateVersion,
+        requestId: ctx.requestId,
+      },
+      { spaceId: ctx.spaceId, sessionId: ctx.rt.leader.getSessionId() },
+    ));
+    if (!current) return staleContext();
+    if (res && res.ok) notifyActiveSubscribers(ctx);
+    return withFriendlyDetail(res);
   });
 
   function stopMember(event, payload = {}) {
@@ -1153,6 +1367,24 @@ function createProjectMemberIpcBridge(deps) {
     const res = ctx.rt.leader.projectManager.stop({ runId: payload.runId, attempt: payload.attempt, requestId: ctx.requestId });
     return withFriendlyDetail(res);
   }
+
+  ipc.handle('leader:answerClarification', (event, payload = {}) => {
+    const ctx = validateMemberRequest(event, payload, {
+      allowMain: true,
+      allowLeader: true,
+      requireRequestId: false,
+      requireHealthyBinding: false,
+    });
+    if (!ctx.ok) return ctx;
+    if (!ctx.rt?.leader?.answerClarification) return { ok: false, error: 'AUTONOMY_DISABLED' };
+    const res = ctx.rt.leader.answerClarification({
+      requirementId: payload?.requirementId || payload?.clarificationId,
+      answers: payload?.answers && typeof payload.answers === 'object' ? payload.answers : null,
+      skip: Boolean(payload?.skip),
+    });
+    if (res && res.ok) notifyActiveSubscribers(ctx);
+    return withFriendlyDetail(res);
+  });
 
   ipc.handle('projectMember:stop', stopMember);
   ipc.handle('projectMember:undo', async (event, payload = {}) => {
@@ -1200,6 +1432,7 @@ function createProjectMemberIpcBridge(deps) {
 
   return {
     confirmMember,
+    confirmIndependent,
     stopMember,
     onSpaceSelected() {
       clearAllSubscriptions();
@@ -1220,6 +1453,8 @@ const spacesManager = createSpacesManager({
   getExtraSecrets: collectKnownSecrets,
   createGroupChat: createGroupChatWithIdentity,
   createLeader,
+  isSpaceAutonomyV2Enabled: (spaceId) =>
+    Boolean(IS_TEST_MODE && typeof global.__TEST_SPACE_AUTONOMY_V2__ === 'function' ? global.__TEST_SPACE_AUTONOMY_V2__(spaceId) : false),
   onSpaceSelected: broadcastSpaceSelected,
   onGroupEvent: broadcastGroupEvent,
   onLeaderEvent: broadcastLeaderEvent,
@@ -1705,6 +1940,23 @@ ipcMain.handle('space:setMembers', (event, payload = {}) => {
   });
 });
 
+ipcMain.handle('space:setLeader', (event, payload = {}) => {
+  if (!isKnownWindowSender(event)) return { ok: false, error: 'INVALID_SENDER' };
+  const chk = spacesManager.validateScope(payload && payload.scope, { allowUnscopedOnInitialCasual: true });
+  if (!chk.ok) return chk;
+  const res = spacesManager.setSpaceLeader({
+    spaceId: chk.spaceId,
+    providerId: payload && payload.providerId,
+    model: payload && payload.model,
+    expectedRevision: payload && payload.expectedRevision,
+    requestId: payload && payload.requestId,
+  });
+  if (res && res.ok) {
+    broadcastSpaceSelected({ spaceId: chk.spaceId, selectionRevision: chk.selectionRevision });
+  }
+  return res;
+});
+
 // ── 清空短期上下文 IPC（各窗口专属通道，主进程二次确认 + 弹窗后重验 scope）───
 ipcMain.handle('session:reset', async (event, payload = {}) => {
   const fromMain = isMainWindowSender(event);
@@ -1902,6 +2154,9 @@ ipcMain.handle('leader:getState', (event, scope) => {
     spaceName: (meta && meta.name) || '闲聊',
     isCasualSpace: Boolean(meta && meta.isCasual),
     bindingWarning: (meta && meta.bindingWarning) || null,
+    leaderBinding: (meta && meta.leaderBinding) || null,
+    collaborationMode: (meta && meta.collaborationMode) || null,
+    autonomyEventsV2: spacesManager.isSpaceAutonomyV2Enabled(spaceId),
     selectionRevision: spacesManager.getSelection().selectionRevision,
   };
 });
@@ -1948,6 +2203,39 @@ ipcMain.handle('leader:propose', async (event, payload = {}) => {
   return res;
 });
 
+ipcMain.handle('leader:message', async (event, payload = {}) => {
+  if (!isLeaderWindowSender(event)) return { ok: false, error: 'INVALID_SENDER' };
+  const chk = spacesManager.validateScope(payload && payload.scope, {
+    allowUnscopedOnInitialCasual: true,
+    channel: 'leader',
+  });
+  if (!chk.ok) return chk;
+  const meta = spacesManager.getSpaceMeta(chk.spaceId);
+  if (meta && !meta.isCasual && meta.bindingStatus && meta.bindingStatus !== 'ok') {
+    return { ok: false, error: 'BINDING_CHANGED', detail: meta.bindingWarning || '绑定的项目目录已移动或替换，请重新选择目录确认。' };
+  }
+  const rt = spacesManager.getRuntime(chk.spaceId);
+  const sanitizedPayload = payload && typeof payload === 'object' && !Array.isArray(payload)
+    ? { ...payload }
+    : {};
+  delete sanitizedPayload.draftingAuth;
+  delete sanitizedPayload.paidGrants;
+  delete sanitizedPayload.approvedDraftingCard;
+  delete sanitizedPayload.draftingLedger;
+  delete sanitizedPayload.draftingReceipt;
+  delete sanitizedPayload.actor;
+  delete sanitizedPayload.ownerWho;
+  delete sanitizedPayload.discussionMaxCalls;
+  const res = await rt.leader.handleOwnerMessage(sanitizedPayload);
+  if (res && res.ok && res.draft) {
+    const provIds = res.draft.plan && res.draft.plan.tasks
+      ? res.draft.plan.tasks.map((t) => t.providerId)
+      : ['openai', 'deepseek', 'kimi'];
+    triggerConfirmCardQuotaRefresh(chk.spaceId, res.draft.planId, res.draft.revision, provIds);
+  }
+  return res;
+});
+
 ipcMain.handle('leader:dispatch', async (event, payload = {}) => {
   if (!isLeaderWindowSender(event)) return { ok: false, error: 'INVALID_SENDER' };
   const chk = spacesManager.validateScope(payload && payload.scope, {
@@ -1963,9 +2251,12 @@ ipcMain.handle('leader:dispatch', async (event, payload = {}) => {
   const rt = spacesManager.getRuntime(spaceId);
   const leader = rt.leader;
 
-  // Legacy member confirmations use the same authenticated bridge entry.
+  // Legacy member confirmations and independent candidate confirmations use the authenticated bridge entry.
   if (typeof payload?.planId === 'string' && payload.planId.startsWith('pplan-member-')) {
     return projectMemberBridge.confirmMember(event, payload);
+  }
+  if (typeof payload?.planId === 'string' && payload.planId.startsWith('pplan-indep-')) {
+    return projectMemberBridge.confirmIndependent(event, payload);
   }
 
   // P2：项目派发前实时核对独立复核可用性，两家均不可用时派发前明示并二次确认

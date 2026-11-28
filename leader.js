@@ -30,6 +30,7 @@ const {
   buildFreeDefaultCard,
   computeActualSpend,
   createDraftingApprovalStore,
+  estimateCallCostBound,
   openBudgetLedger,
 } = require('./project/leader-budget');
 
@@ -952,6 +953,7 @@ function buildFinalSummaryMessages(run, reworkedTaskIds, factualChecklist, label
 
 function createLeader(deps = {}) {
   const groupChat = deps.groupChat;
+  const now = typeof deps.now === 'function' ? deps.now : Date.now;
   const getProvider = deps.getProvider;
   const getProviderStatus = deps.getProviderStatus;
   const availabilityOf = deps.availabilityOf;
@@ -994,9 +996,21 @@ function createLeader(deps = {}) {
   let draftSeq = 0;
 
   let selectedLeaderProvider =
-    init && typeof init.selectedLeaderProvider === 'string' && isValidLeaderSelection(init.selectedLeaderProvider)
-      ? init.selectedLeaderProvider
-      : 'auto'; // 'auto' | providerId
+    deps.initialLeaderBinding && typeof deps.initialLeaderBinding.providerId === 'string' && isValidLeaderSelection(deps.initialLeaderBinding.providerId)
+      ? deps.initialLeaderBinding.providerId
+      : init && typeof init.selectedLeaderProvider === 'string' && isValidLeaderSelection(init.selectedLeaderProvider)
+        ? init.selectedLeaderProvider
+        : 'auto'; // 'auto' | providerId
+
+  function setSelectedLeaderProvider(providerId, meta = {}) {
+    if (typeof providerId !== 'string' || !isValidLeaderSelection(providerId)) {
+      return { ok: false, error: 'INVALID_LEADER_PROVIDER' };
+    }
+    selectedLeaderProvider = providerId;
+    emit({ type: 'leader-binding-updated', selectedLeaderProvider, ...meta });
+    persistNow();
+    return { ok: true, selectedLeaderProvider };
+  }
   let lastLeaderRuntime = null;
   let draft = null; // 当前可查看/派发草案
   let activeDraft = null; // 进行中的起草请求（可独立于群聊进行，可停止）
@@ -1151,6 +1165,7 @@ function createLeader(deps = {}) {
         getSpendHistoryStore: () => null,
         getBindingEpoch: getLeaderBindingEpoch,
         pricingTable: deps.autonomyPricingTable,
+        now,
       });
     }
     return plainDraftingApprovalStore;
@@ -1159,7 +1174,8 @@ function createLeader(deps = {}) {
   function resolvePlainDraftingApproval({ draftingApprovalRef, draftingCardId }) {
     if (!autonomyEventsV2 || (!draftingApprovalRef && !draftingCardId)) return null;
     const store = getPlainDraftingApprovalStore();
-    return store ? store.resolveApprovedDrafting({ approvalRef: draftingApprovalRef, cardId: draftingCardId })
+    // 无项目绑定的普通派工没有协作模式，固定使用初始版本。
+    return store ? store.resolveApprovedDrafting({ approvalRef: draftingApprovalRef, cardId: draftingCardId, modeRevision: 0 })
       : { ok: false, error: 'RUN_BUDGET_REQUIRED', detail: '缺少负责人预算账本。' };
   }
 
@@ -1184,6 +1200,11 @@ function createLeader(deps = {}) {
     autonomyEventsV2,
     autonomyDataDir: deps.autonomyDataDir || autonomyDataDir,
     autonomyPricingTable: deps.autonomyPricingTable,
+    defaultDiscussionMaxCalls: deps.defaultDiscussionMaxCalls,
+    now: deps.now,
+    getSpaceLeaderBinding: deps.getSpaceLeaderBinding,
+    onLeaderBindingActivated: deps.onLeaderBindingActivated,
+    onCollaborationModeChanged: deps.onCollaborationModeChanged,
     memberQuestionOptions: deps.memberQuestionOptions,
     getProvider,
     getReviewerProvider: typeof deps.getReviewerProvider === 'function' ? deps.getReviewerProvider : null,
@@ -1330,6 +1351,7 @@ function createLeader(deps = {}) {
       spaceId,
       sessionId,
       eventSeq,
+      autonomyEventsV2,
       selectedLeaderProvider,
       leaderRuntime: lastLeaderRuntime ? { ...lastLeaderRuntime } : null,
       config: {
@@ -1711,22 +1733,28 @@ function createLeader(deps = {}) {
     } catch (err) {
       res = { ok: false, error: ErrorCode.HTTP, detail: String((err && err.message) || err) };
     } finally {
-      const actual = computeActualSpend({
-        provider: runtime.providerId,
-        model: modelName,
-        inputTokens: res && res.usage ? res.usage.inputTokens : null,
-        outputTokens: res && res.usage ? res.usage.outputTokens : null,
-        pricingTable: deps.autonomyPricingTable,
-      });
-      try {
-        await ledger.settle(reservationId, {
-          callId: res && res.callId ? res.callId : (res && res.ok ? reservationId : null),
-          outcome: res && res.ok ? 'ok' : (res && res.error ? String(res.error) : 'error'),
-          unit: rsv.reservation?.unit,
-          amount: actual.amount,
-          quality: actual.quality,
+      const released = budgetOpts.isDiscussion && !res?.ok && await ledger.abortUnsent(reservationId, {
+        reason: res?.error || 'error',
+        failedDiscussion: true,
+      }).catch(() => null);
+      if (!released?.ok) {
+        const actual = computeActualSpend({
+          provider: runtime.providerId,
+          model: modelName,
+          inputTokens: res && res.usage ? res.usage.inputTokens : null,
+          outputTokens: res && res.usage ? res.usage.outputTokens : null,
+          pricingTable: deps.autonomyPricingTable,
         });
-      } catch (_) {}
+        try {
+          await ledger.settle(reservationId, {
+            callId: res && res.callId ? res.callId : (res && res.ok ? reservationId : null),
+            outcome: res && res.ok ? 'ok' : (res && res.error ? String(res.error) : 'error'),
+            unit: rsv.reservation?.unit,
+            amount: actual.amount,
+            quality: actual.quality,
+          });
+        } catch (_) {}
+      }
     }
     return res;
   }
@@ -1789,6 +1817,16 @@ function createLeader(deps = {}) {
     return res;
   }
 
+  function casualPaidLeaderError(requestedProvider) {
+    const provider = requestedProvider === 'auto' ? 'openai' : requestedProvider;
+    if (!providerOrder.includes(provider)) return null;
+    const model = provider === 'openai' ? 'codex-cli' : provider === 'deepseek' ? getConfig().deepseekModel : provider;
+    const bound = estimateCallCostBound({ provider, model, pricingTable: deps.autonomyPricingTable });
+    return bound.paid
+      ? { ok: false, error: 'PAID_DRAFTING_UNAUTHORIZED', detail: '闲聊不支持付费负责人，请换免费/订阅负责人或进项目群' }
+      : null;
+  }
+
   // ── 1. 起草/修改计划（不占群聊运行槽，零工人调用）────────────────────
   async function propose(payload = {}) {
     if (!isPlainObject(payload)) {
@@ -1820,6 +1858,10 @@ function createLeader(deps = {}) {
 
     const reqProvider =
       typeof payload.providerId === 'string' && payload.providerId ? payload.providerId : selectedLeaderProvider;
+    if (autonomyEventsV2 && spaceId === 'casual') {
+      const error = casualPaidLeaderError(reqProvider);
+      if (error) return error;
+    }
     if (payload.providerId && isValidLeaderSelection(payload.providerId)) {
       selectedLeaderProvider = payload.providerId;
     }
@@ -3308,6 +3350,7 @@ function createLeader(deps = {}) {
         const endStatus = run.cancelled ? 'cancelled' : 'rejected';
         if (activePlanRun === run) activePlanRun = null;
         groupChat.releaseExternalRun(run.runId, endStatus);
+        emit({ type: 'run-end', runId: run.runId, planId: run.planId, status: endStatus });
       }
     }
   }
@@ -3429,6 +3472,8 @@ function createLeader(deps = {}) {
     }
     const reqProvider =
       typeof payload.providerId === 'string' && payload.providerId ? payload.providerId : selectedLeaderProvider;
+    const paidLeaderError = casualPaidLeaderError(reqProvider);
+    if (paidLeaderError) return paidLeaderError;
     const resolved = await resolveLeaderRuntime(reqProvider);
     if (!resolved.ok) return resolved;
     const store = getPlainDraftingApprovalStore();
@@ -3437,21 +3482,27 @@ function createLeader(deps = {}) {
     }
     const approved = resolvePlainDraftingApproval(payload);
     if (approved && !approved.ok) return approved;
-    const ledger = approved?.ledger || store.buildFreeDefaultLedger(`discuss-${Date.now().toString(36)}`, getLeaderBindingEpoch(), 1);
+    const ledger = approved?.ledger || store.buildDailyDiscussionLedger(getLeaderBindingEpoch(), deps.defaultDiscussionMaxCalls);
     const prefBlock = getCasualOwnerPrefsStore()?.selectForPrompt({ spaceId, queryText: text })?.promptText || '';
     const msgs = [
       { role: 'system', content: ['你是多 AI 团队的技术负责人。当前为纯讨论模式，不要生成派工计划 JSON，直接回答与分析。', prefBlock].filter(Boolean).join('\n\n') },
       { role: 'user', content: text },
     ];
-    const res = await callLeader(resolved.runtime, msgs, null, null, { budgetLedger: ledger, budgetPurpose: 'drafting' });
+    const res = await callLeader({ ...resolved.runtime, allowFallback: false }, msgs, null, null, {
+      budgetLedger: ledger, budgetPurpose: 'drafting', isDiscussion: true,
+    });
     if (!res.ok) return res;
+    const replyText = (res.message && res.message.content) || '';
+    appendLog({ kind: 'user', text });
+    appendLog({ kind: 'leader', text: replyText });
     return {
       ok: true,
       mode: 'discuss',
       planCreated: false,
-      reply: (res.message && res.message.content) || '',
+      reply: replyText,
       draft: null,
       leaderRuntime: { ...resolved.runtime },
+      budgetSnapshot: ledger ? ledger.getSnapshot() : null,
     };
   }
 
@@ -3460,6 +3511,7 @@ function createLeader(deps = {}) {
     getSessionId,
     exportPersistState,
     resetSession,
+    setSelectedLeaderProvider,
     getLeaderProviderStatus,
     propose,
     handleOwnerMessage,
@@ -3475,6 +3527,22 @@ function createLeader(deps = {}) {
     updateProjectDraft: (payload) => projectManager.updateDraft(payload),
     proposeDirectMemberTask: (payload, context) => dispatchMemberAction(projectManager.proposeMemberTask, payload, context),
     confirmMemberTask: (payload, context) => dispatchMemberAction(projectManager.confirmMemberTask, payload, context),
+    proposeIndependentCandidates: (payload, context) => dispatchMemberAction(
+      (p) => projectManager.proposeIndependentCandidates(p, { id: 'project-owner', role: 'owner' }),
+      payload,
+      context,
+    ),
+    confirmIndependentCandidates: (payload, context) => dispatchMemberAction(
+      (p) => projectManager.confirmIndependentCandidates(p, { id: 'project-owner', role: 'owner' }),
+      payload,
+      context,
+    ),
+    selectIndependentCandidate: (payload, context) => dispatchMemberAction(
+      (p) => projectManager.selectIndependentCandidate(p, { id: 'project-owner', role: 'owner' }),
+      payload,
+      context,
+    ),
+    decidePendingDraftingCard: (payload) => projectManager.decidePendingDraftingCard(payload),
     setMemberMode: (payload, context) => dispatchMemberAction(projectManager.setMemberMode, payload, context),
     answerMemberQuestion: (payload, context) => {
       if (!projectManager.answerMemberQuestion) return { ok: false, error: 'MEMBER_QUESTIONS_UNAVAILABLE' };

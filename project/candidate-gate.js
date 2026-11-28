@@ -422,6 +422,74 @@ function compareFileEntries(baseline, candidate) {
   };
 }
 
+// 从 diff 文件清单识别移动/重命名双方与纯删除项，并绑定前置/后置散列。
+function detectSensitiveDiffOperations(diff) {
+  const files = Array.isArray(diff && diff.files) ? diff.files : [];
+  const deletedEntries = files
+    .filter((f) => f && (f.status === 'deleted' || f.status === 'D'))
+    .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const addedEntries = files
+    .filter((f) => f && (f.status === 'added' || f.status === 'A'))
+    .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+
+  const usedAdded = new Set();
+  const movedFiles = [];
+  const pureDeletedFiles = [];
+
+  for (const del of deletedEntries) {
+    const beforeHash = del.baselineHash || del.beforeHash || null;
+    const match = beforeHash
+      ? addedEntries.find((add) => !usedAdded.has(add.path) && (add.candidateHash || add.afterHash) === beforeHash)
+      : null;
+    if (match) {
+      usedAdded.add(match.path);
+      movedFiles.push({
+        from: del.path,
+        to: match.path,
+        beforeHash,
+        afterHash: match.candidateHash || match.afterHash || beforeHash,
+      });
+    } else {
+      pureDeletedFiles.push({ path: del.path, beforeHash });
+    }
+  }
+
+  const deletedFiles = deletedEntries.map((d) => d.path);
+  const sensitiveOperations = [
+    ...movedFiles.map((m) => ({
+      type: 'move',
+      from: m.from,
+      to: m.to,
+      path: m.from,
+      targetPath: m.to,
+      beforeHash: m.beforeHash,
+      afterHash: m.afterHash,
+    })),
+    ...pureDeletedFiles.map((d) => ({
+      type: 'delete',
+      path: d.path,
+      beforeHash: d.beforeHash,
+    })),
+  ];
+
+  return { deletedFiles, movedFiles, pureDeletedFiles, sensitiveOperations };
+}
+
+// 与 freezeCandidateToStaging 一致的候选树哈希（按排序后的常规文件 relPath/size/sha256）。
+function computeCandidateTreeHash(tree) {
+  if (!tree || !(tree.files instanceof Map)) return null;
+  const rows = [];
+  for (const rel of [...tree.files.keys()].sort()) {
+    const meta = tree.files.get(rel);
+    if (!meta || meta.protected || meta.isDir || !meta.hash) continue;
+    if (isHostMetadataPath(rel)) continue;
+    const parts = rel.split('/');
+    if (parts.slice(0, -1).some((dir) => DEFAULT_IGNORE_DIRS.includes(dir.toLowerCase()))) continue;
+    rows.push(`${rel}\0${meta.size}\0${meta.hash}\n`);
+  }
+  return crypto.createHash('sha256').update(rows.join('')).digest('hex');
+}
+
 // ---------------------------------------------------------------- 凭证扫描
 
 // 只收「名字像密钥」且值够长的环境变量；不读文件、不读 keychain。
@@ -924,6 +992,26 @@ function buildConfirmationCard(result) {
     lines.push('删除/移动文件：' + deleted.length + ' 个需要老板点头 —— ' + deleted.join('、'));
   }
 
+  const moved = Array.isArray(r.movedFiles) ? r.movedFiles : [];
+  if (moved.length > 0) {
+    lines.push(
+      '移动文件（双方路径与前置哈希）：' +
+        moved.map((m) => `${m.from} -> ${m.to}（前置哈希 ${String(m.beforeHash || '').slice(0, 12)}）`).join('；'),
+    );
+  }
+  const pureDeletes = Array.isArray(r.sensitiveOperations)
+    ? r.sensitiveOperations.filter((op) => op && op.type === 'delete')
+    : [];
+  if (pureDeletes.length > 0) {
+    lines.push(
+      '删除前置哈希绑定：' +
+        pureDeletes.map((d) => `${d.path}（前置哈希 ${String(d.beforeHash || '').slice(0, 12)}）`).join('；'),
+    );
+  }
+  if (r.candidateTreeHash && (r.requiresOwnerApproval || deleted.length > 0 || moved.length > 0)) {
+    lines.push('候选树散列：' + r.candidateTreeHash);
+  }
+
   const execs = r.executableConfigFiles || [];
   if (execs.length === 0) {
     lines.push('可执行配置：没有改动。');
@@ -995,6 +1083,10 @@ async function evaluateCandidate(input = {}) {
       diff: { files: [], added: [], modified: [], deleted: [] },
       executableConfigFiles: [],
       deletedFiles: [],
+      movedFiles: [],
+      sensitiveOperations: [],
+      baselineTreeHash: null,
+      candidateTreeHash: null,
       dependencyChanges: { changed: false, packages: [], installConfigChanged: false, lockfileChanged: false, requiresHostRebuild: false },
       credentialFindings: [],
       protectedFindings: [],
@@ -1106,14 +1198,26 @@ async function evaluateCandidate(input = {}) {
     });
   }
 
-  // 删除或移动/重命名导致的旧路径删除：只要 diff.deleted 非空就上确认卡，须老板确认（R9-DEL）。
-  const deletedFiles = Array.isArray(diff.deleted) ? diff.deleted.slice() : [];
+  // 删除或移动/重命名导致的旧路径删除：只要 diff.deleted 非空就上确认卡，须老板确认（R9-DEL）；
+  // 若同哈希配对到新增路径，额外按双方路径输出移动项与前置哈希绑定。
+  const { deletedFiles, movedFiles, sensitiveOperations } = detectSensitiveDiffOperations(diff);
+  const baselineTreeHash = computeCandidateTreeHash(baselineTree);
+  const candidateTreeHash = computeCandidateTreeHash(candidateTree);
   if (deletedFiles.length > 0) {
     reasons.push({
       code: 'CANDIDATE_DELETES_FILES',
       paths: deletedFiles.slice(),
       detail:
         '候选将删除或移动/重命名以下文件（' + deletedFiles.join('、') +
+        '），必须经老板确认后才能发布。',
+    });
+  }
+  if (movedFiles.length > 0) {
+    reasons.push({
+      code: 'CANDIDATE_MOVES_FILES',
+      moves: movedFiles.map((m) => ({ ...m })),
+      detail:
+        '候选将移动/重命名以下文件（' + movedFiles.map((m) => `${m.from} -> ${m.to}`).join('、') +
         '），必须经老板确认后才能发布。',
     });
   }
@@ -1209,6 +1313,10 @@ async function evaluateCandidate(input = {}) {
     },
     executableConfigFiles,
     deletedFiles,
+    movedFiles,
+    sensitiveOperations,
+    baselineTreeHash,
+    candidateTreeHash,
     dependencyChanges,
     credentialFindings,
     protectedFindings,
@@ -1237,6 +1345,8 @@ module.exports = {
   walkTree,
   diffTrees,
   compareFileEntries,
+  detectSensitiveDiffOperations,
+  computeCandidateTreeHash,
   collectHostSecrets,
   findCredentialLeaks,
   redactText,

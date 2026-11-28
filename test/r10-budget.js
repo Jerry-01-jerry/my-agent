@@ -288,8 +288,9 @@ async function exerciseR10ChProjectPaths() {
 
 async function exerciseR10ChPlainPaths() {
   const root = makeTempDir('r10-ch-plain-');
+  const spaceId = 'spc-r10-ch-plain';
   const records = () => Object.values(JSON.parse(fs.readFileSync(
-    path.join(root, 'spaces', 'casual', 'budgets', 'draft-card-plain-paths.json'), 'utf8'
+    path.join(root, 'spaces', spaceId, 'budgets', 'draft-card-plain-paths.json'), 'utf8'
   )).reservations);
   const plan = JSON.stringify({ schemaVersion: 1, title: '计划', tasks: [{
     id: 't1', title: '检视', providerId: 'gemini', instruction: '读一遍', kind: 'code', capability: 'text', dependsOn: [],
@@ -306,36 +307,40 @@ async function exerciseR10ChPlainPaths() {
     if (id !== 'deepseek') return null;
     return { chat: async (messages, options) => {
       const sys = messages[0].content;
-      const folder = sys.includes('候选文件夹名单');
-      const purpose = folder ? 'drafting' : sys.includes('首轮') ? 'review' : sys.includes('总结') ? 'summary' : 'drafting';
-      paidCalls.push(folder ? 'folder' : purpose);
+      const purpose = sys.includes('首轮') ? 'review' : sys.includes('总结') ? 'summary' : 'drafting';
+      paidCalls.push(purpose);
       if (approvedCall) {
         assert.ok(records().some(rec => rec.status === 'intended' && rec.purpose === purpose &&
           rec.maxInputTokens === budgetApi().estimatePromptInputTokens(messages) && rec.maxOutputTokens === options.maxTokens));
       }
       return {
         ok: true, usage: { inputTokens: 140, outputTokens: 40 },
-        message: { content: folder ? '{"found":false,"primary":null,"alternatives":[],"message":"没有匹配"}' :
-          purpose === 'drafting' ? plan : purpose === 'review' ?
+        message: { content: purpose === 'drafting' ? plan : purpose === 'review' ?
             '{"reviews":[{"taskId":"t1","verdict":"pass","reason":"完成"}]}' : '最终总结' },
       };
     } };
   };
   const availabilityOf = async id => ({ available: ['openai', 'deepseek', 'gemini'].includes(id) });
   const leader = createLeader({
-    spaceId: 'casual', getProvider, autonomyEventsV2: true, autonomyDataDir: root,
-    groupChat: createGroupChat({ spaceId: 'casual', getProvider, availabilityOf }),
+    spaceId, getProvider, autonomyEventsV2: true, autonomyDataDir: root,
+    groupChat: createGroupChat({ spaceId, getProvider, availabilityOf }),
     availabilityOf,
     projectAvailabilityOf: availabilityOf,
     config: { preferences: { code: ['gemini'] } },
-    scanCandidateFolders: () => {
-      reached.push('folder');
-      return { candidates: [{ id: 'cand-1', displayPath: '/fixture', markers: ['README'] }] };
-    },
     onEvent: event => {
       if (event.type === 'plan-update' && ['reviewing', 'summarizing'].includes(event.planRun?.phase)) {
         if (reached.at(-1) !== event.planRun.phase) reached.push(event.planRun.phase);
       }
+    },
+  });
+  const casual = createLeader({
+    spaceId: 'casual', getProvider, autonomyEventsV2: true, autonomyDataDir: root,
+    groupChat: createGroupChat({ spaceId: 'casual', getProvider, availabilityOf }),
+    availabilityOf,
+    projectAvailabilityOf: availabilityOf,
+    scanCandidateFolders: () => {
+      reached.push('folder');
+      return { candidates: [{ id: 'cand-1', displayPath: '/fixture', markers: ['README'] }] };
     },
   });
   try {
@@ -344,7 +349,7 @@ async function exerciseR10ChPlainPaths() {
     const free = await leader.propose({ text: '订阅起草', providerId: 'openai', skipFolderSearch: true });
     assert.equal(free.ok, true, JSON.stringify(free));
     const revision = await leader.propose({ ...paid, text: '付费修订', baseRevision: free.draft.revision });
-    const deniedScan = await leader.propose({ ...paid, text: '找文件夹', skipFolderSearch: false, forceFolderSearch: true });
+    const deniedScan = await casual.propose({ ...paid, text: '找文件夹', skipFolderSearch: false, forceFolderSearch: true });
     const dispatch = async draft => {
       const run = await leader.dispatch({ ...paid, planId: draft.planId, revision: draft.revision });
       assert.equal(run.ok, true, JSON.stringify(run));
@@ -352,33 +357,44 @@ async function exerciseR10ChPlainPaths() {
       return leader.getState().lastPlanRun;
     };
     const deniedRun = await dispatch(free.draft);
-    assert.deepEqual(reached, ['folder', 'reviewing', 'summarizing']);
+    assert.deepEqual(reached, ['reviewing', 'summarizing']);
     assert.equal(paidCalls.length, 0, JSON.stringify(paidCalls));
     assert.equal(first.error, 'PAID_DRAFTING_UNAUTHORIZED');
     assert.equal(revision.error, 'PAID_DRAFTING_UNAUTHORIZED');
-    assert.equal(deniedScan.error, 'RUN_BUDGET_REQUIRED');
+    assert.equal(deniedScan.error, 'PAID_DRAFTING_UNAUTHORIZED');
+    assert.match(deniedScan.detail, /闲聊不支持付费负责人/);
     assert.equal(deniedRun.review.errorCode, 'RUN_BUDGET_REQUIRED');
     assert.match(deniedRun.summary, /RUN_BUDGET_REQUIRED/);
 
     const card = makeCard({
-      spaceId: 'casual', cardId: 'card-plain-paths', bindingEpoch: 0, maxCalls: 5,
+      spaceId, cardId: 'card-plain-paths', bindingEpoch: 0, maxCalls: 5,
       acceptanceReserve: { calls: 0, spend: [] },
       paidGrants: ['drafting', 'review', 'summary'].map(purpose => ({
         provider: 'deepseek', model: 'deepseek-v4-pro', family: 'deepseek', strength: 'high', purpose, unit: 'cny_fen', maxSpend: 30,
       })),
     });
+    const casualApproval = casual.approveDraftingCard({ card: { ...card, spaceId: 'casual' } });
+    assert.equal(casualApproval.ok, true);
+    const paidScan = await casual.propose({
+      ...paid, draftingApprovalRef: casualApproval.approvalRef, text: '批准找文件夹', skipFolderSearch: false, forceFolderSearch: true,
+    });
+    assert.equal(paidScan.error, 'PAID_DRAFTING_UNAUTHORIZED');
+    assert.match(paidScan.detail, /闲聊不支持付费负责人/);
+    assert.equal(reached.includes('folder'), false);
+    assert.deepEqual(paidCalls, []);
+
     const approval = leader.approveDraftingCard({ card });
     assert.equal(approval.ok, true);
     approvedCall = true;
     const authorized = { ...paid, draftingApprovalRef: approval.approvalRef };
-    assert.equal((await leader.propose({ ...authorized, text: '批准找文件夹', skipFolderSearch: false, forceFolderSearch: true })).ok, true);
     const hostDraft = await leader.propose({ ...authorized, text: '批准起草' });
     assert.equal(hostDraft.ok, true, JSON.stringify(hostDraft));
     await dispatch(hostDraft.draft);
-    assert.deepEqual(paidCalls, ['folder', 'drafting', 'review', 'summary']);
-    assert.deepEqual(records().map(rec => rec.purpose), ['drafting', 'drafting', 'work', 'review', 'summary']);
+    assert.deepEqual(paidCalls, ['drafting', 'review', 'summary']);
+    assert.deepEqual(records().map(rec => rec.purpose), ['drafting', 'work', 'review', 'summary']);
     assert.ok(records().every(rec => rec.status === 'settled' && (rec.purpose === 'work' ? rec.settledAmount === 0 : rec.settledAmount > 0)));
   } finally {
+    casual.closeMemberStores();
     leader.closeMemberStores();
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -602,6 +618,36 @@ async function runR10BudgetTests(test) {
       const conflict = await idemB.reserve({ ...req, maxInputTokens: 35000 });
       assert.equal(conflict.ok, false);
       assert.equal(conflict.error, 'RESERVATION_CONFLICT');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  await test('R10-GG ⑥ 付费 intended 即使标为失败讨论也不可释放', async () => {
+    const root = makeTempDir();
+    try {
+      const card = makeCard({
+        maxCalls: 1,
+        acceptanceReserve: { calls: 0, spend: [] },
+        paidGrants: [{
+          provider: 'deepseek', model: 'deepseek-v4-pro', family: 'deepseek',
+          strength: 'high', purpose: 'drafting', unit: 'cny_fen', maxSpend: 30,
+        }],
+      });
+      const ledger = budgetApi().openBudgetLedger({
+        dataDir: root, spaceId: SPACE_ID, runId: 'draft-paid-failed-discussion', card, recordV2: false,
+      });
+      const reserved = await ledger.reserve({
+        reservationId: 'paid-discussion', purpose: 'drafting', provider: 'deepseek', model: 'deepseek-v4-pro',
+        strength: 'high', maxInputTokens: 1000, maxOutputTokens: 1000,
+      });
+      assert.equal(reserved.ok, true, JSON.stringify(reserved));
+      assert.equal(reserved.reservation.paid, true);
+      const intended = await ledger.markIntended('paid-discussion');
+      assert.equal(intended.reservation.status, 'intended');
+      const aborted = await ledger.abortUnsent('paid-discussion', { failedDiscussion: true });
+      assert.equal(aborted.error, 'SEND_STATE_AMBIGUOUS');
+      assert.equal(ledger.getSnapshot().callsInFlight, 1);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

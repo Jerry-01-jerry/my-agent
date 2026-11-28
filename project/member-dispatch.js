@@ -69,7 +69,10 @@ function revisePendingPlan(plan, amendment, limits) {
   const tasks = [...started, ...amendment.tasks.map(task => ({ ...task, status: 'pending' }))];
   const covered = new Set(tasks.filter(task => !['failed', 'skipped', 'cancelled'].includes(task.status))
     .flatMap(task => task.acceptanceIds || []));
-  if (plan.tasks.some(task => task.acceptanceIds?.some(id => !covered.has(id)))) {
+  const requiredAcceptanceIds = Array.isArray(limits.requiredAcceptanceIds)
+    ? limits.requiredAcceptanceIds
+    : plan.tasks.flatMap(task => task.acceptanceIds || []);
+  if (requiredAcceptanceIds.some(id => !covered.has(id))) {
     return reject('ACCEPTANCE_COVERAGE_LOST');
   }
   if (limits.validate) {

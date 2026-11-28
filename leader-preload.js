@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('leaderApi', {
   getState: (scope) => ipcRenderer.invoke('leader:getState', scope),
   getProviderStatus: (scope) => ipcRenderer.invoke('leader:getProviderStatus', scope),
   spaceList: () => ipcRenderer.invoke('space:list'),
+  spaceSetLeader: (payload) => ipcRenderer.invoke('space:setLeader', payload),
   onSpaceSelected: (cb) => {
     const handler = (_event, ev) => cb(ev);
     ipcRenderer.on('space:selected', handler);
@@ -33,6 +34,9 @@ contextBridge.exposeInMainWorld('leaderApi', {
   clearFolder: (payload) => ipcRenderer.invoke('leader:clearFolder', payload),
   updateDraft: (payload) => ipcRenderer.invoke('leader:updateDraft', payload),
   propose: (payload) => ipcRenderer.invoke('leader:propose', payload),
+  sendMessage: (payload) => ipcRenderer.invoke('leader:message', payload),
+  answerClarification: (payload) => ipcRenderer.invoke('leader:answerClarification', payload),
+  decideDraftingCard: (payload) => ipcRenderer.invoke('leader:decideDraftingCard', payload),
   dispatch: (payload) => ipcRenderer.invoke('leader:dispatch', payload),
   resolveAction: (payload) => ipcRenderer.invoke('leader:resolveAction', payload),
   previewUndo: (payload) => ipcRenderer.invoke('leader:previewUndo', payload),
@@ -53,6 +57,9 @@ contextBridge.exposeInMainWorld('leaderApi', {
   projectMemberReadView: (payload) => ipcRenderer.invoke('projectMember:readView', payload),
   projectMemberStop: (payload) => ipcRenderer.invoke('projectMember:stop', payload),
   projectMemberUndo: (payload) => ipcRenderer.invoke('projectMember:undo', payload),
+  projectMemberProposeIndependent: (payload) => ipcRenderer.invoke('projectMember:proposeIndependent', payload),
+  projectMemberConfirmIndependent: (payload) => ipcRenderer.invoke('projectMember:confirmIndependent', payload),
+  projectMemberSelectCandidate: (payload) => ipcRenderer.invoke('projectMember:selectCandidate', payload),
   onProjectMemberEvent: (cb) => {
     const handler = (_event, ev) => cb(ev);
     ipcRenderer.on('projectMember:event', handler);

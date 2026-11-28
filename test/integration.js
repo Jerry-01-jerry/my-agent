@@ -4056,6 +4056,190 @@ app.whenReady().then(async () => {
     }
   });
 
+  await test('R10-G 集成：按群默认开关关闭、per-space 负责人/协作模式、两窗确认卡/N倍费用/选型/折叠细节/付费卡安全边界与纯文本防XSS', async () => {
+    const { spacesManager } = global.__MY_AGENT_TEST_SERVICES__;
+    const tmpRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'r10-g-int-')));
+    const projOff = path.join(tmpRoot, 'proj-off');
+    const projA = path.join(tmpRoot, 'proj-a');
+    const projB = path.join(tmpRoot, 'proj-b');
+    for (const dir of [projOff, projA, projB]) {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'index.js'), 'module.exports = 1;\n');
+      fs.writeFileSync(path.join(dir, 'package.json'), '{"scripts":{"test":"node index.js"}}');
+    }
+    // 给 projA 写入超长 PROJECT.md 触发 projectNotesNotice
+    fs.writeFileSync(
+      path.join(projA, 'PROJECT.md'),
+      `# 笔记 <img src=x onerror=alert(1)>\n${'手写项目笔记 '.repeat(3500)}\n<!-- my-agent:managed:start -->\n<!-- my-agent:managed:end -->\n`,
+      'utf8',
+    );
+
+    // 1) 生产默认开关必须关闭，且讨论按钮隐藏
+    const spOff = spacesManager.createSpace({ rawDir: projOff, name: 'G默认关闭' });
+    assert.strictEqual(spOff.ok, true, JSON.stringify(spOff));
+    assert.strictEqual(spacesManager.isSpaceAutonomyV2Enabled(spOff.spaceId), false, '生产默认 autonomyEventsV2 必须关闭');
+
+    spacesManager.selectSpace(spOff.spaceId);
+    await waitUntil(() => wc.executeJavaScript(`currentSpaceId === ${JSON.stringify(spOff.spaceId)}`));
+    const lWin = await openAndGetLeaderWindow();
+    const lwc = lWin.webContents;
+    await waitUntil(() => lwc.executeJavaScript(`currentSpaceId === ${JSON.stringify(spOff.spaceId)}`));
+
+    let spA = null;
+    let spB = null;
+    try {
+      const offDom = await lwc.executeJavaScript(`({
+        autonomyV2: autonomyEventsV2,
+        discussDisplay: getComputedStyle(document.getElementById('discuss-btn')).display,
+      })`);
+      assert.strictEqual(offDom.autonomyV2, false);
+      assert.strictEqual(offDom.discussDisplay, 'none');
+
+      // 2) 开启测试专用 v2 开关建 A/B 两项目群，验证 per-space 负责人绑定与两窗 UI 同步
+      global.__TEST_SPACE_AUTONOMY_V2__ = (id) => id !== spOff.spaceId;
+      spA = spacesManager.createSpace({ rawDir: projA, name: 'G集成A' });
+      spB = spacesManager.createSpace({ rawDir: projB, name: 'G集成B' });
+      assert.strictEqual(spA.ok, true, JSON.stringify(spA));
+      assert.strictEqual(spB.ok, true, JSON.stringify(spB));
+
+      spacesManager.selectSpace(spA.spaceId);
+      await waitUntil(() => wc.executeJavaScript(`currentSpaceId === ${JSON.stringify(spA.spaceId)}`));
+      await waitUntil(() => lwc.executeJavaScript(`currentSpaceId === ${JSON.stringify(spA.spaceId)}`));
+
+      const scopeA = await lwc.executeJavaScript(`currentScope()`);
+      const setLeaderA = await lwc.executeJavaScript(`window.leaderApi.spaceSetLeader(${JSON.stringify({
+        scope: scopeA, providerId: 'deepseek', expectedRevision: 0, requestId: 'int-g-leader-1',
+      })})`);
+      assert.strictEqual(setLeaderA.ok, true, JSON.stringify(setLeaderA));
+      assert.strictEqual(spacesManager.getSpaceMeta(spA.spaceId).leaderBinding.providerId, 'deepseek');
+      assert.strictEqual(spacesManager.getSpaceMeta(spB.spaceId).leaderBinding.providerId, 'auto');
+
+      // 校验两窗协作模式选择器和负责人选择器位置/状态
+      const layoutCheck = await Promise.all([
+        lwc.executeJavaScript(`({
+          inComposer: Boolean(document.querySelector('#composer #leader-collab-mode-select')),
+          leaderVal: document.getElementById('leader-model-select').value,
+          discussDisplay: getComputedStyle(document.getElementById('discuss-btn')).display,
+        })`),
+        wc.executeJavaScript(`({
+          inComposer: Boolean(document.querySelector('#composer #member-mode-select')),
+          spaceLeaderVal: document.getElementById('space-leader-select').value,
+        })`),
+      ]);
+      assert.strictEqual(layoutCheck[0].inComposer, true, 'leader.html 协作模式选择器必须位于输入框旁');
+      assert.strictEqual(layoutCheck[0].leaderVal, 'deepseek');
+      assert.notStrictEqual(layoutCheck[0].discussDisplay, 'none');
+      assert.strictEqual(layoutCheck[1].inComposer, true, 'index.html 协作模式选择器必须位于输入框旁');
+      assert.strictEqual(layoutCheck[1].spaceLeaderVal, 'deepseek');
+
+      // 3) 付费起草卡安全边界：IPC 拒认金额/授权字段；负责人窗点卡批准成功
+      const rtA = spacesManager.getRuntime(spA.spaceId);
+      const pmA = rtA.leader.projectManager;
+      const pdCard = pmA.createPendingDraftingCard({
+        providerId: 'deepseek',
+        maxCalls: 3,
+        goal: '付费卡片 <img src="x" onerror="alert(1)">',
+      });
+      assert.strictEqual(pdCard.ok, true, JSON.stringify(pdCard));
+
+      const forgedCard = await lwc.executeJavaScript(`window.leaderApi.decideDraftingCard(${JSON.stringify({
+        scope: scopeA, cardId: pdCard.card.cardId, decision: 'approve', paidGrants: [{ provider: 'deepseek', maxSpend: 9999 }], amount: 999,
+      })})`);
+      assert.strictEqual(forgedCard.ok, false);
+      assert.strictEqual(forgedCard.error, 'FORBIDDEN_PAYLOAD_FIELD');
+
+      await lwc.executeJavaScript(`loadSnapshot(false)`);
+      await waitUntil(() => lwc.executeJavaScript(`getComputedStyle(document.getElementById('leader-drafting-card')).display !== 'none'`));
+      const xssDraftCheck = await lwc.executeJavaScript(`document.getElementById('leader-drafting-card').querySelectorAll('img').length`);
+      assert.strictEqual(xssDraftCheck, 0);
+
+      await lwc.executeJavaScript(`document.getElementById('leader-drafting-approve-btn').click()`);
+      await waitUntil(() => lwc.executeJavaScript(`getComputedStyle(document.getElementById('leader-drafting-card')).display === 'none'`));
+
+      // 4) 切到 independent 模式生成 N 倍费用卡，两窗渲染 N 倍费用 + selectionReason + quotaSource + notes + 默认收起细节 + 方向澄清/候选UI
+      const scopeMainA = await wc.executeJavaScript(`currentScope('group')`);
+      const modeIndep = await wc.executeJavaScript(`window.api.projectMemberSetMode(${JSON.stringify({
+        scope: scopeMainA, mode: 'independent', modeRevision: 0, requestId: 'int-g-mode-indep',
+      })})`);
+      assert.strictEqual(modeIndep.ok, true, JSON.stringify(modeIndep));
+
+      const indepRes = await pmA.proposeIndependentCandidates({
+        goal: '两窗对比 <img src=x onerror=alert(1)>',
+        acceptance: [{ id: 'A1', text: '测试通过' }],
+        testCommand: 'npm test',
+        members: [{ memberId: 'openai', provider: 'openai', model: 'codex-cli', quotaSource: 'ChatGPT Plus', selectionReason: '本地免费订阅', estimatedCalls: 2 }],
+      });
+      assert.strictEqual(indepRes.ok, true, JSON.stringify(indepRes));
+
+      await Promise.all([
+        lwc.executeJavaScript(`loadSnapshot(false)`),
+        wc.executeJavaScript(`loadMemberCollabView()`),
+      ]);
+      await waitUntil(() => lwc.executeJavaScript(`getComputedStyle(document.getElementById('leader-independent-card')).display !== 'none'`));
+      await waitUntil(() => wc.executeJavaScript(`getComputedStyle(document.getElementById('member-independent-card')).display !== 'none'`));
+
+      const dualUi = await Promise.all([
+        lwc.executeJavaScript(`({
+          title: document.getElementById('leader-indep-title').textContent,
+          meta: document.getElementById('leader-indep-meta').textContent,
+          notes: document.getElementById('leader-indep-notes-notice').textContent,
+          detailsOpen: document.getElementById('leader-indep-details').open,
+          detailsHidden: document.getElementById('leader-indep-details').hidden,
+          imgs: document.getElementById('leader-independent-card').querySelectorAll('img').length,
+        })`),
+        wc.executeJavaScript(`({
+          title: document.getElementById('member-indep-title').textContent,
+          meta: document.getElementById('member-indep-meta').textContent,
+          notes: document.getElementById('member-indep-notes-notice').textContent,
+          detailsOpen: document.getElementById('member-indep-details').open,
+          detailsHidden: document.getElementById('member-indep-details').hidden,
+          imgs: document.getElementById('member-independent-card').querySelectorAll('img').length,
+        })`),
+      ]);
+      for (const u of dualUi) {
+        assert.match(u.meta, /同规格约 1 倍额度/);
+        assert.match(u.meta, /单份基准：约 \d+ 次/);
+        assert.match(u.meta, /候选 1: .*约 \d+ 次调用/);
+        assert.match(u.meta, /合计：约 \d+ 次/);
+        assert.match(u.meta, /额度来源：免费\/订阅/);
+        assert.match(u.meta, /理由：老板各自独立模式显式指定/);
+        assert.strictEqual(/undefined/.test(u.meta), false, '两窗独立卡文案禁止出现 undefined: ' + u.meta);
+        assert.match(u.notes, /笔记太长/);
+        assert.strictEqual(u.detailsOpen, false, '折叠细节必须默认收起');
+        assert.strictEqual(u.detailsHidden, false);
+        assert.strictEqual(u.imgs, 0, 'XSS 标签绝不能解析成 DOM 元素');
+      }
+
+      // 5) 切换群模式使旧独立卡失效（STALE_REVISION），切换到 B 群后旧群迟到批准返回 STALE_CONTEXT
+      const modeGrp = await wc.executeJavaScript(`window.api.projectMemberSetMode(${JSON.stringify({
+        scope: scopeMainA, mode: 'group', modeRevision: 1, requestId: 'int-g-mode-grp',
+      })})`);
+      assert.strictEqual(modeGrp.ok, true);
+      const staleOldIndep = await wc.executeJavaScript(`window.api.projectMemberConfirmIndependent(${JSON.stringify({
+        scope: scopeMainA, planId: indepRes.draft.planId, revision: indepRes.draft.revision, expectedModeRevision: 1, requestId: 'int-g-stale-indep',
+      })})`);
+      assert.strictEqual(staleOldIndep.error, 'STALE_REVISION');
+
+      spacesManager.selectSpace(spB.spaceId);
+      await waitUntil(() => wc.executeJavaScript(`currentSpaceId === ${JSON.stringify(spB.spaceId)}`));
+      await waitUntil(() => lwc.executeJavaScript(`currentSpaceId === ${JSON.stringify(spB.spaceId)}`));
+      const lateApproveA = await lwc.executeJavaScript(`window.leaderApi.decideDraftingCard(${JSON.stringify({
+        scope: scopeA, cardId: pdCard.card.cardId, decision: 'approve', requestId: 'int-g-late-dc',
+      })})`);
+      assert.strictEqual(lateApproveA.error, 'STALE_CONTEXT');
+    } finally {
+      delete global.__TEST_SPACE_AUTONOMY_V2__;
+      for (const spId of [spOff.spaceId, spA?.spaceId, spB?.spaceId].filter(Boolean)) {
+        try { spacesManager.getRuntime(spId)?.leader?.closeMemberStores?.(); } catch (_) {}
+      }
+      spacesManager.selectSpace('casual');
+      await waitUntil(() => wc.executeJavaScript(`currentSpaceId === 'casual'`));
+      lWin.close();
+      await waitUntil(() => BrowserWindow.getAllWindows().length === 1);
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
   console.log(`\n${passed} passed, ${failed} failed, ${skipped} skipped`);
   cleanup();
   app.exit(failed ? 1 : 0);

@@ -84,6 +84,7 @@ const {
 const {
   buildUnifiedDiff,
   verifyWorkingTreeMatchesSnapshot,
+  rollbackPartialPublish,
 } = require('../project/snapshot');
 const {
   findQoderBinary,
@@ -545,6 +546,7 @@ async function evaluateFrozenCandidateWithBaseline({
   else if (
     staticRes.requiresOwnerApproval ||
     (staticRes.deletedFiles && staticRes.deletedFiles.length > 0) ||
+    (staticRes.movedFiles && staticRes.movedFiles.length > 0) ||
     (staticRes.executableConfigFiles && staticRes.executableConfigFiles.length > 0) ||
     (staticRes.dependencyChanges && staticRes.dependencyChanges.requiresHostRebuild)
   ) {
@@ -894,7 +896,65 @@ function buildUnifiedDiffFromFrozen({ baselineDir, frozenDir, diff, snapshotId =
 }
 
 // 仅在冻结复验通过、闸门允许发布且工作树与轮前快照一致时，将冻结暂存中的改动安全原子发布到真实项目目录。
-function publishFrozenToBinding({ binding, baselineSnapshot, frozen, gateResult } = {}) {
+function verifySensitivePublishApproval({ ownerApproval, requireSensitiveApproval, diff, gateResult, baselineSnapshot, frozenFilesByRel, treeHash, now }) {
+  const needsCheck = Boolean(ownerApproval) || (requireSensitiveApproval === true && (diff.deleted.length > 0 || gateResult.requiresOwnerApproval === true));
+  if (!needsCheck) return { ok: true };
+  if (!ownerApproval || ownerApproval.approved !== true) {
+    return { ok: false, error: 'SENSITIVE_APPROVAL_REQUIRED', detail: '含删除、移动或需确认的改动必须持有老板批准回执，拒绝发布。' };
+  }
+  if (Number.isFinite(ownerApproval.expiresAt) && now() >= ownerApproval.expiresAt) {
+    return { ok: false, error: 'APPROVAL_EXPIRED', detail: '批准回执已过期，拒绝发布。' };
+  }
+  if (ownerApproval.candidateTreeHash !== treeHash) {
+    return { ok: false, error: 'APPROVAL_TREE_MISMATCH', detail: '批准回执绑定的候选树散列与当前冻结树不符，拒绝发布。' };
+  }
+  if (ownerApproval.baselineTreeHash && ownerApproval.baselineTreeHash !== baselineSnapshot.treeHash) {
+    return { ok: false, error: 'BASELINE_CHANGED', detail: '批准回执绑定的基线散列与当前基线不符，拒绝发布。' };
+  }
+  if (diff.deleted.length > 0) {
+    const deleteMap = new Map();
+    if (Array.isArray(ownerApproval.approvedDeletes)) {
+      for (const item of ownerApproval.approvedDeletes) {
+        if (item && typeof item.path === 'string') deleteMap.set(item.path, item.beforeHash || null);
+      }
+    } else if (ownerApproval.approvedDeletes && typeof ownerApproval.approvedDeletes === 'object') {
+      for (const [k, v] of Object.entries(ownerApproval.approvedDeletes)) deleteMap.set(k, v || null);
+    }
+    const moves = Array.isArray(ownerApproval.approvedMoves) ? ownerApproval.approvedMoves : [];
+    const addedSet = new Set(diff.added);
+    for (const relPath of diff.deleted) {
+      const snapEntry = baselineSnapshot.entries[relPath];
+      const expectedBefore = snapEntry ? snapEntry.sha256 : null;
+      const matchDelete = deleteMap.has(relPath) && deleteMap.get(relPath) === expectedBefore;
+      const matchMove = moves.find((m) =>
+        m && m.from === relPath && m.beforeHash === expectedBefore
+        && addedSet.has(m.to) && frozenFilesByRel.get(m.to)?.sha256 === m.afterHash);
+      if (!matchDelete && !matchMove) {
+        return { ok: false, error: 'SENSITIVE_APPROVAL_MISMATCH', detail: `删除或移动项 ${relPath} 与批准回执前置哈希不匹配，拒绝发布。` };
+      }
+    }
+    const deletedSet = new Set(diff.deleted);
+    for (const m of moves) {
+      if (!m || !deletedSet.has(m.from) || !addedSet.has(m.to)
+        || baselineSnapshot.entries[m.from]?.sha256 !== m.beforeHash
+        || frozenFilesByRel.get(m.to)?.sha256 !== m.afterHash) {
+        return { ok: false, error: 'SENSITIVE_APPROVAL_MISMATCH', detail: '移动操作批准回执与实际候选差异不匹配，拒绝发布。' };
+      }
+    }
+  }
+  return { ok: true };
+}
+
+function publishFrozenToBinding({
+  binding,
+  baselineSnapshot,
+  frozen,
+  gateResult,
+  ownerApproval = null,
+  requireSensitiveApproval = false,
+  now = Date.now,
+  onBeforeApply = null,
+} = {}) {
   if (!gateResult || gateResult.releaseAllowed !== true) {
     return { ok: false, error: 'RELEASE_NOT_ALLOWED', detail: '候选未通过发布闸门，拒绝发布。' };
   }
@@ -936,7 +996,20 @@ function publishFrozenToBinding({ binding, baselineSnapshot, frozen, gateResult 
   if (!matches) {
     return { ok: false, error: 'PUBLISH_DIFF_MISMATCH', detail: '发布闸门的文件清单与可信基线和冻结暂存不一致，拒绝发布。' };
   }
+  const approvalCheck = verifySensitivePublishApproval({
+    ownerApproval,
+    requireSensitiveApproval,
+    diff,
+    gateResult,
+    baselineSnapshot,
+    frozenFilesByRel,
+    treeHash: verify.treeHash,
+    now,
+  });
+  if (!approvalCheck.ok) return approvalCheck;
+
   // 校验实际交给写入函数的字节。先备齐所有写入，避免在清单校验失败时部分发布。
+  const addedSet = new Set(diff.added);
   const writes = [];
   for (const relPath of [...diff.added, ...diff.modified]) {
     if (matchProtectedPath(relPath).hit) {
@@ -953,22 +1026,52 @@ function publishFrozenToBinding({ binding, baselineSnapshot, frozen, gateResult 
     if (sha256Buffer(buffer) !== meta.sha256) {
       return { ok: false, error: 'FROZEN_STAGING_TAMPERED', detail: `冻结文件与清单散列不符：${relPath}` };
     }
-    writes.push({ relPath, buffer, mode: (meta.sourceMode & 0o111) ? 0o755 : 0o644 });
+    writes.push({ relPath, buffer, mode: (meta.sourceMode & 0o111) ? 0o755 : 0o644, op: addedSet.has(relPath) ? 'add' : 'modify', sha256: meta.sha256 });
   }
 
   let writtenCount = 0;
   let deletedCount = 0;
-  for (const { relPath, buffer, mode } of writes) {
+  const appliedOps = [];
+  const abortWithRollback = (relPath, detail, errorCode = 'PUBLISH_INTERRUPTED') => {
+    const rb = rollbackPartialPublish(binding, baselineSnapshot, appliedOps);
+    return {
+      ok: false,
+      error: errorCode,
+      detail,
+      interruptedAt: relPath,
+      rolledBack: Boolean(rb.ok),
+      rollback: rb,
+    };
+  };
+
+  for (let idx = 0; idx < writes.length; idx += 1) {
+    const { relPath, buffer, mode, op, sha256 } = writes[idx];
+    if (typeof onBeforeApply === 'function') {
+      try {
+        onBeforeApply({ index: idx, op, relPath });
+      } catch (err) {
+        return abortWithRollback(relPath, `发布中断（${relPath}）：${(err && err.message) || String(err)}`);
+      }
+    }
     const wr = writeSafeFileAtomic(binding, relPath, buffer, { allowProjectMd: false, mode });
     if (!wr.ok) {
-      return { ok: false, error: wr.error || 'PUBLISH_WRITE_FAILED', detail: wr.detail || `发布写入失败：${relPath}` };
+      return abortWithRollback(relPath, wr.detail || `发布写入失败：${relPath}`, appliedOps.length > 0 ? 'PUBLISH_INTERRUPTED' : (wr.error || 'PUBLISH_WRITE_FAILED'));
     }
+    appliedOps.push({ op, relPath, writtenSha256: sha256 });
     writtenCount += 1;
   }
 
-  for (const relPath of diff.deleted) {
+  for (let idx = 0; idx < diff.deleted.length; idx += 1) {
+    const relPath = diff.deleted[idx];
     if (matchProtectedPath(relPath).hit) {
-      return { ok: false, error: 'PROTECTED_PATH', detail: `拒绝删除受保护路径：${relPath}` };
+      return abortWithRollback(relPath, `拒绝删除受保护路径：${relPath}`, 'PROTECTED_PATH');
+    }
+    if (typeof onBeforeApply === 'function') {
+      try {
+        onBeforeApply({ index: writes.length + idx, op: 'delete', relPath });
+      } catch (err) {
+        return abortWithRollback(relPath, `发布中断（${relPath}）：${(err && err.message) || String(err)}`);
+      }
     }
     const snapEntry = baselineSnapshot.entries[relPath];
     const del = deleteSafeFile(binding, relPath, {
@@ -976,8 +1079,9 @@ function publishFrozenToBinding({ binding, baselineSnapshot, frozen, gateResult 
       allowProjectMd: false,
     });
     if (!del.ok && del.error !== 'NOT_FOUND') {
-      return { ok: false, error: del.error || 'PUBLISH_DELETE_FAILED', detail: del.detail || `发布删除失败：${relPath}` };
+      return abortWithRollback(relPath, del.detail || `发布删除失败：${relPath}`, appliedOps.length > 0 ? 'PUBLISH_INTERRUPTED' : (del.error || 'PUBLISH_DELETE_FAILED'));
     }
+    appliedOps.push({ op: 'delete', relPath, writtenSha256: null });
     deletedCount += 1;
   }
 

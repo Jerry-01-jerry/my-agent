@@ -1243,6 +1243,56 @@ function forceRestoreSnapshot(binding, snapshot, { journalPath = null } = {}) {
   };
 }
 
+// 按发布中断前已应用的逆序操作自动回滚工作树至基线快照，并核验完全一致。
+function rollbackPartialPublish(binding, baselineSnapshot, appliedOps = []) {
+  const reval = revalidateBinding(binding);
+  if (!reval.ok) return { ...reval, restoredCount: 0, removedCount: 0, verified: false };
+
+  let restoredCount = 0;
+  let removedCount = 0;
+  for (let i = appliedOps.length - 1; i >= 0; i -= 1) {
+    const item = appliedOps[i];
+    if (!item || !item.relPath) continue;
+    if (item.op === 'add') {
+      const del = deleteSafeFile(binding, item.relPath, {
+        ...(item.writtenSha256 ? { expectedSha256: item.writtenSha256 } : {}),
+        allowProjectMd: false,
+      });
+      if (del.ok) {
+        pruneEmptyParentDirs(binding, item.relPath);
+        removedCount += 1;
+      } else if (del.error !== 'NOT_FOUND') {
+        return { ok: false, error: del.error || 'ROLLBACK_FAILED', detail: del.detail, restoredCount, removedCount, verified: false };
+      }
+    } else if (item.op === 'modify' || item.op === 'delete') {
+      const snapRead = readSnapshotFileBytes(binding, baselineSnapshot, item.relPath);
+      if (!snapRead.ok) {
+        return { ok: false, error: snapRead.error || 'ROLLBACK_FAILED', detail: snapRead.detail, restoredCount, removedCount, verified: false };
+      }
+      const wr = writeSafeFileAtomic(binding, item.relPath, snapRead.buffer, {
+        mode: snapRead.mode,
+        allowProjectMd: false,
+        forceReplace: true,
+      });
+      if (!wr.ok) {
+        return { ok: false, error: wr.error || 'ROLLBACK_FAILED', detail: wr.detail, restoredCount, removedCount, verified: false };
+      }
+      restoredCount += 1;
+    }
+  }
+
+  const verify = verifyWorkingTreeMatchesSnapshot(binding, baselineSnapshot, { includeHostMeta: false });
+  return {
+    ok: verify.ok,
+    restoredCount,
+    removedCount,
+    verified: Boolean(verify.ok),
+    error: verify.ok ? null : verify.error,
+    detail: verify.ok ? null : verify.detail,
+    mismatches: verify.mismatches || [],
+  };
+}
+
 module.exports = {
   DEFAULT_MAX_BACKUP_BYTES,
   DEFAULT_MAX_SINGLE_FILE_BYTES,
@@ -1262,4 +1312,5 @@ module.exports = {
   undoRound,
   rollbackRoundToSnapshot,
   forceRestoreSnapshot,
+  rollbackPartialPublish,
 };

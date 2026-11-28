@@ -5,7 +5,7 @@ const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
 const { canonicalize } = require('./member-events');
 const { freezeAutonomyCard } = require('./autonomy-events');
-const { buildQuotaReferenceView } = require('../providers/quota');
+const { buildQuotaReferenceView, localDateKey } = require('../providers/quota');
 const { resolveModelVendorPolicy, listMemberModelDescriptors } = require('../workers');
 
 const PRICING_REVISION = 1;
@@ -678,6 +678,7 @@ function createDraftingApprovalStore({
   getAutonomyStore = () => null,
   getSpendHistoryStore = () => null,
   getBindingEpoch = () => 0,
+  getModeRevision = () => 0,
   pricingTable = DEFAULT_PRICING_TABLE,
   now = Date.now,
 } = {}) {
@@ -739,6 +740,11 @@ function createDraftingApprovalStore({
     });
   }
 
+  function buildDailyDiscussionLedger(bindingEpoch, configuredMaxCalls) {
+    const maxCalls = Number.isSafeInteger(configuredMaxCalls) && configuredMaxCalls > 0 ? configuredMaxCalls : 20;
+    return buildFreeDefaultLedger(`discuss-free-${bindingEpoch}-${localDateKey(now())}`, bindingEpoch, maxCalls);
+  }
+
   function approveDraftingCard({ card, ownerWho = { id: 'project-owner', role: 'owner' }, requestId = randomUUID() } = {}) {
     if (!card || typeof card !== 'object') {
       return { ok: false, error: 'INVALID_CARD' };
@@ -753,6 +759,7 @@ function createDraftingApprovalStore({
     if (Date.parse(card.deadline) <= now()) {
       return { ok: false, error: 'APPROVAL_EXPIRED', detail: '起草卡已过期。' };
     }
+    const modeRevision = getModeRevision();
     const frozen = freezeAutonomyCard(card);
     const rootDir = typeof dataDir === 'function' ? dataDir() : dataDir;
     const autonomyStore = getAutonomyStore();
@@ -802,6 +809,7 @@ function createDraftingApprovalStore({
       cardRef: frozen.cardRef,
       approvalRef,
       bindingEpoch: currentEpoch,
+      modeRevision,
       deadline: frozen.card.deadline,
       ledgerRunId,
       ledger,
@@ -817,7 +825,7 @@ function createDraftingApprovalStore({
     };
   }
 
-  function resolveApprovedDrafting({ approvalRef = null, cardId = null } = {}) {
+  function resolveApprovedDrafting({ approvalRef = null, cardId = null, modeRevision } = {}) {
     const currentEpoch = getBindingEpoch();
     if (currentEpoch === null || currentEpoch === undefined) {
       return { ok: false, error: 'INVALID_BINDING' };
@@ -829,6 +837,9 @@ function createDraftingApprovalStore({
     }
     if (entry.bindingEpoch !== currentEpoch) {
       return { ok: false, error: 'STALE_BINDING_EPOCH', detail: '项目目录绑定代次已变更，原起草批准失效。' };
+    }
+    if (entry.modeRevision !== modeRevision) {
+      return { ok: false, error: 'STALE_REVISION', detail: '协作模式已切换，旧模式的付费起草卡已失效。' };
     }
     if (Date.parse(entry.deadline) <= now()) {
       return { ok: false, error: 'APPROVAL_EXPIRED', detail: '起草批准已过期。' };
@@ -853,6 +864,7 @@ function createDraftingApprovalStore({
       card: entry.card,
       cardRef: entry.cardRef,
       approvalRef: entry.approvalRef,
+      modeRevision: entry.modeRevision,
       ledgerRunId: entry.ledgerRunId,
       ledger: entry.ledger,
     };
@@ -862,6 +874,7 @@ function createDraftingApprovalStore({
     approveDraftingCard,
     resolveApprovedDrafting,
     buildFreeDefaultLedger,
+    buildDailyDiscussionLedger,
   };
 }
 
@@ -1499,7 +1512,7 @@ function openBudgetLedger({
     }, lockOpts);
   }
 
-  async function abortUnsent(reservationId, { reason = 'unsent_abort' } = {}) {
+  async function abortUnsent(reservationId, { reason = 'unsent_abort', failedDiscussion = false } = {}) {
     return withLedgerLock(lockKey, lockFilePath, () => {
       const state = loadOrInitState();
       const synced = syncFromAutonomyEvents(state);
@@ -1512,11 +1525,14 @@ function openBudgetLedger({
         if (synced) saveState(state);
         return { ok: true, repeated: true, released: rec.upperBoundAmount };
       }
-      if (rec.status === 'intended') {
+      // Only zero-cost discussion failures can release an intended call.
+      const releaseFailedDiscussion = failedDiscussion && !recordV2
+        && rec.purpose === 'drafting' && rec.paid === false;
+      if (rec.status === 'intended' && !releaseFailedDiscussion) {
         if (synced) saveState(state);
         return { ok: false, error: 'SEND_STATE_AMBIGUOUS', detail: '外调意图已记录，不可当作未发送释放。' };
       }
-      if (rec.status !== 'reserved') {
+      if (rec.status !== 'reserved' && rec.status !== 'intended') {
         if (synced) saveState(state);
         return { ok: false, error: 'INVALID_RESERVATION_STATE' };
       }
@@ -2295,6 +2311,225 @@ function validateSelectionDeviation({
   };
 }
 
+/**
+ * Builds the cost/call multiplier plan and card summary for independent candidate generation.
+ */
+function buildIndependentAlternativesPlan({
+  members = [],
+  comparisonCalls = 1,
+  reviewCalls = 1,
+  reviewSpec = null,
+  baselineTreeHash,
+  pricingTable = DEFAULT_PRICING_TABLE,
+} = {}) {
+  if (!Array.isArray(members) || members.length < 1 || members.length > 16) {
+    return { ok: false, error: 'INVALID_ALTERNATIVE_MEMBERS', detail: '各自独立模式必须指定 1 到 16 名成员。' };
+  }
+  if (typeof baselineTreeHash !== 'string' || !/^[a-f0-9]{64}$/.test(baselineTreeHash)) {
+    return { ok: false, error: 'INVALID_BASELINE_HASH', detail: '缺少有效的基线树散列。' };
+  }
+
+  const seen = new Set();
+  const perCandidate = [];
+  const memberIds = [];
+  const totalSpendMap = new Map();
+  let writerTotalCalls = 0;
+
+  for (const raw of members) {
+    if (!raw || typeof raw !== 'object') {
+      return { ok: false, error: 'INVALID_ALTERNATIVE_MEMBERS' };
+    }
+    const memberId = typeof raw.memberId === 'string' && raw.memberId.trim() ? raw.memberId.trim() : '';
+    const provider = typeof raw.provider === 'string' && raw.provider.trim() ? raw.provider.trim() : memberId;
+    const model = typeof raw.model === 'string' && raw.model.trim() ? raw.model.trim() : provider;
+    const strength = typeof raw.strength === 'string' && raw.strength.trim() ? raw.strength.trim() : 'default';
+    const estimatedCalls = Number.isSafeInteger(raw.estimatedCalls) && raw.estimatedCalls >= 1 ? raw.estimatedCalls : 2;
+    if (!memberId || seen.has(memberId)) {
+      return { ok: false, error: 'DUPLICATE_ALTERNATIVE_MEMBER', detail: `成员 ${memberId || '(空)'} 重复或无效。` };
+    }
+    seen.add(memberId);
+    memberIds.push(memberId);
+
+    const bound = estimateCallCostBound({
+      provider,
+      model,
+      promptText: raw.promptText || '',
+      maxOutputTokens: Number.isSafeInteger(raw.maxOutputTokens) ? raw.maxOutputTokens : DEFAULT_DRAFTING_MAX_OUTPUT_TOKENS,
+      pricingTable,
+    });
+    if (!bound.ok) return bound;
+
+    const spend = bound.paid
+      ? [{ unit: bound.unit, amount: bound.upperBoundAmount * estimatedCalls }]
+      : [{ unit: 'calls', amount: 0 }];
+    for (const s of spend) {
+      totalSpendMap.set(s.unit, (totalSpendMap.get(s.unit) || 0) + s.amount);
+    }
+    writerTotalCalls += estimatedCalls;
+    perCandidate.push({
+      memberId,
+      provider,
+      model,
+      strength,
+      paid: Boolean(bound.paid),
+      calls: estimatedCalls,
+      spend,
+    });
+  }
+
+  const compCalls = Number.isSafeInteger(comparisonCalls) && comparisonCalls >= 0 ? comparisonCalls : 1;
+  const revCalls = Number.isSafeInteger(reviewCalls) && reviewCalls >= 0 ? reviewCalls : 1;
+  const overheadCalls = compCalls + revCalls;
+  const overheadSpendMap = new Map();
+  if (reviewSpec && reviewSpec.provider && reviewSpec.model && revCalls > 0) {
+    const revBound = estimateCallCostBound({
+      provider: reviewSpec.provider,
+      model: reviewSpec.model,
+      promptText: reviewSpec.promptText || '',
+      maxOutputTokens: DEFAULT_DRAFTING_MAX_OUTPUT_TOKENS,
+      pricingTable,
+    });
+    if (!revBound.ok) return revBound;
+    if (revBound.paid) {
+      const revAmt = revBound.upperBoundAmount * revCalls;
+      overheadSpendMap.set(revBound.unit, (overheadSpendMap.get(revBound.unit) || 0) + revAmt);
+      totalSpendMap.set(revBound.unit, (totalSpendMap.get(revBound.unit) || 0) + revAmt);
+    }
+  }
+  if (overheadSpendMap.size === 0) overheadSpendMap.set('calls', 0);
+
+  const count = members.length;
+  const totalCalls = writerTotalCalls + overheadCalls;
+  const spendList = (m) => [...m.entries()].map(([unit, amount]) => ({ unit, amount }));
+  const singleBaseline = { calls: perCandidate[0].calls, spend: perCandidate[0].spend.map((s) => ({ ...s })) };
+  const comparisonAndReviewEstimate = {
+    calls: overheadCalls,
+    comparisonCalls: compCalls,
+    reviewCalls: revCalls,
+    spend: spendList(overheadSpendMap),
+  };
+  const totalEstimate = { calls: totalCalls, spend: spendList(totalSpendMap) };
+  const multiplierNotice = `同规格约 ${count} 倍额度`;
+  const summaryText = `${count} 人，写手用量约 ${count} 倍，预计共 ${totalCalls} 次（比较与最终异厂复核另占 ${overheadCalls} 次）；${multiplierNotice}`;
+
+  return {
+    ok: true,
+    count,
+    multiplier: count,
+    memberIds,
+    singleBaseline,
+    perCandidate,
+    comparisonAndReviewEstimate,
+    totalEstimate,
+    multiplierNotice,
+    summaryText,
+    alternatives: {
+      count,
+      perCandidate: perCandidate.map(({ memberId, calls, spend }) => ({ memberId, calls, spend })),
+      multiplier: count,
+      baselineRef: { kind: 'baseline', sha256: baselineTreeHash },
+      selectionRule: 'one',
+      candidates: [],
+    },
+  };
+}
+
+/**
+ * Builds and freezes a v2 autonomy confirmation card for owner-initiated independent mode.
+ */
+function buildIndependentAutonomyCard({
+  cardId,
+  spaceId,
+  bindingEpoch,
+  modeRevision = 0,
+  goal,
+  acceptanceIds = ['A1'],
+  testFingerprint = '0'.repeat(64),
+  deadline,
+  roundLeader = { provider: 'openai', model: 'codex-cli', family: 'openai', settingsRevision: 0, round: 1 },
+  allowedPaths = ['.'],
+  capabilities = ['projectWrite', 'projectRead', 'text'],
+  quality = 'balanced',
+  selections = [],
+  referenceSnapshotRef = { kind: 'reference-snapshot', sha256: '0'.repeat(64) },
+  plan,
+  paidGrants = [],
+  maxCalls = null,
+  maxSpend = null,
+  risks = ['各自独立副本分别生成候选，只选中唯一候选进入测试、复核与发布'],
+  assumptions = ['由老板显式选择 N 名成员，互不可见且不自动转派'],
+  decompositionReason = '各自独立生成候选，由老板按候选 ID 选定唯一一份进入最终测试、异厂复核与发布',
+} = {}) {
+  const effectiveMaxCalls = Number.isSafeInteger(maxCalls) && maxCalls >= plan.totalEstimate.calls
+    ? maxCalls
+    : plan.totalEstimate.calls + 4;
+  const effectiveMaxSpend = Array.isArray(maxSpend) && maxSpend.length > 0
+    ? maxSpend
+    : plan.totalEstimate.spend;
+  const revCalls = plan.comparisonAndReviewEstimate.reviewCalls;
+  const budget = buildCardBudget({
+    estimatedCalls: plan.totalEstimate.calls,
+    estimatedSpend: plan.totalEstimate.spend,
+    maxCalls: effectiveMaxCalls,
+    maxSpend: effectiveMaxSpend,
+    acceptanceReserve: { calls: revCalls, spend: [] },
+    draftingUsed: { calls: 0, spend: [] },
+  });
+  const finalSelections = Array.isArray(selections) && selections.length > 0
+    ? selections
+    : plan.perCandidate.map((c) => {
+        const fam = resolveModelVendorPolicy(c.model, c.provider).vendor;
+        return {
+          role: 'writer',
+          selected: {
+            memberId: c.memberId,
+            provider: c.provider,
+            model: c.model,
+            family: fam,
+            strength: c.strength,
+            quotaSource: c.paid ? '按量计费' : '免费/订阅',
+            paid: c.paid,
+          },
+          alternatives: [],
+          selectionReason: '老板各自独立模式显式指定',
+          deviationReason: null,
+        };
+      });
+
+  const card = {
+    cardId,
+    cardVersion: 2,
+    planRevision: 1,
+    priorApprovalRef: null,
+    source: 'owner',
+    spaceId,
+    bindingEpoch,
+    modeRevision,
+    goal,
+    acceptanceIds,
+    testFingerprint,
+    risks,
+    deadline,
+    roundLeader,
+    scopePolicy: { paths: allowedPaths, acceptanceIds, capabilities, quality },
+    selections: finalSelections,
+    referenceSnapshotRef,
+    budget,
+    paidGrants,
+    collaboration: {
+      mode: 'independent',
+      source: 'owner',
+      memberIds: plan.memberIds,
+      discussionMaxCalls: 0,
+    },
+    alternatives: plan.alternatives,
+    assumptions,
+    decompositionReason,
+    clarificationRef: null,
+  };
+  return freezeAutonomyCard(card);
+}
+
 module.exports = {
   PRICING_REVISION,
   DEFAULT_PRICING_TABLE,
@@ -2314,5 +2549,7 @@ module.exports = {
   openTrackRecordStore,
   buildLeaderReferenceTable,
   validateSelectionDeviation,
+  buildIndependentAlternativesPlan,
+  buildIndependentAutonomyCard,
   freezeAutonomyCard,
 };

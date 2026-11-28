@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const entries = [
-  'r9-l9rf', 'r10-contract', 'r10-budget', 'r10-intent', 'r10-select', 'project', 'leader',
+  'r9-l9rf', 'r10-contract', 'r10-budget', 'r10-intent', 'r10-select', 'r10-alternatives', 'r10-group', 'project', 'leader',
   'round7a', 'round7b', 'round7c', 'round7d', 'round7e', 'round7g', 'round7i',
   'round8a', 'round8a4', 'round8e2', 'round9k',
 ];
