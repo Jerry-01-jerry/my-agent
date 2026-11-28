@@ -4,7 +4,7 @@
 // - 与群聊共享单一运行槽（禁止并发/抢占），草案可独立起草与停止
 // - 按拓扑顺序串行执行（文本无工具 / 本地文件受控只读 6 轮 / 公开检索走 Gemini web）
 // - 首轮全终态后一次审查 + 最多 1 次返工 + 依赖版本跟踪与需复核标注 + 事实清单 + 两窗一致汇总
-const { formatCodexServiceError } = require('./providers/openai');
+const { formatCodexServiceError, formatCliStdinPayload } = require('./providers/openai');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -787,7 +787,30 @@ function buildWorkerMessages({ planGoal, task, depResults, attempt, prevResult, 
   ];
 }
 
-function buildReviewMessages(run, labels) {
+function buildPlainTaskStructuredSummary(task, labels) {
+  const who = labelOf(task.providerId, labels);
+  const rawBody = String(task.result || task.retainedResult || '');
+  const rawBytes = Buffer.byteLength(rawBody, 'utf8');
+  const rawSha256 = rawBytes > 0
+    ? crypto.createHash('sha256').update(rawBody, 'utf8').digest('hex').slice(0, 12)
+    : null;
+  const countMatch = rawBody.match(/(\d+)\s+passed,\s*(\d+)\s+failed/i);
+  const testCounts = countMatch ? `${countMatch[1]} passed, ${countMatch[2]} failed` : null;
+  const sourcesCount = Array.isArray(task.sources) ? task.sources.length : 0;
+  const parts = [
+    `- ${task.id} (${task.title}) | 指派：${who} | 能力：${task.capability} | 状态：${task.status} | v${task.version}`,
+    `  摘要：仅传结构化结论（原始输出 ${rawBytes} 字节${rawSha256 ? `, sha256:${rawSha256}` : ''} 已隔离）`,
+  ];
+  if (task.errorCode) parts.push(`  错误码：${task.errorCode}`);
+  if (task.needsReview) parts.push(`  需复核：${task.needsReviewReason || '是'}`);
+  if (task.review) parts.push(`  首轮审核：${task.review.verdict}（${task.review.reason || ''}）`);
+  if (task.reworkStatus) parts.push(`  返工状态：${task.reworkStatus}`);
+  if (testCounts) parts.push(`  测试计数：${testCounts}`);
+  if (sourcesCount > 0) parts.push(`  引用来源数：${sourcesCount}`);
+  return parts.join('\n');
+}
+
+function buildReviewMessages(run, labels, { structuredOnly = false } = {}) {
   const succeeded = run.tasks.filter((t) => t.status === 'succeeded');
   const lines = [
     `【用户总目标】${run.goal}`,
@@ -795,6 +818,10 @@ function buildReviewMessages(run, labels) {
     '【各任务执行情况】',
   ];
   for (const t of run.tasks) {
+    if (structuredOnly) {
+      lines.push('\n' + buildPlainTaskStructuredSummary(t, labels));
+      continue;
+    }
     const who = labelOf(t.providerId, labels);
     if (t.status === 'succeeded') {
       lines.push(
@@ -826,8 +853,11 @@ function buildReviewMessages(run, labels) {
   ];
 }
 
-function buildFinalSummaryMessages(run, reworkedTaskIds, factualChecklist, labels) {
+function buildFinalSummaryMessages(run, reworkedTaskIds, factualChecklist, labels, { structuredOnly = false } = {}) {
   const resultBlocks = run.tasks.map((t) => {
+    if (structuredOnly) {
+      return buildPlainTaskStructuredSummary(t, labels);
+    }
     const who = labelOf(t.providerId, labels);
     const body = t.result || t.retainedResult || '（无有效产出）';
     return `--- ${t.id} ${t.title} (${who}, 状态:${t.status}, v${t.version}${t.needsReview ? ', 需复核' : ''}) ---\n${body}`;
@@ -1527,6 +1557,16 @@ function createLeader(deps = {}) {
     };
   }
 
+  function boundLeaderMessages(runtime, messages) {
+    const measureFinalBytes = runtime && runtime.providerId === 'openai'
+      ? (ms) => Buffer.byteLength(formatCliStdinPayload(ms, { mode: 'chat', cliPrompt: LEADER_CLI_PROMPT }), 'utf8')
+      : (ms) => Buffer.byteLength(JSON.stringify(ms), 'utf8');
+    return enforceLeaderPromptBudget(messages, {
+      maxTotalBytes: leaderPromptMaxBytes,
+      measureFinalBytes,
+    }).messages;
+  }
+
   // 调用负责人模型（始终关闭 tools；GPT 走 CLI 专用入口；DeepSeek 走调用级 Pro 模型覆盖与推理选项）。
   async function invokeLeaderOnce(runtime, messages, signal, maxTokens = null) {
     const prov = typeof getProvider === 'function' ? getProvider(runtime.providerId) : null;
@@ -1537,7 +1577,7 @@ function createLeader(deps = {}) {
       return { ok: false, error: ErrorCode.CANCELLED };
     }
 
-    const boundedMessages = enforceLeaderPromptBudget(messages, { maxTotalBytes: leaderPromptMaxBytes }).messages;
+    const boundedMessages = boundLeaderMessages(runtime, messages);
 
     if (runtime.providerId === 'openai') {
       const fn = typeof prov.chatCli === 'function' ? prov.chatCli : prov.chat;
@@ -1580,7 +1620,7 @@ function createLeader(deps = {}) {
     const ledger = budgetOpts && budgetOpts.budgetLedger ? budgetOpts.budgetLedger : null;
     const purpose = (budgetOpts && budgetOpts.budgetPurpose) || 'drafting';
     const isFreeDefaultRunLedger = Boolean(budgetOpts && budgetOpts.isFreeDefaultRunLedger);
-    const boundedMessages = enforceLeaderPromptBudget(messages, { maxTotalBytes: leaderPromptMaxBytes }).messages;
+    const boundedMessages = boundLeaderMessages(runtime, messages);
     if (!ledger) {
       if (autonomyEventsV2) {
         return { ok: false, error: 'RUN_BUDGET_REQUIRED', detail: '缺少宿主批准的预算账本，禁止调用负责人模型。' };
@@ -1590,7 +1630,7 @@ function createLeader(deps = {}) {
     const modelName = runtime.model || (runtime.providerId === 'openai' ? 'codex-cli' : runtime.providerId);
     const modelStrength = runtime.providerId === 'deepseek' ? 'high' : 'default';
     const maxOutputTokens = budgetOpts.maxOutputTokens || DEFAULT_DRAFTING_MAX_OUTPUT_TOKENS;
-    const invoke = budgetOpts.invoke || (maxTokens => invokeLeaderOnce(runtime, boundedMessages, signal, maxTokens));
+    const invoke = budgetOpts.invoke || ((maxTokens, msgs) => invokeLeaderOnce(runtime, msgs || boundedMessages, signal, maxTokens));
     const reservationId = `${purpose}-${runtime.providerId}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
     const rsv = await ledger.reserve({
       reservationId,
@@ -1599,6 +1639,9 @@ function createLeader(deps = {}) {
       model: modelName,
       strength: modelStrength,
       messages: boundedMessages,
+      ...(runtime.providerId === 'openai'
+        ? { promptText: formatCliStdinPayload(boundedMessages, { mode: 'chat', cliPrompt: LEADER_CLI_PROMPT }) }
+        : {}),
       maxOutputTokens,
     });
     if (!rsv.ok) {
@@ -1611,7 +1654,7 @@ function createLeader(deps = {}) {
     }
     let res = { ok: false, error: ErrorCode.HTTP, detail: '调用异常' };
     try {
-      res = await invoke(rsv.reservation.maxOutputTokens);
+      res = await invoke(rsv.reservation.maxOutputTokens, boundedMessages);
     } catch (err) {
       res = { ok: false, error: ErrorCode.HTTP, detail: String((err && err.message) || err) };
     } finally {
@@ -1934,7 +1977,7 @@ function createLeader(deps = {}) {
 
         appendLog({ kind: 'user', text });
 
-        const skillLoaded = loadLeaderSkill(deps.skillPath || DEFAULT_SKILL_PATH);
+        const skillLoaded = loadLeaderSkill(deps.skillPath || DEFAULT_SKILL_PATH, { autonomyEventsV2 });
         const sysPrompt = buildPlanSystemPrompt({
           readyIds,
           preferences: cfg.preferences,
@@ -1978,12 +2021,19 @@ function createLeader(deps = {}) {
             systemPrompt: sysPrompt,
             allowSummary: Boolean(allowDeepSeekSummary()) && (!autonomyEventsV2 || Boolean(summaryBudgetLedger)),
             rejectOversizedHistory: autonomyEventsV2,
-            ...(summaryBudgetLedger ? {
-              callSummary: (summaryMessages, options, invoke) => invokeWithLeaderBudget(
-                { providerId: 'deepseek', model: options.model }, summaryMessages, options.signal,
-                { budgetLedger: summaryBudgetLedger, maxOutputTokens: options.maxTokens, invoke }
-              ),
-            } : {}),
+            maxSummaryInputBytes: leaderPromptMaxBytes,
+            callSummary: summaryBudgetLedger
+              ? (summaryMessages, options, invoke) => invokeWithLeaderBudget(
+                  { providerId: 'deepseek', model: options.model }, summaryMessages, options.signal,
+                  { budgetLedger: summaryBudgetLedger, maxOutputTokens: options.maxTokens, invoke }
+                )
+              : (summaryMessages, options, invoke) => {
+                  const bounded = enforceLeaderPromptBudget(summaryMessages, {
+                    maxTotalBytes: leaderPromptMaxBytes,
+                    measureFinalBytes: (ms) => Buffer.byteLength(JSON.stringify(ms), 'utf8'),
+                  }).messages;
+                  return invoke(options.maxTokens, bounded);
+                },
             history: draftConversation,
             currentMessages: [curUserMsg],
             existingSummary: draftSummary && draftSummary.sessionId === draftSessionId ? draftSummary : null,
@@ -2708,7 +2758,7 @@ function createLeader(deps = {}) {
         run.phase = 'reviewing';
         emit({ type: 'plan-update', planRun: sanitizePlanRun(run) });
 
-        const reviewMsgs = buildReviewMessages(run, labels);
+        const reviewMsgs = buildReviewMessages(run, labels, { structuredOnly: autonomyEventsV2 });
         const revRes = await callLeader(run.leaderRuntime, reviewMsgs, run.signal, (updatedRuntime) => {
           lastLeaderRuntime = { ...updatedRuntime };
           emit({ type: 'leader-runtime', leaderRuntime: { ...updatedRuntime } });
@@ -2868,7 +2918,7 @@ function createLeader(deps = {}) {
       run.phase = 'summarizing';
       emit({ type: 'plan-update', planRun: sanitizePlanRun(run) });
 
-      const sumMsgs = buildFinalSummaryMessages(run, reworkedSucceededIds, factualChecklist, labels);
+      const sumMsgs = buildFinalSummaryMessages(run, reworkedSucceededIds, factualChecklist, labels, { structuredOnly: autonomyEventsV2 });
       const sumRes = await callLeader(run.leaderRuntime, sumMsgs, run.signal, (updatedRuntime) => {
         lastLeaderRuntime = { ...updatedRuntime };
         emit({ type: 'leader-runtime', leaderRuntime: { ...updatedRuntime } });
@@ -3371,23 +3421,39 @@ function createLeader(deps = {}) {
     previewUndo: (payload) => projectManager.previewUndo(payload),
     undoRound: (payload) => projectManager.undoRound(payload),
     answerClarification: (payload) => projectManager.answerClarification(payload),
-    recordOwnerPreference: (input) => {
+    recordOwnerPreference: (input = {}) => {
       const projState = projectManager.getState();
       if (projState.selectedFolder) return projectManager.recordOwnerPreference(input);
       const store = getCasualOwnerPrefsStore();
-      return store ? store.recordCorrection({ spaceId, ...input }) : { ok: false, error: 'AUTONOMY_DISABLED' };
+      if (!store) return { ok: false, error: 'AUTONOMY_DISABLED' };
+      const safe = isPlainObject(input)
+        ? { key: input.key, value: input.value, category: input.category, keywords: input.keywords, scope: input.scope }
+        : {};
+      return store.recordCorrection({
+        ...safe,
+        spaceId: safe.scope === 'global' ? null : spaceId,
+        actor: { id: 'project-owner', role: 'owner' },
+        source: 'owner_correction',
+      });
     },
     listOwnerPreferences: (opts) => {
       const projState = projectManager.getState();
       if (projState.selectedFolder) return projectManager.listOwnerPreferences(opts);
       const store = getCasualOwnerPrefsStore();
-      return store ? store.listPreferences({ spaceId, ...(opts || {}) }) : { ok: false, error: 'AUTONOMY_DISABLED' };
+      return store ? store.listPreferences({ spaceId, ...(isPlainObject(opts) ? opts : {}) }) : { ok: false, error: 'AUTONOMY_DISABLED' };
     },
-    deleteOwnerPreference: (input) => {
+    deleteOwnerPreference: (input = {}) => {
       const projState = projectManager.getState();
       if (projState.selectedFolder) return projectManager.deleteOwnerPreference(input);
       const store = getCasualOwnerPrefsStore();
-      return store ? store.deletePreference({ spaceId, ...input }) : { ok: false, error: 'AUTONOMY_DISABLED' };
+      if (!store) return { ok: false, error: 'AUTONOMY_DISABLED' };
+      const safe = isPlainObject(input) ? { key: input.key, scope: input.scope } : {};
+      return store.deletePreference({
+        key: safe.key,
+        spaceId: safe.scope === 'global' ? null : spaceId,
+        actor: { id: 'project-owner', role: 'owner' },
+        source: 'owner_settings',
+      });
     },
     readRoundRawEvidence: (payload) => projectManager.readRoundRawEvidence(payload),
     readLeaderFileSnippet: (relPath, opts) => projectManager.readLeaderFileSnippet(relPath, opts),
@@ -3405,6 +3471,7 @@ module.exports = {
   CAPABILITY_LABELS,
   KIND_LABELS,
   DEFAULT_LEADER_CONFIG,
+  LEADER_CLI_PROMPT,
   REVISION_PROJECT_HINT_TEXT,
   loadLeaderConfig,
   parseStrictJson,

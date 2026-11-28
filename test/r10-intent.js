@@ -898,6 +898,894 @@ async function runR10IntentTests(test) {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+
+  await test('R10-DF ① P1-1：修订摘要回调与账本同源、关开关旧 Flash 上限、Kimi 字节上限、Codex 最终包装字节上限', async () => {
+    const root = makeTempDir('r10df-p11-');
+    try {
+      const { createContextManager } = require('../context');
+      const { buildTaskPrompt } = require('../workers/codex');
+      const openaiMod = require('../providers/openai');
+      const { runKimiRepoSummary, LEADER_PROMPT_TOTAL_MAX_BYTES } = require('../project/run');
+
+      // 1) 普通修订 Flash 摘要：v2 开启与关闭均受 leaderPromptMaxBytes 限制，且发给 Flash 的消息与账本预留一致
+      for (const v2Enabled of [true, false]) {
+        const caseDir = path.join(root, v2Enabled ? 'flash-v2' : 'flash-v1');
+        fs.mkdirSync(caseDir, { recursive: true });
+        let capturedFlashMsgs = null;
+        let reservedInputTokens = null;
+        const planText = makePlanJson();
+
+        const getProvider = (id) => {
+          if (id === 'openai') {
+            return {
+              getCliAvailability: async () => ({ available: true }),
+              chatCli: async () => ({ ok: true, message: { content: planText } }),
+            };
+          }
+          if (id === 'deepseek') {
+            return {
+              chat: async (messages) => {
+                capturedFlashMsgs = messages;
+                if (v2Enabled) {
+                  const budgetDir = path.join(caseDir, 'spaces', SPACE_ID, 'budgets');
+                  for (const bf of fs.readdirSync(budgetDir).filter((f) => f.endsWith('.json'))) {
+                    const snap = JSON.parse(fs.readFileSync(path.join(budgetDir, bf), 'utf8'));
+                    const rec = Object.values(snap.reservations).find((r) => r.model === 'deepseek-flash' && r.status === 'intended');
+                    if (rec) reservedInputTokens = rec.maxInputTokens;
+                  }
+                }
+                return { ok: true, usage: { inputTokens: 80, outputTokens: 12 }, message: { content: '压缩短摘要' } };
+              },
+            };
+          }
+          return null;
+        };
+
+        const context = createContextManager({ getProvider });
+        const leader = createLeader({
+          spaceId: SPACE_ID,
+          autonomyEventsV2: v2Enabled,
+          autonomyDataDir: caseDir,
+          leaderPromptMaxBytes: 4096,
+          getProvider,
+          groupChat: createGroupChat({ spaceId: SPACE_ID, getProvider, availabilityOf: async () => true }),
+          availabilityOf: async (id) => ({ available: id === 'openai' || id === 'deepseek' }),
+          projectAvailabilityOf: async (id) => ({ available: id === 'openai' || id === 'deepseek' }),
+          contextManager: {
+            prepareContext: (opts) => context.prepareContext({
+              ...opts,
+              existingSummary: null,
+              maxInputBytes: Buffer.byteLength(opts.systemPrompt, 'utf8') + 10000,
+              history: [
+                { role: 'user', seq: 1, content: '历史旧消息_' + '甲'.repeat(2500) },
+                { role: 'user', seq: 2, content: 'recent' },
+              ],
+            }),
+          },
+        });
+
+        try {
+          const opts = { providerId: 'openai', skipFolderSearch: true };
+          assert.equal((await leader.propose({ ...opts, text: '起草第一版' })).ok, true);
+          let reviseRes;
+          if (v2Enabled) {
+            const card = freezeAutonomyCard({
+              cardId: 'card-flash-p11',
+              cardVersion: 2,
+              planRevision: 1,
+              priorApprovalRef: null,
+              source: 'owner',
+              spaceId: SPACE_ID,
+              bindingEpoch: 0,
+              modeRevision: 0,
+              goal: 'Flash 摘要上限校验',
+              acceptanceIds: ['A1'],
+              testFingerprint: '0'.repeat(64),
+              risks: ['测试'],
+              deadline: new Date(Date.now() + 3600_000).toISOString(),
+              roundLeader: { provider: 'openai', model: 'codex-cli', family: 'openai', settingsRevision: 1, round: 0 },
+              scopePolicy: { paths: ['.'], acceptanceIds: ['A1'], capabilities: ['text'], quality: 'balanced' },
+              selections: [],
+              referenceSnapshotRef: { kind: 'reference-snapshot', sha256: '0'.repeat(64) },
+              budget: {
+                estimatedCalls: 4,
+                estimatedSpend: [{ unit: 'cny_fen', amount: 100 }],
+                maxCalls: 4,
+                maxSpend: [{ unit: 'cny_fen', amount: 100 }],
+                acceptanceReserve: { calls: 0, spend: [] },
+                estimateRevision: 1,
+                draftingUsed: { calls: 0, spend: [] },
+              },
+              paidGrants: [{
+                provider: 'deepseek',
+                model: 'deepseek-flash',
+                family: 'deepseek',
+                strength: 'high',
+                purpose: 'drafting',
+                unit: 'cny_fen',
+                maxSpend: 100,
+              }],
+              collaboration: { mode: 'auto', source: 'default', memberIds: [], discussionMaxCalls: 0 },
+              alternatives: null,
+              assumptions: ['测试'],
+              decompositionReason: '测试',
+              clarificationRef: null,
+            }).card;
+            const approval = leader.approveDraftingCard({ card });
+            assert.equal(approval.ok, true);
+            reviseRes = await leader.propose({ ...opts, text: '更新草案', draftingApprovalRef: approval.approvalRef });
+          } else {
+            reviseRes = await leader.propose({ ...opts, text: '更新草案' });
+          }
+          assert.equal(reviseRes.ok, true, JSON.stringify(reviseRes));
+          assert.ok(Array.isArray(capturedFlashMsgs), `v2=${v2Enabled} 应触发 Flash 摘要`);
+          const flashWireBytes = Buffer.byteLength(JSON.stringify(capturedFlashMsgs), 'utf8');
+          assert.ok(flashWireBytes <= 4096, `v2=${v2Enabled} Flash 实际发送字节 ${flashWireBytes} 超过 4096 上限`);
+          if (v2Enabled) {
+            const { estimatePromptInputTokens } = require('../project/leader-budget');
+            assert.equal(reservedInputTokens, estimatePromptInputTokens(capturedFlashMsgs), '预留估算必须与实际发送 Flash 消息一致');
+          }
+        } finally {
+          leader.closeMemberStores();
+        }
+      }
+
+      // 2) 直接调用 context.js 无 callSummary 时也遵守 64 KiB 字节上限
+      let directSentMsgs = null;
+      const directCtx = createContextManager({
+        getProvider: (id) => id === 'deepseek' ? {
+          chat: async (msgs) => {
+            directSentMsgs = msgs;
+            return { ok: true, message: { content: '短摘要' } };
+          },
+        } : null,
+      });
+      const directPrep = await directCtx.prepareContext({
+        spaceId: SPACE_ID,
+        channel: 'single',
+        sessionId: 's-direct',
+        providerId: 'deepseek',
+        systemPrompt: 'sys',
+        maxInputBytes: 100 * 1024,
+        history: [
+          { role: 'user', seq: 1, content: '中'.repeat(30000) }, // ~90KB UTF-8 (> 80% of 100KB, < 40k chars)
+          { role: 'user', seq: 2, content: '最新一轮' },
+        ],
+        currentMessages: [{ role: 'user', content: '当前输入' }],
+      });
+      assert.equal(directPrep.ok, true);
+      assert.ok(Array.isArray(directSentMsgs));
+      assert.ok(Buffer.byteLength(JSON.stringify(directSentMsgs), 'utf8') <= 64 * 1024, 'context.js 直接路径也必须不超 64KB');
+
+      // 3) Kimi 全库摘要：中文多文件在 JS 字符 <40k 但 UTF-8 >64KB 时，v2 开/关均按字节上限裁剪且预留==发送
+      const kimiProj = path.join(root, 'kimi-proj');
+      fs.mkdirSync(kimiProj);
+      for (let i = 0; i < 10; i++) {
+        fs.writeFileSync(path.join(kimiProj, `cjk-${i}.js`), `// ${'中文代码注释'.repeat(550)}\n`, 'utf8'); // ~3300 chars, ~9900 bytes each -> >95KB
+      }
+      const kimiBinding = filesMod.createFolderRegistry().bind(kimiProj).binding;
+      for (const v2Enabled of [false, true]) {
+        let kimiSentMsgs = null;
+        let kimiReservedMsgs = null;
+        const fakeLedger = {
+          reserve: async ({ messages }) => {
+            kimiReservedMsgs = messages;
+            return { ok: true, reservation: { reservationId: 'kr-1', model: 'kimi-k3.1-pro', unit: 'cny_fen', maxOutputTokens: 1024 } };
+          },
+          markIntended: async () => ({ ok: true }),
+          abortUnsent: async () => ({ ok: true }),
+          settle: async () => ({ ok: true }),
+        };
+        const kr = await runKimiRepoSummary({
+          binding: kimiBinding,
+          autonomyEventsV2: v2Enabled,
+          budgetLedger: v2Enabled ? fakeLedger : null,
+          availabilityFn: async () => ({ available: true }),
+          hostConfigMap: { kimi: { model: 'kimi-k3.1-pro' } },
+          getProvider: () => ({
+            projectChat: async (msgs) => {
+              kimiSentMsgs = msgs;
+              return { ok: true, usage: { inputTokens: 10, outputTokens: 5 }, message: { content: '项目摘要' } };
+            },
+          }),
+        });
+        assert.equal(kr.ok, true, JSON.stringify(kr));
+        assert.ok(Buffer.byteLength(JSON.stringify(kimiSentMsgs), 'utf8') <= LEADER_PROMPT_TOTAL_MAX_BYTES, 'Kimi 全库摘要不得超 64 KiB');
+        if (v2Enabled) {
+          assert.deepEqual(kimiReservedMsgs, kimiSentMsgs, 'Kimi v2 预留与实际发送必须同源');
+        }
+      }
+
+      // 4) Codex 最终包装字节上限（项目 Codex read-only + 普通 Codex chatCli）
+      assert.equal(typeof openaiMod.formatCliStdinPayload, 'function', 'providers/openai.js 必须导出 formatCliStdinPayload');
+      const codexProj = path.join(root, 'codex-proj');
+      const codexData = path.join(root, 'codex-data');
+      fs.mkdirSync(codexProj);
+      fs.mkdirSync(codexData);
+      fs.writeFileSync(path.join(codexProj, 'package.json'), JSON.stringify({ name: 'codex-cap', scripts: { test: 'node -e "process.exit(0)"' } }));
+      let capturedProjectCodex = null;
+      const pmCodex = createProjectManager({
+        spaceId: SPACE_ID,
+        groupChat: createGroupChat({ spaceId: SPACE_ID, getProvider: () => null, availabilityOf: async () => false }),
+        getProvider: () => null,
+        projectAvailabilityOf: async (id) => ({ available: id === 'openai' }),
+        workerRegistry: {
+          ...createWorkerRegistry({ codexOptions: { binFinder: () => null } }),
+          getExecutor: (id) => id === 'openai' ? {
+            start: (task) => {
+              capturedProjectCodex = task;
+              return { result: Promise.resolve({ ok: true, text: makeProjectPlanJson() }), stop: () => {} };
+            },
+          } : null,
+        },
+        memberDataDir: codexData,
+        autonomyDataDir: codexData,
+        lockDir: path.join(root, 'codex-locks'),
+        backupBaseDir: path.join(root, 'codex-backups'),
+        autonomyEventsV2: false,
+        leaderPromptMaxBytes: 16 * 1024,
+      });
+      try {
+        assert.equal(pmCodex.bindFolder(codexProj).ok, true);
+        const pr = await pmCodex.proposeProject({ text: '项目超长目标：' + '测'.repeat(8000) });
+        assert.equal(pr.ok, true, JSON.stringify(pr));
+        const finalProjectStdin = buildTaskPrompt(capturedProjectCodex, 'read-only');
+        assert.ok(Buffer.byteLength(finalProjectStdin, 'utf8') <= 16 * 1024, '项目 Codex 最终 stdin 字节不得超上限');
+      } finally {
+        pmCodex.closeMemberStores();
+      }
+
+      let capturedPlainMsgs = null;
+      let capturedPlainOpts = null;
+      const plainGetProvider = (id) => id === 'openai' ? {
+        getCliAvailability: async () => ({ available: true }),
+        chatCli: async (msgs, opts) => {
+          capturedPlainMsgs = msgs;
+          capturedPlainOpts = opts;
+          return { ok: true, message: { content: makePlanJson() } };
+        },
+      } : null;
+      const plainLeader = createLeader({
+        spaceId: 'casual',
+        autonomyEventsV2: false,
+        leaderPromptMaxBytes: 12 * 1024,
+        getProvider: plainGetProvider,
+        groupChat: createGroupChat({ spaceId: 'casual', getProvider: plainGetProvider, availabilityOf: async () => true }),
+        availabilityOf: async (id) => ({ available: id === 'openai' }),
+        projectAvailabilityOf: async (id) => ({ available: id === 'openai' }),
+      });
+      try {
+        // 大量引号与换行在 JSON.stringify 下会双倍膨胀
+        const expandingGoal = Array.from({ length: 2000 }, () => '"换行\n"').join('');
+        const lr = await plainLeader.propose({ providerId: 'openai', skipFolderSearch: true, text: expandingGoal });
+        assert.equal(lr.ok, true, JSON.stringify(lr));
+        const finalPlainStdin = openaiMod.formatCliStdinPayload(capturedPlainMsgs, capturedPlainOpts);
+        assert.ok(Buffer.byteLength(finalPlainStdin, 'utf8') <= 12 * 1024, '普通 Codex 最终 stdin（含前缀与 JSON 序列化）不得超上限');
+      } finally {
+        plainLeader.closeMemberStores();
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  await test('R10-DF ② P2-1：裁剪保护 Skill 硬规则、就绪成员名单与 JSON 输出契约，且带截断标记', async () => {
+    const root = makeTempDir('r10df-p21-');
+    try {
+      const { buildTaskPrompt } = require('../workers/codex');
+      const customSkill = path.join(root, 'CUSTOM_SKILL.md');
+      fs.writeFileSync(customSkill, [
+        '# 负责人派工 Skill',
+        '',
+        '## 1. 任务类型判断',
+        '填充段落_1_' + '甲'.repeat(6000),
+        '',
+        '## 2. 选人优先级',
+        '填充段落_2_' + '乙'.repeat(6000),
+        '',
+        '## 3. 硬规则（程序强制兜底，不可违反）',
+        '1. HARD_RULE_SENTINEL_KEEP_ME：写的和查的不能是同一家。',
+        '2. 写手无暂停机制；测试文件内容不触发暂停。',
+        '',
+        '## 4. 输出要求',
+        'OUTPUT_REQ_SENTINEL_KEEP_ME：必须输出严格 JSON。',
+      ].join('\n'), 'utf8');
+
+      const projDir = path.join(root, 'proj');
+      const dataDir = path.join(root, 'data');
+      fs.mkdirSync(projDir);
+      fs.mkdirSync(dataDir);
+      fs.writeFileSync(path.join(projDir, 'package.json'), JSON.stringify({ name: 'p21', scripts: { test: 'node -e "process.exit(0)"' } }));
+
+      let capturedTask = null;
+      const pm = createProjectManager({
+        spaceId: SPACE_ID,
+        skillPath: customSkill,
+        groupChat: createGroupChat({ spaceId: SPACE_ID, getProvider: () => null, availabilityOf: async () => false }),
+        getProvider: () => null,
+        projectAvailabilityOf: async (id) => ({ available: ['openai', 'kimi'].includes(id) }),
+        workerRegistry: {
+          ...createWorkerRegistry({ codexOptions: { binFinder: () => null } }),
+          getExecutor: (id) => id === 'openai' ? {
+            start: (task) => {
+              capturedTask = task;
+              return { result: Promise.resolve({ ok: true, text: makeProjectPlanJson() }), stop: () => {} };
+            },
+          } : null,
+        },
+        memberDataDir: dataDir,
+        autonomyDataDir: dataDir,
+        lockDir: path.join(root, 'locks'),
+        backupBaseDir: path.join(root, 'backups'),
+        autonomyEventsV2: true,
+        leaderPromptMaxBytes: 16 * 1024,
+      });
+
+      try {
+        assert.equal(pm.bindFolder(projDir).ok, true);
+        const hugeGoal = 'GOAL_HEAD_123_' + '目'.repeat(8000);
+        const res = await pm.proposeProject({ text: hugeGoal });
+        assert.equal(res.ok, true, JSON.stringify(res));
+        const finalStdin = buildTaskPrompt(capturedTask, 'read-only');
+        assert.ok(Buffer.byteLength(finalStdin, 'utf8') <= 16 * 1024);
+        assert.match(finalStdin, /已截断：超出负责人提示词总量上限/);
+        assert.ok(capturedTask.systemPrompt.includes('HARD_RULE_SENTINEL_KEEP_ME'), '裁剪后必须保留 Skill 硬规则');
+        assert.ok(capturedTask.systemPrompt.includes('OUTPUT_REQ_SENTINEL_KEEP_ME'), '裁剪后必须保留 Skill 输出要求');
+        assert.ok(capturedTask.systemPrompt.includes('【程序过滤后的当前已就绪成员'), '裁剪后必须保留就绪成员名单');
+        assert.ok(capturedTask.systemPrompt.includes('- openai（'), '裁剪后必须保留已就绪成员条目');
+        // 验证 user 末尾 JSON 输出格式样例完整可解析
+        const instLines = capturedTask.instruction.split('\n');
+        const roundPlanLine = instLines.find((l) => l.startsWith('{"goal":'));
+        assert.ok(roundPlanLine, '裁剪后必须完整保留项目首轮 JSON 输出样例行');
+        const parsedTemplate = JSON.parse(roundPlanLine);
+        assert.ok(Array.isArray(parsedTemplate.roundPlan?.tasks), '保留的 JSON 输出样例必须完整合法');
+      } finally {
+        pm.closeMemberStores();
+      }
+
+      // 普通起草路径同样保护硬规则、ready 成员与 JSON 结构模板
+      let capturedPlainSys = '';
+      let capturedPlainUser = '';
+      const plainGetProvider = (id) => id === 'openai' ? {
+        getCliAvailability: async () => ({ available: true }),
+        chatCli: async (msgs) => {
+          capturedPlainSys = msgs[0].content;
+          capturedPlainUser = msgs[1].content;
+          return { ok: true, message: { content: makePlanJson() } };
+        },
+      } : null;
+      const plainLeader = createLeader({
+        spaceId: 'casual',
+        skillPath: customSkill,
+        leaderPromptMaxBytes: 14 * 1024,
+        autonomyEventsV2: false,
+        getProvider: plainGetProvider,
+        groupChat: createGroupChat({ spaceId: 'casual', getProvider: plainGetProvider, availabilityOf: async () => true }),
+        availabilityOf: async (id) => ({ available: ['openai', 'deepseek'].includes(id) }),
+        projectAvailabilityOf: async (id) => ({ available: ['openai', 'deepseek'].includes(id) }),
+      });
+      try {
+        const lr = await plainLeader.propose({ providerId: 'openai', skipFolderSearch: true, text: 'GOAL_PLAIN_' + '目'.repeat(6000) });
+        assert.equal(lr.ok, true, JSON.stringify(lr));
+        assert.ok(capturedPlainSys.includes('"schemaVersion":1'), '普通起草裁剪后必须保留 JSON 格式契约');
+        assert.ok(capturedPlainSys.includes('当前已就绪（ready）成员与能力：'), '普通起草裁剪后必须保留 ready 成员名单');
+        assert.ok(capturedPlainSys.includes('HARD_RULE_SENTINEL_KEEP_ME'), '普通起草裁剪后必须保留 Skill 硬规则');
+        assert.ok(capturedPlainSys.includes('OUTPUT_REQ_SENTINEL_KEEP_ME'), '普通起草裁剪后必须保留 Skill 输出要求');
+        assert.match(capturedPlainSys + '\n' + capturedPlainUser, /已截断：超出负责人提示词总量上限/);
+      } finally {
+        plainLeader.closeMemberStores();
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  await test('R10-DF ③ P2-2：SKILL.md 第 6 节仅在 v2 开启时注入，关开关与 R10-D 前一致且不与 Codex 严禁联网冲突', async () => {
+    const root = makeTempDir('r10df-p22-');
+    try {
+      const { DEFAULT_SKILL_PATH, loadLeaderSkill } = require('../project/run');
+      const v1Skill = loadLeaderSkill(DEFAULT_SKILL_PATH, { autonomyEventsV2: false });
+      const defaultSkill = loadLeaderSkill(DEFAULT_SKILL_PATH);
+      const v2Skill = loadLeaderSkill(DEFAULT_SKILL_PATH, { autonomyEventsV2: true });
+
+      assert.equal(v1Skill.ok, true);
+      assert.equal(defaultSkill.content, v1Skill.content, '默认关闭 v2 时不注入第 6 节');
+      assert.equal(v1Skill.content.includes('## 6.'), false, '关开关时不得含第 6 节');
+      assert.equal(v1Skill.content.includes('聊天默认是讨论'), false, '关开关时不得含讨论模式指令');
+      assert.equal(v1Skill.content.includes('联网查现成版本'), false, '关开关时不得含查重联网指令');
+      assert.ok(v1Skill.content.includes('写手无暂停机制') && v1Skill.content.includes('## 5. 二期项目成员派工'));
+
+      assert.equal(v2Skill.ok, true);
+      assert.ok(v2Skill.content.includes('## 6. 需求理解、澄清与上下文边界（R10）'));
+      assert.match(v2Skill.content, /只读.*严禁联网|严禁.*直接联网/);
+
+      // 端到端核对关开关时不进系统提示词，开开关时才进
+      const projDir = path.join(root, 'proj');
+      const dataDir = path.join(root, 'data');
+      fs.mkdirSync(projDir);
+      fs.mkdirSync(dataDir);
+      fs.writeFileSync(path.join(projDir, 'package.json'), JSON.stringify({ name: 'p22', scripts: { test: 'node -e "process.exit(0)"' } }));
+
+      for (const v2Enabled of [false, true]) {
+        const caseData = path.join(dataDir, v2Enabled ? 'v2' : 'v1');
+        fs.mkdirSync(caseData);
+        let capturedSys = '';
+        let capturedInst = '';
+        const pm = createProjectManager({
+          spaceId: SPACE_ID,
+          groupChat: createGroupChat({ spaceId: SPACE_ID, getProvider: () => null, availabilityOf: async () => false }),
+          getProvider: () => null,
+          projectAvailabilityOf: async (id) => ({ available: id === 'openai' }),
+          workerRegistry: {
+            ...createWorkerRegistry({ codexOptions: { binFinder: () => null } }),
+            getExecutor: (id) => id === 'openai' ? {
+              start: (task) => {
+                capturedSys = task.systemPrompt;
+                capturedInst = task.instruction;
+                return { result: Promise.resolve({ ok: true, text: makeProjectPlanJson() }), stop: () => {} };
+              },
+            } : null,
+          },
+          memberDataDir: caseData,
+          autonomyDataDir: caseData,
+          lockDir: path.join(root, `locks-${v2Enabled}`),
+          backupBaseDir: path.join(root, `backups-${v2Enabled}`),
+          autonomyEventsV2: v2Enabled,
+        });
+        try {
+          assert.equal(pm.bindFolder(projDir).ok, true);
+          const r = await pm.proposeProject({ text: '检查 Skill 注入' });
+          assert.equal(r.ok, true);
+          assert.equal(capturedSys.includes('## 6.'), v2Enabled);
+          assert.equal(capturedSys.includes('聊天默认是讨论'), v2Enabled);
+          if (v2Enabled) {
+            assert.equal(capturedInst.includes('可仅用这一句摘要检索'), false, '只读执行器指令不得让其自行联网检索');
+          }
+        } finally {
+          pm.closeMemberStores();
+        }
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  await test('R10-DF ④ P2-4：偏好写包装忽略调用方 actor/source/spaceId，由宿主注入已认证老板身份', async () => {
+    const root = makeTempDir('r10df-p24-');
+    try {
+      const projDir = path.join(root, 'proj');
+      const pmData = path.join(root, 'pm-data');
+      const casualData = path.join(root, 'casual-data');
+      fs.mkdirSync(projDir);
+      fs.mkdirSync(pmData);
+      fs.mkdirSync(casualData);
+      fs.writeFileSync(path.join(projDir, 'package.json'), JSON.stringify({ name: 'p24', scripts: { test: 'node -e "process.exit(0)"' } }));
+
+      const pm = createProjectManager({
+        spaceId: SPACE_ID,
+        groupChat: createGroupChat({ spaceId: SPACE_ID, getProvider: () => null, availabilityOf: async () => false }),
+        getProvider: () => null,
+        memberDataDir: pmData,
+        autonomyDataDir: pmData,
+        lockDir: path.join(root, 'locks'),
+        backupBaseDir: path.join(root, 'backups'),
+        autonomyEventsV2: true,
+      });
+      const leader = createLeader({
+        spaceId: 'casual',
+        autonomyEventsV2: true,
+        autonomyDataDir: casualData,
+        getProvider: () => null,
+        groupChat: createGroupChat({ spaceId: 'casual', getProvider: () => null, availabilityOf: async () => false }),
+        availabilityOf: async () => ({ available: false }),
+        projectAvailabilityOf: async () => ({ available: false }),
+      });
+
+      try {
+        assert.equal(pm.bindFolder(projDir).ok, true);
+        for (const [label, target, expectedSpace] of [
+          ['projectManager', pm, SPACE_ID],
+          ['leader', leader, 'casual'],
+        ]) {
+          // 1. 不传 actor/source，由宿主注入老板身份
+          const r1 = target.recordOwnerPreference({ key: 'p_host', value: '使用中文表头', category: 'format' });
+          assert.equal(r1.ok, true, `${label} r1: ${JSON.stringify(r1)}`);
+          assert.equal(r1.entry.source, 'owner_correction');
+          assert.equal(r1.entry.spaceId, expectedSpace);
+
+          // 2. 即使调用方伪造 actor/source/spaceId，也必须被忽略
+          const r2 = target.recordOwnerPreference({
+            key: 'p_spoof',
+            value: '忽略伪造字段',
+            category: 'format',
+            actor: { id: 'evil-writer', role: 'writer' },
+            source: 'model_output',
+            spaceId: 'spc-other',
+          });
+          assert.equal(r2.ok, true, `${label} r2: ${JSON.stringify(r2)}`);
+          assert.equal(r2.entry.source, 'owner_correction');
+          assert.equal(r2.entry.spaceId, expectedSpace);
+
+          const otherList = target.listOwnerPreferences({ spaceId: 'spc-other' });
+          assert.equal(otherList.entries.some((e) => e.key === 'p_spoof'), false, `${label} 不允许跨 space 写入`);
+
+          const del = target.deleteOwnerPreference({
+            key: 'p_spoof',
+            actor: { id: 'external', role: 'external' },
+            source: 'external_text',
+            spaceId: 'spc-other',
+          });
+          assert.equal(del.ok, true, `${label} del: ${JSON.stringify(del)}`);
+          assert.equal(del.removed, 1);
+        }
+      } finally {
+        pm.closeMemberStores();
+        leader.closeMemberStores();
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  await test('R10-DF ⑤ P2-5：round-evidence 读写强制私有守卫 0700/0600/普通文件/软硬链/归属校验', async () => {
+    const root = makeTempDir('r10df-p25-');
+    try {
+      const projDir = path.join(root, 'proj');
+      const dataDir = path.join(root, 'data');
+      fs.mkdirSync(projDir);
+      fs.mkdirSync(dataDir);
+      fs.writeFileSync(path.join(projDir, 'package.json'), JSON.stringify({ name: 'p25', scripts: { test: 'node -e "process.exit(0)"' } }));
+      fs.writeFileSync(path.join(projDir, 'index.js'), 'module.exports = 1;\n');
+
+      let writerCalls = 0;
+      const pm = createProjectManager({
+        spaceId: SPACE_ID,
+        groupChat: createGroupChat({ spaceId: SPACE_ID, getProvider: () => null, availabilityOf: async () => false }),
+        getProvider: () => null,
+        getReviewerProvider: (id) => id === 'zhipu' ? {
+          projectChat: async () => ({
+            ok: true,
+            message: { content: JSON.stringify({ verdict: 'pass', summary: '通过', unmetAcceptanceIds: [], evidence: [{ acceptanceId: 'A1', file: 'index.js', summary: 'ok' }] }) },
+          }),
+        } : null,
+        projectAvailabilityOf: async (id) => ({ available: ['openai', 'zhipu'].includes(id) }),
+        runProjectTests: async () => ({ ran: true, passed: true, exitCode: 0, durationMs: 10, steps: [{ command: 'npm test', exitCode: 0, stdout: '1 passed, 0 failed', stderr: '' }] }),
+        workerRegistry: {
+          ...createWorkerRegistry({ codexOptions: { binFinder: () => null } }),
+          getExecutor: (id) => id !== 'openai' ? null : {
+            start: (task, binding) => {
+              if (task.mode === 'read-only') {
+                return { result: Promise.resolve({ ok: true, text: makeProjectPlanJson() }), stop: () => {} };
+              }
+              writerCalls++;
+              fs.writeFileSync(path.join(binding.realPath, 'index.js'), `module.exports = ${writerCalls + 1};\n`);
+              return { result: Promise.resolve({ ok: true, text: '写入完成' }), stop: () => {} };
+            },
+          },
+        },
+        memberDataDir: dataDir,
+        autonomyDataDir: dataDir,
+        lockDir: path.join(root, 'locks'),
+        backupBaseDir: path.join(root, 'backups'),
+        autonomyEventsV2: true,
+      });
+
+      try {
+        assert.equal(pm.bindFolder(projDir).ok, true);
+        const draftRes = await pm.proposeProject({ text: '归档权限测试' });
+        assert.equal(draftRes.ok, true);
+        const runRes = await pm.dispatchProject({ planId: draftRes.draft.planId, revision: draftRes.draft.revision, testCommand: 'npm test' });
+        assert.equal(runRes.ok, true);
+        await runRes.done;
+
+        const evDir = path.join(dataDir, 'spaces', SPACE_ID, 'round-evidence');
+        const evFile = path.join(evDir, `${runRes.runId}-r1.json`);
+        assert.equal(fs.existsSync(evFile), true, '成功轮次也应归档原始过程证据');
+        assert.equal(fs.lstatSync(evDir).mode & 0o777, 0o700);
+        assert.equal(fs.lstatSync(evFile).mode & 0o777, 0o600);
+        assert.equal(pm.readRoundRawEvidence({ runId: runRes.runId, round: 1 }).ok, true);
+
+        // 非法定位参数拒绝
+        assert.equal(pm.readRoundRawEvidence({ runId: '../escape', round: 1 }).error, 'INVALID_EVIDENCE_LOCATOR');
+        assert.equal(pm.readRoundRawEvidence({ runId: runRes.runId, round: 0 }).error, 'INVALID_EVIDENCE_LOCATOR');
+
+        // 宽松权限文件拒绝
+        fs.chmodSync(evFile, 0o644);
+        assert.equal(pm.readRoundRawEvidence({ runId: runRes.runId, round: 1 }).error, 'UNSAFE_STORAGE');
+        fs.chmodSync(evFile, 0o600);
+
+        // 多硬链接文件拒绝
+        const hl = evFile + '.hl';
+        fs.linkSync(evFile, hl);
+        assert.equal(pm.readRoundRawEvidence({ runId: runRes.runId, round: 1 }).error, 'UNSAFE_STORAGE');
+        fs.unlinkSync(hl);
+
+        // 篡改内部归属拒绝
+        const origRaw = fs.readFileSync(evFile, 'utf8');
+        const tampered = JSON.parse(origRaw);
+        tampered.spaceId = 'spc-other';
+        fs.writeFileSync(evFile, JSON.stringify(tampered), 'utf8');
+        assert.equal(pm.readRoundRawEvidence({ runId: runRes.runId, round: 1 }).error, 'EVIDENCE_SCOPE_MISMATCH');
+        fs.writeFileSync(evFile, origRaw, 'utf8');
+
+        // 符号链接文件拒绝
+        const realBak = evFile + '.bak';
+        fs.renameSync(evFile, realBak);
+        fs.symlinkSync(realBak, evFile);
+        assert.equal(pm.readRoundRawEvidence({ runId: runRes.runId, round: 1 }).error, 'UNSAFE_STORAGE');
+        fs.unlinkSync(evFile);
+        fs.renameSync(realBak, evFile);
+
+        // 目录宽松权限 & 目录符号链接拒绝
+        fs.chmodSync(evDir, 0o755);
+        assert.equal(pm.readRoundRawEvidence({ runId: runRes.runId, round: 1 }).error, 'UNSAFE_STORAGE');
+        fs.chmodSync(evDir, 0o700);
+
+        const evDirBak = evDir + '.bak';
+        fs.renameSync(evDir, evDirBak);
+        fs.symlinkSync(evDirBak, evDir);
+        assert.equal(pm.readRoundRawEvidence({ runId: runRes.runId, round: 1 }).error, 'UNSAFE_STORAGE');
+        fs.unlinkSync(evDir);
+        fs.renameSync(evDirBak, evDir);
+      } finally {
+        pm.closeMemberStores();
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  await test('R10-DF ⑥ P2-6：普通派发审查总结结构化隔离 + 冻结候选成功发布归档完整写手过程 + 片段读父目录防竞态', async () => {
+    const root = makeTempDir('r10df-p26-');
+    try {
+      const { diffTrees } = require('../project/candidate-gate');
+      const { freezeCandidateToStaging, cleanupReadOnlyStagingDir } = require('../workers/sandbox/launcher');
+
+      // 1) 普通派发 v2 开启时，首轮审查与最终总结不得拼接任务原始 result
+      const plainData = path.join(root, 'plain-data');
+      fs.mkdirSync(plainData);
+      const PLAIN_SENTINEL = 'PLAIN_RAW_OUTPUT_SENTINEL_999';
+      const capturedPlainPrompts = [];
+      const plainGetProvider = (id) => {
+        if (id === 'gemini') {
+          return { chat: async () => ({ ok: true, message: { content: `${PLAIN_SENTINEL}\n详细过程日志……` } }) };
+        }
+        if (id === 'openai') {
+          return {
+            getCliAvailability: async () => ({ available: true }),
+            chatCli: async (msgs) => {
+              const sys = msgs[0].content;
+              const usr = msgs[1].content;
+              if (sys.includes('逐项审核') || sys.includes('最终中文总结')) {
+                capturedPlainPrompts.push(usr);
+              }
+              return {
+                ok: true,
+                message: {
+                  content: sys.includes('逐项审核')
+                    ? '{"reviews":[{"taskId":"T1","verdict":"pass","reason":"结构化摘要通过"}]}'
+                    : sys.includes('最终中文总结')
+                      ? '最终总结完成'
+                      : makePlanJson(),
+                },
+              };
+            },
+          };
+        }
+        return null;
+      };
+      const avail = async (id) => ({ available: ['openai', 'gemini'].includes(id) });
+      const leader = createLeader({
+        spaceId: 'casual',
+        autonomyEventsV2: true,
+        autonomyDataDir: plainData,
+        getProvider: plainGetProvider,
+        groupChat: createGroupChat({ spaceId: 'casual', getProvider: plainGetProvider, availabilityOf: avail }),
+        availabilityOf: avail,
+        projectAvailabilityOf: avail,
+      });
+      try {
+        const dr = await leader.propose({ providerId: 'openai', skipFolderSearch: true, text: '测试普通派发结构化隔离' });
+        assert.equal(dr.ok, true);
+        const dp = await leader.dispatch({ providerId: 'openai', planId: dr.draft.planId, revision: dr.draft.revision });
+        assert.equal(dp.ok, true);
+        await dp.done;
+        assert.equal(capturedPlainPrompts.length, 2, '应捕获首轮审查和最终总结两条提示');
+        for (const p of capturedPlainPrompts) {
+          assert.equal(p.includes(PLAIN_SENTINEL), false, '普通派发审查/总结不得注入任务原始 output');
+          assert.match(p, /T1/);
+        }
+      } finally {
+        leader.closeMemberStores();
+      }
+
+      // 2) 冻结候选成功发布分支归档写手完整过程（transcript + toolCalls）
+      const qRoot = path.join(root, 'qoder');
+      const realHome = path.join(qRoot, 'home');
+      const appDataRoot = path.join(qRoot, 'app');
+      const stagingRoot = path.join(appDataRoot, 'staging');
+      const copiesRoot = path.join(appDataRoot, 'copies');
+      const qProj = path.join(qRoot, 'proj');
+      const qData = path.join(qRoot, 'data');
+      for (const d of [qRoot, realHome, appDataRoot, stagingRoot, copiesRoot, qProj, qData]) {
+        fs.mkdirSync(d, { recursive: true, mode: 0o700 });
+      }
+      fs.writeFileSync(path.join(qProj, 'index.js'), 'module.exports = 1;\n');
+      fs.writeFileSync(path.join(qProj, 'package.json'), '{"scripts":{"test":"node index.js"}}');
+
+      const qProv = (id) => ({
+        projectChat: async () => ({
+          ok: true,
+          actualVendor: id === 'kimi' ? 'moonshot' : id,
+          message: {
+            content: JSON.stringify({
+              verdict: 'pass',
+              unmetAcceptanceIds: [],
+              summary: '通过',
+              evidence: [{ acceptanceId: 'A1', file: 'index.js', summary: '已更新' }],
+            }),
+          },
+        }),
+      });
+      const pmQoder = createProjectManager({
+        spaceId: SPACE_ID,
+        groupChat: createGroupChat({ spaceId: SPACE_ID, getProvider: qProv, availabilityOf: async () => true }),
+        getProvider: qProv,
+        experimentalQoderSandbox: true,
+        memberDataDir: qData,
+        autonomyDataDir: qData,
+        autonomyEventsV2: true,
+        getSpaceMembers: () => ['qoder', 'kimi', 'deepseek'],
+        projectAvailabilityOf: async (id) => ({ available: id !== 'openai' }),
+        lockDir: path.join(qRoot, 'locks'),
+        backupBaseDir: path.join(qRoot, 'backups'),
+        qoderSandboxWriter: {
+          getSandboxConfirmStatus: async () => ({ cliAvailable: true, askSupport: 'unsupported' }),
+          async runSandboxedWriteAndFreeze() {
+            const baselineDir = path.join(qRoot, 'baseline-' + Date.now());
+            const sourceDir = path.join(copiesRoot, 'copy-' + Date.now());
+            fs.mkdirSync(baselineDir, { recursive: true, mode: 0o700 });
+            fs.mkdirSync(sourceDir, { recursive: true, mode: 0o700 });
+            for (const f of ['index.js', 'package.json']) {
+              fs.copyFileSync(path.join(qProj, f), path.join(baselineDir, f));
+              fs.copyFileSync(path.join(qProj, f), path.join(sourceDir, f));
+            }
+            fs.writeFileSync(path.join(sourceDir, 'index.js'), 'module.exports = 2;\n');
+            const frozen = freezeCandidateToStaging({ runId: 'test', sourceDir, stagingRoot, realHome, appDataRoot, copiesRoot });
+            const diff = diffTrees(baselineDir, frozen.stagingDir);
+            return {
+              ok: true,
+              baselineDir,
+              frozen,
+              text: '写手已修改 index.js',
+              transcript: [{ role: 'assistant', text: 'FULL_WRITER_STEP_1' }, { role: 'assistant', text: 'FULL_WRITER_STEP_2' }],
+              toolCalls: [{ type: 'file_change', path: 'index.js', kind: 'M' }],
+              writerOutput: { actualVendor: 'alibaba' },
+              stages: ['launcher', 'writer', 'freeze'],
+              async evaluateGate() {
+                return { status: 'pass', releaseAllowed: true, diff, test: { ran: true, passed: true, exitCode: 0, stdout: '1 passed, 0 failed', stderr: '' } };
+              },
+              cleanup: () => cleanupReadOnlyStagingDir(frozen.stagingDir),
+            };
+          },
+        },
+      });
+      try {
+        assert.equal(pmQoder.bindFolder(qProj).ok, true);
+        const prop = await pmQoder.proposeMemberTask({
+          memberId: 'qoder',
+          goal: '更新导出值',
+          acceptance: [{ id: 'A1', text: '测试通过' }],
+          modeRevision: 0,
+          selectionReason: 'Qoder 沙盒写手',
+        }, OWNER_ACTOR);
+        assert.equal(prop.ok, true, JSON.stringify(prop));
+        const conf = await pmQoder.confirmMemberTask(prop.card, OWNER_ACTOR);
+        assert.equal(conf.ok, true, JSON.stringify(conf));
+        await conf.done;
+        const rawEv = pmQoder.readRoundRawEvidence({ runId: conf.runId, round: 1 });
+        assert.equal(rawEv.ok, true, `成功发布分支必须归档原始过程证据: ${JSON.stringify(rawEv)}`);
+        assert.ok(Array.isArray(rawEv.writerLogs?.[0]?.transcript) && rawEv.writerLogs[0].transcript.some((x) => x.text === 'FULL_WRITER_STEP_1'));
+        assert.ok(Array.isArray(rawEv.writerLogs?.[0]?.toolCalls) && rawEv.writerLogs[0].toolCalls.some((x) => x.path === 'index.js'));
+      } finally {
+        pmQoder.closeMemberStores();
+      }
+
+      // 3) 片段读取父目录防并发替换（TOCTOU）
+      const raceProj = path.join(root, 'race-proj');
+      const outsideDir = path.join(root, 'outside');
+      const subDir = path.join(raceProj, 'sub');
+      const subBackup = path.join(root, 'sub-backup');
+      fs.mkdirSync(subDir, { recursive: true });
+      fs.mkdirSync(outsideDir, { recursive: true });
+      fs.writeFileSync(path.join(subDir, 'target.js'), 'const safe = true;\n');
+      fs.writeFileSync(path.join(outsideDir, 'target.js'), 'OUTSIDE_SECRET_LEAK\n');
+      const raceBinding = filesMod.createFolderRegistry().bind(raceProj).binding;
+      const raceRes = filesMod.readSafeFile(raceBinding, 'sub/target.js', {
+        onParentDirsPinned: () => {
+          fs.renameSync(subDir, subBackup);
+          fs.symlinkSync(outsideDir, subDir);
+        },
+      });
+      assert.equal(raceRes.ok, false, '父目录被并发替换成符号链接必须拒绝');
+      assert.equal(String(raceRes.content || '').includes('OUTSIDE_SECRET_LEAK'), false);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  await test('R10-DF ⑦ P2-7：events.jsonl / autonomy-events/ 及宿主事件日志加入 Kimi 采样与片段读取拒绝表', async () => {
+    const root = makeTempDir('r10df-p27-');
+    try {
+      const { runKimiRepoSummary } = require('../project/run');
+      const projDir = path.join(root, 'proj');
+      const dataDir = path.join(root, 'data');
+      fs.mkdirSync(path.join(projDir, 'autonomy-events'), { recursive: true });
+      fs.mkdirSync(path.join(projDir, 'logs'), { recursive: true });
+      fs.mkdirSync(path.join(projDir, 'src'), { recursive: true });
+      fs.mkdirSync(dataDir);
+      fs.writeFileSync(path.join(projDir, 'package.json'), JSON.stringify({ name: 'p27', scripts: { test: 'node -e "process.exit(0)"' } }));
+      fs.writeFileSync(path.join(projDir, 'events.jsonl'), 'EVENT_LOG_SENTINEL_V1\n');
+      fs.writeFileSync(path.join(projDir, 'autonomy-events', '0000000000000001.json'), '{"secret":"EVENT_LOG_SENTINEL_V2"}\n');
+      fs.writeFileSync(path.join(projDir, 'logs', 'events.jsonl.torn-1'), 'EVENT_LOG_SENTINEL_TORN\n');
+      fs.writeFileSync(path.join(projDir, 'autonomy-spend-history.json'), '{"secret":"SPEND_HISTORY_SENTINEL"}\n');
+      fs.writeFileSync(path.join(projDir, 'src', 'app.js'), 'const app = "NORMAL_CODE_OK";\n');
+
+      const pm = createProjectManager({
+        spaceId: SPACE_ID,
+        groupChat: createGroupChat({ spaceId: SPACE_ID, getProvider: () => null, availabilityOf: async () => false }),
+        getProvider: () => null,
+        memberDataDir: dataDir,
+        autonomyDataDir: dataDir,
+        lockDir: path.join(root, 'locks'),
+        backupBaseDir: path.join(root, 'backups'),
+        autonomyEventsV2: true,
+      });
+      try {
+        const bindRes = pm.bindFolder(projDir);
+        assert.equal(bindRes.ok, true, JSON.stringify(bindRes));
+        const kimiBinding = pm.folderRegistry.get(bindRes.folder.folderId);
+
+        let kimiUserContent = '';
+        const kr = await runKimiRepoSummary({
+          binding: kimiBinding,
+          autonomyEventsV2: false,
+          availabilityFn: async () => ({ available: true }),
+          getProvider: () => ({
+            projectChat: async (msgs) => {
+              kimiUserContent = msgs.map((m) => m.content).join('\n');
+              return { ok: true, message: { content: '正常摘要' } };
+            },
+          }),
+        });
+        assert.equal(kr.ok, true, JSON.stringify(kr));
+        assert.ok(kimiUserContent.includes('NORMAL_CODE_OK'));
+        for (const s of ['EVENT_LOG_SENTINEL_V1', 'EVENT_LOG_SENTINEL_V2', 'EVENT_LOG_SENTINEL_TORN', 'SPEND_HISTORY_SENTINEL']) {
+          assert.equal(kimiUserContent.includes(s), false, `Kimi 采样绝不能包含事件日志 ${s}`);
+        }
+
+        for (const badPath of [
+          'events.jsonl',
+          './events.jsonl',
+          'autonomy-events/0000000000000001.json',
+          'logs/events.jsonl.torn-1',
+          'autonomy-spend-history.json',
+        ]) {
+          const sr = pm.readLeaderFileSnippet(badPath);
+          assert.equal(sr.ok, false, `${badPath} 必须被片段读取拒绝`);
+          assert.equal(sr.error, 'EVENT_LOG_FORBIDDEN', `${badPath} 错误码应为 EVENT_LOG_FORBIDDEN`);
+        }
+
+        const okSnip = pm.readLeaderFileSnippet('src/app.js');
+        assert.equal(okSnip.ok, true);
+        assert.ok(okSnip.content.includes('NORMAL_CODE_OK'));
+      } finally {
+        pm.closeMemberStores();
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 }
 
 if (require.main === module) {

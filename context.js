@@ -22,6 +22,39 @@ function utf8Bytes(str) {
   return Buffer.byteLength(str, 'utf8');
 }
 
+function truncateUtf8Bytes(str, maxBytes) {
+  const s = String(str ?? '');
+  if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) return '';
+  if (utf8Bytes(s) <= maxBytes) return s;
+  let end = 0;
+  let used = 0;
+  for (const ch of s) {
+    const cb = Buffer.byteLength(ch, 'utf8');
+    if (used + cb > maxBytes) break;
+    used += cb;
+    end += ch.length;
+  }
+  return s.slice(0, end);
+}
+
+function enforceSummaryMessagesByteLimit(messages, maxBytes = 64 * 1024) {
+  const limit = Number.isSafeInteger(maxBytes) && maxBytes > 0 ? maxBytes : 64 * 1024;
+  const list = Array.isArray(messages) ? messages.map((m) => ({ ...m })) : [];
+  if (utf8Bytes(JSON.stringify(list)) <= limit) return list;
+  const marker = '\n[已截断：超出摘要输入上限]';
+  const targetIdx = list.length > 1 ? list.length - 1 : 0;
+  for (let pass = 0; pass < 8; pass++) {
+    const curBytes = utf8Bytes(JSON.stringify(list));
+    if (curBytes <= limit) break;
+    const excess = curBytes - limit;
+    const curContent = String(list[targetIdx].content ?? '');
+    const curContentBytes = utf8Bytes(curContent);
+    const keepBytes = Math.max(0, curContentBytes - Math.max(16, Math.ceil(excess * 1.1)) - utf8Bytes(marker));
+    list[targetIdx].content = keepBytes > 0 ? truncateUtf8Bytes(curContent, keepBytes) + marker : truncateUtf8Bytes(curContent, Math.max(0, curContentBytes - excess));
+  }
+  return list;
+}
+
 // P2-9: 统一 token 估算（中文/全角按约 1.5 字符/token，ASCII 按约 4 字符/token，留可调系数）
 function estimateTextTokens(str, opts = {}) {
   if (typeof str !== 'string' || !str) return 0;
@@ -195,7 +228,14 @@ function createContextManager(deps = {}) {
   // 同前缀并发压缩去重：key = `${spaceId}:${channel}:${sessionId}:${targetThroughSeq}`
   const inFlightSummaries = new Map();
 
-  async function runDeepSeekSummarize({ prevSummaryText, turnsToCompress, maxSummaryChars = 1200, signal = null, callSummary }) {
+  async function runDeepSeekSummarize({
+    prevSummaryText,
+    turnsToCompress,
+    maxSummaryChars = 1200,
+    maxSummaryInputBytes = 64 * 1024,
+    signal = null,
+    callSummary,
+  }) {
     const bodyText = formatTurnsForCompression(turnsToCompress);
     if (!bodyText.trim()) {
       return { ok: false, error: 'EMPTY_INPUT' };
@@ -243,9 +283,17 @@ function createContextManager(deps = {}) {
       const options = {
         mode: 'chat', model: SUMMARY_MODEL, thinking: { type: 'disabled' }, maxTokens: 1024, timeoutMs, signal,
       };
+      const boundedDefaultMessages = enforceSummaryMessagesByteLimit(messages, maxSummaryInputBytes);
       const res = callSummary
-        ? await callSummary(messages, options, maxTokens => ds.chat(messages, { ...options, maxTokens }))
-        : await ds.chat(messages, options);
+        ? await callSummary(
+            messages,
+            options,
+            (maxTokens, overrideMessages) => ds.chat(
+              Array.isArray(overrideMessages) ? overrideMessages : boundedDefaultMessages,
+              { ...options, maxTokens }
+            )
+          )
+        : await ds.chat(boundedDefaultMessages, options);
       if (!res || !res.ok) {
         return { ok: false, error: (res && res.error) || 'SUMMARY_FAILED', detail: sanitizeErrorDetail(res && res.detail) };
       }
@@ -264,6 +312,7 @@ function createContextManager(deps = {}) {
     prevSummary,
     turnsToCompress,
     maxSummaryBytes,
+    maxSummaryInputBytes,
     signal,
     callSummary,
   }) {
@@ -287,6 +336,7 @@ function createContextManager(deps = {}) {
             prevSummaryText: runningSummary,
             turnsToCompress: batch,
             maxSummaryChars: Math.max(200, Math.floor(maxSummaryBytes / 3)),
+            maxSummaryInputBytes,
             signal,
             callSummary,
           });
@@ -356,6 +406,7 @@ function createContextManager(deps = {}) {
     reserveOutputBytes = DEFAULT_RESERVE_OUTPUT_BYTES,
     maxInputBytes = null,
     maxInputTokens = null,
+    maxSummaryInputBytes = 64 * 1024,
     tokenEstimatorOptions = null,
     allowSummary = true,
     callSummary = null,
@@ -474,6 +525,7 @@ function createContextManager(deps = {}) {
           prevSummary: activeSummary,
           turnsToCompress: toCompress,
           maxSummaryBytes,
+          maxSummaryInputBytes,
           signal,
           callSummary,
         });

@@ -1499,6 +1499,8 @@ function createCodexWorker({
     let latestUsage = null;
     let webSearchCount = 0;
     const changedHints = [];
+    const transcript = [];
+    const toolCalls = [];
 
     timer = setTimeout(async () => {
       if (settled) return;
@@ -1515,6 +1517,8 @@ function createCodexWorker({
         text: lastText,
         usage: latestUsage,
         changedHints,
+        transcript,
+        toolCalls,
       });
     }, timeoutMs);
 
@@ -1544,19 +1548,37 @@ function createCodexWorker({
       } else if (ev.type === 'item.completed' && ev.item) {
         if (ev.item.type === 'agent_message' && typeof ev.item.text === 'string') {
           lastText = ev.item.text;
+          if (transcript.length < 200) {
+            transcript.push({ role: 'assistant', text: ev.item.text });
+          }
           const clean = sanitizeErrorDetail(ev.item.text).slice(0, MAX_OUTPUT_EVENT_LEN);
           pushEvent({ type: 'output', text: ev.item.text.slice(0, MAX_OUTPUT_EVENT_LEN), sanitizedPreview: clean });
         } else if (ev.item.type === 'file_change' && Array.isArray(ev.item.changes)) {
+          const mappedChanges = [];
           for (const ch of ev.item.changes) {
             const rel = toRelProjectPath(folder.realPath, ch && ch.path);
             if (!rel) continue;
             const kind = normalizeChangeKind(ch && ch.kind);
             const hint = { path: rel, kind };
             changedHints.push(hint);
+            mappedChanges.push(hint);
             pushEvent({ type: 'changed', ...hint });
           }
-        } else if (ev.item.type === 'web_search') {
-          webSearchCount += 1;
+          if (toolCalls.length < 200) {
+            toolCalls.push({ type: 'file_change', changes: mappedChanges });
+          }
+        } else {
+          if (ev.item.type === 'web_search') {
+            webSearchCount += 1;
+          }
+          if (toolCalls.length < 200) {
+            toolCalls.push({
+              type: String(ev.item.type || 'tool'),
+              ...(ev.item.command ? { command: sanitizeErrorDetail(String(ev.item.command)).slice(0, 500) } : {}),
+              ...(ev.item.name ? { name: String(ev.item.name) } : {}),
+              ...(ev.item.status ? { status: String(ev.item.status) } : {}),
+            });
+          }
         }
       }
     });
@@ -1564,13 +1586,27 @@ function createCodexWorker({
     if (child.stdin) {
       child.stdin.on('error', () => {});
       try {
-        child.stdin.write(
-          buildTaskPrompt(task, mode, {
-            webSearchEnabled: writerWebSearchEnabled,
-            selfTestEnabled: writerSelfTestEnabled,
-            packageInstallEnabled: writerPackageInstallEnabled,
-          })
-        );
+        let promptPayload = buildTaskPrompt(task, mode, {
+          webSearchEnabled: writerWebSearchEnabled,
+          selfTestEnabled: writerSelfTestEnabled,
+          packageInstallEnabled: writerPackageInstallEnabled,
+        });
+        if (mode === 'read-only' && Number.isSafeInteger(task.maxPromptBytes) && task.maxPromptBytes > 0) {
+          if (Buffer.byteLength(promptPayload, 'utf8') > task.maxPromptBytes) {
+            const marker = '\n[已截断：超出负责人提示词总量上限]';
+            const budget = Math.max(0, task.maxPromptBytes - Buffer.byteLength(marker, 'utf8'));
+            let end = 0;
+            let used = 0;
+            for (const ch of promptPayload) {
+              const cb = Buffer.byteLength(ch, 'utf8');
+              if (used + cb > budget) break;
+              used += cb;
+              end += ch.length;
+            }
+            promptPayload = promptPayload.slice(0, end) + (budget > 0 ? marker : '');
+          }
+        }
+        child.stdin.write(promptPayload);
         child.stdin.end();
       } catch (_) {}
     }
@@ -1600,6 +1636,8 @@ function createCodexWorker({
         text: lastText,
         usage: latestUsage,
         changedHints,
+        transcript,
+        toolCalls,
       });
     });
 
@@ -1624,6 +1662,8 @@ function createCodexWorker({
           text: lastText,
           usage: latestUsage,
           changedHints,
+          transcript,
+          toolCalls,
         });
         return;
       }
@@ -1637,6 +1677,8 @@ function createCodexWorker({
           text: lastText,
           usage: latestUsage,
           changedHints,
+          transcript,
+          toolCalls,
         });
         return;
       }
@@ -1650,6 +1692,8 @@ function createCodexWorker({
           text: lastText,
           usage: latestUsage,
           changedHints,
+          transcript,
+          toolCalls,
         });
         return;
       }
@@ -1663,6 +1707,8 @@ function createCodexWorker({
           text: lastText,
           usage: latestUsage,
           changedHints,
+          transcript,
+          toolCalls,
         });
         return;
       }
@@ -1676,6 +1722,8 @@ function createCodexWorker({
         usage: latestUsage,
         changedHints,
         webSearchCount,
+        transcript,
+        toolCalls,
       });
     });
 

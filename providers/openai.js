@@ -633,15 +633,9 @@ function chatCli(messages, options = {}) {
     // stdin = 固定提示 + 每条消息一行 JSON {role, content}，写完关闭（§CLI）。
     // CLI 提前退出时写管道会触发 EPIPE；不接住这个 error 会炸掉主进程。
     child.stdin.on('error', () => {});
-    const promptHeader = typeof options.cliPrompt === 'string' && options.cliPrompt
-      ? options.cliPrompt
-      : (isWeb ? WEB_PROMPT : FIXED_PROMPT);
-    const lines = [promptHeader, ''];
-    for (const m of messages) {
-      lines.push(JSON.stringify({ role: m.role, content: m.content }));
-    }
+    const stdinPayload = formatCliStdinPayload(messages, options);
     try {
-      child.stdin.write(lines.join('\n') + '\n');
+      child.stdin.write(stdinPayload);
       child.stdin.end();
     } catch (_) {}
 
@@ -712,6 +706,18 @@ function chatCli(messages, options = {}) {
   });
 }
 
+function formatCliStdinPayload(messages, options = {}) {
+  const isWeb = options && options.mode === 'web';
+  const promptHeader = typeof options?.cliPrompt === 'string' && options.cliPrompt
+    ? options.cliPrompt
+    : (isWeb ? WEB_PROMPT : FIXED_PROMPT);
+  const lines = [promptHeader, ''];
+  for (const m of Array.isArray(messages) ? messages : []) {
+    lines.push(JSON.stringify({ role: m?.role, content: m?.content }));
+  }
+  return lines.join('\n') + '\n';
+}
+
 async function chat(messages, options = {}) {
   if (options.mode === 'web') return chatCli(messages, options);
   if (transport() === 'api') return apiChat(messages, options);
@@ -720,6 +726,9 @@ async function chat(messages, options = {}) {
 
 module.exports = {
   formatCodexServiceError,
+  formatCliStdinPayload,
+  FIXED_PROMPT,
+  WEB_PROMPT,
   id: ID,
   label: LABEL,
   keyEnv: KEY_ENV,

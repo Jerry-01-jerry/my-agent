@@ -8,6 +8,8 @@ const crypto = require('crypto');
 const APP_ROOT = fs.realpathSync(path.resolve(__dirname, '..'));
 const IS_MAC = process.platform === 'darwin';
 const O_NOFOLLOW = typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0;
+const O_DIRECTORY = typeof fs.constants.O_DIRECTORY === 'number' ? fs.constants.O_DIRECTORY : 0;
+const O_NONBLOCK = typeof fs.constants.O_NONBLOCK === 'number' ? fs.constants.O_NONBLOCK : 0;
 
 const MANAGED_START = '<!-- MY-AGENT:PROJECT:START -->';
 const MANAGED_END = '<!-- MY-AGENT:PROJECT:END -->';
@@ -155,6 +157,39 @@ function classifySensitiveName(name) {
     lower === 'secrets.json'
   ) {
     return 'private_key_or_secret';
+  }
+  return null;
+}
+
+const EVENT_LOG_DIR_NAMES = new Set([
+  'autonomy-events',
+  'member-events',
+  'round-evidence',
+  'r9-members',
+  '.my-agent',
+]);
+
+function classifyEventLogRelPath(relPath) {
+  if (typeof relPath !== 'string' || !relPath.trim()) return null;
+  const clean = relPath.replace(/\\/g, '/').trim();
+  const segs = clean.split('/').filter((s) => s.length > 0 && s !== '.');
+  if (segs.length === 0) return null;
+  for (const seg of segs) {
+    const lower = seg.toLowerCase();
+    if (EVENT_LOG_DIR_NAMES.has(lower)) return 'host_event_log_dir';
+  }
+  const base = segs[segs.length - 1].toLowerCase();
+  if (
+    base === 'events.jsonl' ||
+    base.startsWith('events.jsonl.torn-') ||
+    /^events(?:[-_.]v?\d+)?\.jsonl$/.test(base) ||
+    /^(?:autonomy|member|host)[-_.]?events.*\.jsonl$/.test(base) ||
+    base === 'autonomy-spend-history.json' ||
+    base === 'autonomy-track-record.json' ||
+    base === 'evidence-sources.json' ||
+    base === 'owner-preferences.json'
+  ) {
+    return 'host_event_log';
   }
   return null;
 }
@@ -574,14 +609,51 @@ function resolveSafePath(binding, relPath, { allowMissingLeaf = false, allowProj
   return { ok: false, error: 'INVALID_PATH', detail: '无法解析路径。' };
 }
 
-// 受控只读文件：open(O_RDONLY | O_NOFOLLOW) + fstat 复检普通文件/单硬链接/同卷
-function readSafeFile(binding, relPath, { maxBytes = DEFAULT_MAX_READ_BYTES, allowProjectMd = true, encoding = 'utf8' } = {}) {
+// 受控只读文件：父目录逐段 O_DIRECTORY|O_NOFOLLOW 钉住 fd + 末端 open(O_RDONLY|O_NOFOLLOW) + 打开后复检绑定与路径链防竞态
+function readSafeFile(binding, relPath, {
+  maxBytes = DEFAULT_MAX_READ_BYTES,
+  allowProjectMd = true,
+  encoding = 'utf8',
+  onParentDirsPinned = null,
+} = {}) {
   const resolved = resolveSafePath(binding, relPath, { allowMissingLeaf: false, allowProjectMd });
   if (!resolved.ok) return resolved;
 
+  const segs = resolved.relPath.split('/').filter(Boolean);
+  const pinnedDirs = [];
   let fd;
   try {
-    fd = fs.openSync(resolved.absPath, fs.constants.O_RDONLY | O_NOFOLLOW);
+    const rootFd = fs.openSync(binding.realPath, fs.constants.O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    const rootSt = fs.fstatSync(rootFd);
+    pinnedDirs.push({ fd: rootFd, absPath: binding.realPath, dev: rootSt.dev, ino: rootSt.ino });
+    if (!rootSt.isDirectory() || rootSt.dev !== binding.dev || rootSt.ino !== binding.ino) {
+      return { ok: false, error: 'BINDING_CHANGED', detail: '绑定的项目目录已被替换或更改，已中止读取。' };
+    }
+
+    let curDir = binding.realPath;
+    for (let i = 0; i < segs.length - 1; i++) {
+      curDir = path.join(curDir, segs[i]);
+      const dirFd = fs.openSync(curDir, fs.constants.O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+      const dirSt = fs.fstatSync(dirFd);
+      pinnedDirs.push({ fd: dirFd, absPath: curDir, dev: dirSt.dev, ino: dirSt.ino });
+      if (!dirSt.isDirectory()) {
+        return { ok: false, error: 'NOT_A_DIRECTORY', detail: `路径中间段不是目录：${segs[i]}` };
+      }
+      if (dirSt.dev !== binding.dev) {
+        return { ok: false, error: 'CROSS_DEVICE_FORBIDDEN', detail: `禁止跨设备/卷访问：${resolved.relPath}` };
+      }
+    }
+
+    if (typeof onParentDirsPinned === 'function') {
+      onParentDirsPinned({
+        binding,
+        relPath: resolved.relPath,
+        absPath: resolved.absPath,
+        pinnedDirs: pinnedDirs.map((d) => ({ absPath: d.absPath, dev: d.dev, ino: d.ino })),
+      });
+    }
+
+    fd = fs.openSync(resolved.absPath, fs.constants.O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
     const fst = fs.fstatSync(fd);
     if (!fst.isFile()) {
       return { ok: false, error: 'SPECIAL_FILE_FORBIDDEN', detail: '目标不是普通文件。' };
@@ -592,6 +664,41 @@ function readSafeFile(binding, relPath, { maxBytes = DEFAULT_MAX_READ_BYTES, all
     if (fst.dev !== binding.dev) {
       return { ok: false, error: 'CROSS_DEVICE_FORBIDDEN', detail: '禁止跨卷读取文件。' };
     }
+
+    // 持 fd 期间复核绑定根目录、所有已钉住父目录和叶子节点身份，拦截打开前后的 TOCTOU 替换
+    const postBind = revalidateBinding(binding);
+    if (!postBind.ok) return postBind;
+    for (const d of pinnedDirs) {
+      let curSt;
+      try {
+        curSt = fs.lstatSync(d.absPath);
+      } catch (_) {
+        return { ok: false, error: 'PARENT_DIR_CHANGED', detail: '读取期间父目录消失或被替换，已中止读取。' };
+      }
+      if (curSt.isSymbolicLink()) {
+        return { ok: false, error: 'SYMLINK_FORBIDDEN', detail: `禁止跟随符号链接：${resolved.relPath}` };
+      }
+      if (!curSt.isDirectory() || curSt.dev !== d.dev || curSt.ino !== d.ino) {
+        return { ok: false, error: 'PARENT_DIR_CHANGED', detail: '读取期间父目录发生并发变更，已中止读取。' };
+      }
+    }
+    let leafSt;
+    try {
+      leafSt = fs.lstatSync(resolved.absPath);
+    } catch (_) {
+      return { ok: false, error: 'FILE_CHANGED_DURING_OPEN', detail: '读取期间目标文件发生变更，已中止读取。' };
+    }
+    if (leafSt.isSymbolicLink()) {
+      return { ok: false, error: 'SYMLINK_FORBIDDEN', detail: `禁止跟随符号链接：${resolved.relPath}` };
+    }
+    if (!leafSt.isFile() || leafSt.nlink > 1 || leafSt.dev !== fst.dev || leafSt.ino !== fst.ino) {
+      return { ok: false, error: 'FILE_CHANGED_DURING_OPEN', detail: '读取期间目标文件被替换，已中止读取。' };
+    }
+    const realLeaf = fs.realpathSync(resolved.absPath);
+    if (!isSameOrSubpath(realLeaf, binding.realPath)) {
+      return { ok: false, error: 'OUTSIDE_PROJECT', detail: '目标文件解析路径超出项目目录。' };
+    }
+
     if (fst.size > maxBytes) {
       return {
         ok: false,
@@ -624,6 +731,9 @@ function readSafeFile(binding, relPath, { maxBytes = DEFAULT_MAX_READ_BYTES, all
   } finally {
     if (fd !== undefined) {
       try { fs.closeSync(fd); } catch (_) {}
+    }
+    for (let i = pinnedDirs.length - 1; i >= 0; i--) {
+      try { fs.closeSync(pinnedDirs[i].fd); } catch (_) {}
     }
   }
 }
@@ -1181,6 +1291,7 @@ module.exports = {
   MAX_PROJECT_NOTES_PROMPT_BYTES,
   PROJECT_NOTES_TRUNCATED_NOTICE,
   CREDENTIAL_DIR_NAMES,
+  classifyEventLogRelPath,
   classifySensitiveName,
   classifySensitiveRelPath,
   isSamePath,
