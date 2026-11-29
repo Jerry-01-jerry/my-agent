@@ -1758,6 +1758,7 @@ async function runRoleIntegrationTests(test) {
       './role-dependencies': path.join(PROJECT_DIR, 'role-dependencies.js'),
       './test-runner': path.join(PROJECT_DIR, 'test-runner.js'),
       './snapshot': path.join(PROJECT_DIR, 'snapshot.js'),
+      './role-proc-time': path.join(PROJECT_DIR, 'role-proc-time.js'),
       './files': path.join(PROJECT_DIR, 'files.js'),
     })) {
       text = text.split(`require('${name}')`).join(`require(${JSON.stringify(abs)})`);

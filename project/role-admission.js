@@ -279,6 +279,7 @@ function verifySelectedAdapters({
 
   const installedMap = isPlainRecord(installedAdapters) ? installedAdapters : {};
   const verifiedAdapters = {};
+  const requiredToolIds = [];
 
   for (const req of requiredAdapters) {
     const toolId = typeof req?.toolId === 'string' ? req.toolId.trim() : '';
@@ -289,6 +290,7 @@ function verifySelectedAdapters({
     if (!VALID_CAPABILITIES.has(requiredCap)) {
       return fail(ADMISSION_ERRORS.ADAPTER_CAPABILITY_MISMATCH, `未知适配器能力声明：${requiredCap || 'missing'}`);
     }
+    requiredToolIds.push(toolId);
 
     const regEntry = reg.adapters[toolId];
     if (!isPlainRecord(regEntry)) {
@@ -351,7 +353,65 @@ function verifySelectedAdapters({
     };
   }
 
-  return { ok: true, verifiedAdapters };
+  // R11-GF P1-2：准入范围不能由调用方「点名多少就验多少」决定。
+  // 凡是已安装的适配器都要过同一套校验（登记、启用、版本、能力不越权、验收指纹），
+  // 否则少报一项就能把失配适配器挡在校验之外，卡上 verifiedAdapters 只剩一个子集。
+  for (const toolId of Object.keys(installedMap).sort()) {
+    if (Object.hasOwn(verifiedAdapters, toolId)) continue;
+    const installed = installedMap[toolId];
+    if (!isPlainRecord(installed) || installed.installed === false) {
+      return fail(ADMISSION_ERRORS.ADAPTER_NOT_INSTALLED, `已安装适配器记录无效：${toolId}`, { toolId });
+    }
+    const regEntry = reg.adapters[toolId];
+    if (!isPlainRecord(regEntry) || regEntry.enabled === false) {
+      return fail(
+        ADMISSION_ERRORS.ADAPTER_NOT_REGISTERED,
+        `已安装适配器未在验收注册表中登记或已被禁用：${toolId}`,
+        { toolId }
+      );
+    }
+    const regVer = typeof regEntry.toolVersion === 'string' ? regEntry.toolVersion.trim() : '';
+    const instVer = typeof installed.toolVersion === 'string' ? installed.toolVersion.trim() : '';
+    if (!regVer || !instVer || regVer !== instVer) {
+      return fail(
+        ADMISSION_ERRORS.ADAPTER_VERSION_MISMATCH,
+        `适配器 ${toolId} 版本失配：注册=${regVer || 'missing'}，实装=${instVer || 'missing'}`,
+        { toolId }
+      );
+    }
+    const regCaps = normalizeCapabilitiesList(regEntry.capabilities);
+    const instCaps = normalizeCapabilitiesList(installed.capabilities);
+    if (instCaps.some((cap) => !regCaps.includes(cap))) {
+      return fail(
+        ADMISSION_ERRORS.ADAPTER_CAPABILITY_MISMATCH,
+        `适配器 ${toolId} 实装能力超出注册表授权范围。`,
+        { toolId }
+      );
+    }
+    const regFp = typeof regEntry.acceptanceFingerprint === 'string' ? regEntry.acceptanceFingerprint.trim().toLowerCase() : '';
+    const instFp = typeof installed.acceptanceFingerprint === 'string'
+      ? installed.acceptanceFingerprint.trim().toLowerCase()
+      : computeAdapterFingerprint(installed);
+    if (!SHA256_HEX_RE.test(regFp) || !SHA256_HEX_RE.test(String(instFp || '')) || regFp !== instFp) {
+      return fail(
+        ADMISSION_ERRORS.ADAPTER_FINGERPRINT_MISMATCH,
+        `适配器 ${toolId} 验收指纹失配：注册=${regFp || 'missing'}，实装=${instFp || 'missing'}`,
+        { toolId }
+      );
+    }
+    verifiedAdapters[toolId] = {
+      toolId,
+      toolVersion: instVer,
+      capabilities: [...regCaps],
+      acceptanceFingerprint: regFp,
+    };
+  }
+
+  return {
+    ok: true,
+    verifiedAdapters,
+    checkedAdapters: [...new Set([...requiredToolIds, ...Object.keys(installedMap)])].sort(),
+  };
 }
 
 function evaluateRoleSplitAdmission(options = {}) {
@@ -390,6 +450,9 @@ function evaluateRoleSplitAdmission(options = {}) {
     implVersion: flagVerdict.implVersion,
     acceptanceReportSha256: flagVerdict.acceptanceReportSha256,
     verifiedAdapters: adaptersVerdict.verifiedAdapters,
+    checkedAdapters: Array.isArray(adaptersVerdict.checkedAdapters)
+      ? adaptersVerdict.checkedAdapters.slice()
+      : Object.keys(adaptersVerdict.verifiedAdapters || {}).sort(),
   };
 }
 

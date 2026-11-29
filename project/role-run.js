@@ -66,6 +66,39 @@ const { isRoleSplitAllowedInMode, revisePendingPlan } = require('./member-dispat
 
 const MAX_CONCURRENT_MODULE_WRITERS = 2;
 
+// 分工卡的必需验收口径（宿主常量，渲染进程无权改写）：
+// 每张卡至少 1 次盲测 + 1 次异厂最终复核；架构审查按需由宿主侧另加。
+const ROLE_SPLIT_REQUIRED_TESTER_CALLS = 1;
+const ROLE_SPLIT_REQUIRED_FINAL_REVIEW_CALLS = 1;
+const ROLE_SPLIT_DRAFTING_CALLS_PER_TASK = 2;
+const ROLE_SPLIT_DRAFTING_CALLS_BASE = 1;
+const ROLE_SPLIT_RETRY_CALLS_MIN = 2;
+
+/**
+ * R11-GF P1-1：IPC 载荷从「字段名黑名单」改成「按操作白名单」。
+ * 黑名单天生挡不住同义字段（testerCalls / estimatedCalls / hostMaxCalls / requiredAdapters
+ * 全是同一件事的不同名字），所以只认白名单，其余一律 FORBIDDEN_PAYLOAD_FIELD。
+ * envelope 字段（scope / requestId / ...）由 IPC 层注入的成员校验上下文使用，不参与业务决策。
+ */
+const ROLE_SPLIT_IPC_ENVELOPE_FIELDS = Object.freeze(['scope', 'requestId', 'sessionId', 'selectionRevision']);
+
+const ROLE_SPLIT_IPC_OPERATION_FIELDS = Object.freeze({
+  propose: Object.freeze(['goal', 'tier', 'tasks', 'classificationInput', 'vendorSelectionInput']),
+  approvePlan: Object.freeze(['planId', 'revision', 'expectedModeRevision']),
+  approveDelta: Object.freeze(['deltaId', 'revision']),
+  approveMerge: Object.freeze(['mergeCardId', 'mergeCardVersion', 'approvedSensitiveOps']),
+  unlockPublish: Object.freeze(['reason']),
+  recover: Object.freeze([]),
+});
+
+const ROLE_SPLIT_IPC_ALLOWED_FIELDS = Object.freeze([
+  ...new Set([
+    ...ROLE_SPLIT_IPC_ENVELOPE_FIELDS,
+    ...Object.values(ROLE_SPLIT_IPC_OPERATION_FIELDS).flat(),
+  ]),
+].sort());
+
+// 保留旧导出名，语义已反转为「曾经的黑名单」仅为兼容读取方；放行判断一律走白名单。
 const FORBIDDEN_ROLE_SPLIT_IPC_FIELDS = Object.freeze([
   'budget',
   'maxCalls',
@@ -107,18 +140,30 @@ function sha256Text(text) {
   return crypto.createHash('sha256').update(String(text == null ? '' : text), 'utf8').digest('hex');
 }
 
-function validateRoleSplitIpcPayload(payload) {
+function roleSplitAllowedIpcFields(operation) {
+  const opFields = operation && Object.hasOwn(ROLE_SPLIT_IPC_OPERATION_FIELDS, operation)
+    ? ROLE_SPLIT_IPC_OPERATION_FIELDS[operation]
+    : null;
+  if (!opFields) return new Set(ROLE_SPLIT_IPC_ALLOWED_FIELDS);
+  return new Set([...ROLE_SPLIT_IPC_ENVELOPE_FIELDS, ...opFields]);
+}
+
+/**
+ * 白名单校验：payload 的每个键都必须属于「该操作的业务字段 ∪ envelope 字段」，否则整张请求作废。
+ * 预算、验收预留、准入清单、任务派工口径一律由宿主推导，不接受渲染进程提交。
+ */
+function validateRoleSplitIpcPayload(payload, operation = null) {
   if (!isPlainRecord(payload)) {
     return fail('INVALID_INPUT', '请求参数必须是对象。');
   }
-  for (const field of FORBIDDEN_ROLE_SPLIT_IPC_FIELDS) {
-    if (Object.hasOwn(payload, field)) {
-      return fail(
-        'FORBIDDEN_PAYLOAD_FIELD',
-        `禁止经 IPC 提交宿主托管字段：${field}`,
-        { field }
-      );
-    }
+  const allowed = roleSplitAllowedIpcFields(operation);
+  for (const field of Object.keys(payload)) {
+    if (allowed.has(field)) continue;
+    return fail(
+      'FORBIDDEN_PAYLOAD_FIELD',
+      `禁止经 IPC 提交宿主托管字段：${field}`,
+      { field }
+    );
   }
   return { ok: true };
 }
@@ -166,17 +211,12 @@ function createBindingPublishCoordinator({
   return { ...paths, coordinator };
 }
 
-function readProcessStartTime(pid) {
-  try {
-    const out = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
-      encoding: 'utf8',
-      timeout: 1500,
-    }).trim();
-    return out || null;
-  } catch (_) {
-    return null;
-  }
-}
+// 启动时刻探针统一走 role-proc-time：强制 LC_ALL=C + 严格形状校验，形状不认识返回 null。
+const {
+  normalizeRecordedStartTime,
+  parseProcStartTime,
+  readProcessStartTime,
+} = require('./role-proc-time');
 
 // 探活 + pid 复用校验：只有在确定进程已死或 pid 已被其他进程复用时才返回 dead；不确定一律返回 uncertain。
 function defaultProbeLockOwner(lockInfo) {
@@ -198,24 +238,31 @@ function defaultProbeLockOwner(lockInfo) {
       reason: (err && err.code) || 'KILL_PROBE_FAILED',
     };
   }
-  // 进程号还在：仅当锁文件带了 procStartTime 且与 OS 当前启动时间明确不一致时，才可断定原进程已退出、PID 被复用。
-  if (typeof lockInfo.procStartTime === 'string' && lockInfo.procStartTime.trim()) {
+  // 进程号还在：只有「记录的启动时刻」与「OS 现读的启动时刻」都能解析成同一套格式并明确不同，
+  // 才可断定原进程已退出、PID 被复用。任一解析不出来（格式漂移/垃圾输出/ps 不可用）→ uncertain。
+  const recordedRaw = lockInfo.procStartTime;
+  if (recordedRaw !== undefined && recordedRaw !== null) {
+    const recorded = normalizeRecordedStartTime(recordedRaw);
+    if (recorded === null) {
+      return { status: 'uncertain', reason: 'RECORDED_START_TIME_MALFORMED', pid };
+    }
     const currentStart = readProcessStartTime(pid);
-    if (currentStart && currentStart !== lockInfo.procStartTime.trim()) {
+    if (!currentStart) {
+      return { status: 'uncertain', reason: 'PROC_START_TIME_UNVERIFIABLE', pid };
+    }
+    if (currentStart !== recorded) {
       return {
         status: 'dead',
         evidence: {
           pid,
           reason: 'PID_REUSED',
-          recordedStartTime: lockInfo.procStartTime.trim(),
+          recordedStartTime: recorded,
           currentStartTime: currentStart,
           lockAt: lockInfo.at ?? null,
         },
       };
     }
-    if (currentStart && currentStart === lockInfo.procStartTime.trim()) {
-      return { status: 'alive', pid };
-    }
+    return { status: 'alive', pid };
   }
   return { status: 'uncertain', reason: 'PID_ALIVE_OR_REUSE_UNVERIFIED', pid };
 }
@@ -906,6 +953,16 @@ function verifyReleaseEvidence({
 
   const blockers = [];
   const seen = new Set();
+  // R11-GF P2-1：拿不到权威步数 = 放行不能成立。旧的 null 路径让「shell 组合命令（&& / $()）」
+  // 恰好退化成「不核步数」，等于按文档写测试命令就绕过 TESTS_PARTIAL。
+  if (!Number.isInteger(computedExpectedSteps)) {
+    blockers.push({
+      code: 'MISSING_TEST_STEP_PLAN',
+      detail: typeof baselineTestCommand === 'string' && baselineTestCommand.trim()
+        ? `基线测试命令解析不出可核对的步数，禁止发布：${baselineTestCommand.trim()}`
+        : '缺少基线测试命令或显式 expectedSteps，无法核对测试步数，禁止发布。',
+    });
+  }
   for (const b of [...(evidence.blockers || []), ...(gate.blockers || [])]) {
     const key = `${b.code}:${b.detail || ''}`;
     if (!seen.has(key)) {
@@ -1037,6 +1094,148 @@ async function publishWithMergeReceipt({
 }
 
 /**
+ * R11-GF P1-1：分工卡预算整块由宿主按项目体量与卡口径推导。
+ * 输入只有「已校验的任务清单」与宿主常量，不存在任何渲染进程可写的数字入口。
+ */
+function deriveRoleSplitBudget(tasks = [], { archReviewCalls = 0, acceptanceSpend = [] } = {}) {
+  const list = Array.isArray(tasks) ? tasks.filter((t) => t && typeof t.taskId === 'string' && t.taskId.trim()) : [];
+  const draftingCalls = ROLE_SPLIT_DRAFTING_CALLS_BASE + list.length * ROLE_SPLIT_DRAFTING_CALLS_PER_TASK;
+  const acceptanceCalls = ROLE_SPLIT_REQUIRED_TESTER_CALLS + ROLE_SPLIT_REQUIRED_FINAL_REVIEW_CALLS;
+  const estimatedCalls = draftingCalls + acceptanceCalls;
+  // 上限给重试用：估算值 + 至少 2 次（每个任务再多 1 次，避免长任务卡在边界）。
+  const maxCalls = estimatedCalls + Math.max(ROLE_SPLIT_RETRY_CALLS_MIN, list.length);
+  return buildRoleSplitCardBudget({
+    estimatedCalls,
+    maxCalls,
+    testerCalls: ROLE_SPLIT_REQUIRED_TESTER_CALLS,
+    finalReviewCalls: ROLE_SPLIT_REQUIRED_FINAL_REVIEW_CALLS,
+    archReviewCalls,
+    acceptanceSpend,
+  });
+}
+
+const ROLE_SPLIT_TASK_KEYS = Object.freeze([
+  'taskId',
+  'role',
+  'stage',
+  'stageIndex',
+  'entries',
+  'writes',
+  'acceptanceId',
+  'acceptanceIds',
+  'dependsOn',
+  'title',
+  'moduleId',
+  'vendor',
+]);
+
+function normalizeRelTaskPath(raw) {
+  if (typeof raw !== 'string') return null;
+  const value = raw.trim();
+  if (!value) return null;
+  if (path.isAbsolute(value)) return null;
+  const norm = path.posix.normalize(value.replace(/\\/g, '/'));
+  if (!norm || norm === '.' || norm.startsWith('../') || norm === '..') return null;
+  return norm;
+}
+
+/**
+ * R11-GF P2-3：入卡前校验任务形状。G3 会照卡派工，卡上字段必须是宿主可执行的类型与去重结果。
+ */
+function normalizeRoleSplitTasks(tasks) {
+  if (tasks === undefined || tasks === null) return { ok: true, tasks: [] };
+  if (!Array.isArray(tasks)) return fail('INVALID_TASKS', 'tasks 必须是数组。');
+  if (tasks.length > 64) return fail('INVALID_TASKS', 'tasks 数量超过单卡上限（64）。');
+  const seen = new Set();
+  const out = [];
+  for (let i = 0; i < tasks.length; i += 1) {
+    const raw = tasks[i];
+    if (!isPlainRecord(raw)) return fail('INVALID_TASKS', `第 ${i + 1} 个任务是无效对象。`);
+    for (const key of Object.keys(raw)) {
+      if (!ROLE_SPLIT_TASK_KEYS.includes(key)) {
+        return fail('INVALID_TASKS', `第 ${i + 1} 个任务含未知字段：${key}`, { field: key });
+      }
+    }
+    const taskId = typeof raw.taskId === 'string' ? raw.taskId.trim() : '';
+    if (!taskId) return fail('INVALID_TASKS', `第 ${i + 1} 个任务缺少 taskId。`);
+    if (seen.has(taskId)) return fail('DUPLICATE_TASK_ID', `任务 ID 重复：${taskId}`);
+    seen.add(taskId);
+    const task = { ...raw, taskId };
+    for (const field of ['writes', 'entries']) {
+      if (task[field] === undefined) continue;
+      if (!Array.isArray(task[field])) return fail('INVALID_TASKS', `任务 ${taskId} 的 ${field} 必须是数组。`);
+      const normalized = [];
+      for (const item of task[field]) {
+        const rel = normalizeRelTaskPath(item);
+        if (!rel) return fail('INVALID_TASKS', `任务 ${taskId} 的 ${field} 含非法路径：${String(item)}`);
+        normalized.push(rel);
+      }
+      task[field] = [...new Set(normalized)];
+    }
+    if (task.dependsOn !== undefined) {
+      if (!Array.isArray(task.dependsOn) || task.dependsOn.some((d) => typeof d !== 'string' || !d.trim())) {
+        return fail('INVALID_TASKS', `任务 ${taskId} 的 dependsOn 必须是字符串数组。`);
+      }
+      task.dependsOn = [...new Set(task.dependsOn.map((d) => d.trim()))];
+    }
+    if (task.acceptanceIds !== undefined && !Array.isArray(task.acceptanceIds)) {
+      return fail('INVALID_TASKS', `任务 ${taskId} 的 acceptanceIds 必须是数组。`);
+    }
+    if (task.acceptanceId !== undefined && typeof task.acceptanceId !== 'string') {
+      return fail('INVALID_TASKS', `任务 ${taskId} 的 acceptanceId 必须是字符串。`);
+    }
+    if (task.stageIndex !== undefined && !Number.isSafeInteger(task.stageIndex)) {
+      return fail('INVALID_TASKS', `任务 ${taskId} 的 stageIndex 必须是整数。`);
+    }
+    out.push(task);
+  }
+  return { ok: true, tasks: out };
+}
+
+const ROLE_SPLIT_DELTA_KEYS = Object.freeze(['addedPaths', 'addedContracts', 'addedCalls', 'reasons']);
+
+/**
+ * R11-GF P2-3：差额卡同样按白名单校验，形状对上宿主复算结果才允许暂存。
+ */
+function validateRoleSplitDelta(delta) {
+  if (delta === undefined || delta === null) return { ok: true, delta: {} };
+  if (!isPlainRecord(delta)) return fail('INVALID_DELTA', '差额必须是对象。');
+  for (const key of Object.keys(delta)) {
+    if (!ROLE_SPLIT_DELTA_KEYS.includes(key)) {
+      return fail('INVALID_DELTA', `差额含未知字段：${key}`, { field: key });
+    }
+  }
+  const out = {};
+  if (delta.addedPaths !== undefined) {
+    if (!Array.isArray(delta.addedPaths)) return fail('INVALID_DELTA', 'addedPaths 必须是数组。');
+    const paths = [];
+    for (const item of delta.addedPaths) {
+      const rel = normalizeRelTaskPath(item);
+      if (!rel) return fail('INVALID_DELTA', `addedPaths 含非法路径：${String(item)}`);
+      paths.push(rel);
+    }
+    out.addedPaths = [...new Set(paths)];
+  }
+  if (delta.addedContracts !== undefined) {
+    if (!Array.isArray(delta.addedContracts) || delta.addedContracts.some((c) => typeof c !== 'string' || !c.trim())) {
+      return fail('INVALID_DELTA', 'addedContracts 必须是字符串数组。');
+    }
+    out.addedContracts = [...new Set(delta.addedContracts.map((c) => c.trim()))];
+  }
+  if (delta.addedCalls !== undefined) {
+    if (!Number.isSafeInteger(delta.addedCalls) || delta.addedCalls < 0) {
+      return fail('INVALID_DELTA', 'addedCalls 必须是非负整数。');
+    }
+    out.addedCalls = delta.addedCalls;
+  }
+  if (delta.reasons !== undefined) {
+    if (!Array.isArray(delta.reasons)) return fail('INVALID_DELTA', 'reasons 必须是数组。');
+    out.reasons = delta.reasons.map((r) => (isPlainRecord(r) ? { ...r } : r));
+  }
+  return { ok: true, delta: out };
+}
+
+/**
  * 宿主有状态控制器（供 project/run.js 与 main.js 双窗 IPC 接入）。
  */
 function createRoleSplitController({
@@ -1077,10 +1276,9 @@ function createRoleSplitController({
       : { mode: 'auto', modeRevision: 0 };
   }
 
-  function buildRequiredAdapters(payload) {
-    if (Array.isArray(payload && payload.requiredAdapters) && payload.requiredAdapters.length > 0) {
-      return payload.requiredAdapters;
-    }
+  // R11-GF P1-2：准入范围只认宿主配置。渲染进程提交的 requiredAdapters 不再参与判定
+  // （白名单也会先把它拒掉），否则「少报一项」就能跳过已失配适配器直接出卡。
+  function hostRequiredAdapters() {
     const cfg = typeof getAdmissionConfig === 'function' ? getAdmissionConfig() : getAdmissionConfig;
     if (cfg && Array.isArray(cfg.requiredAdapters) && cfg.requiredAdapters.length > 0) {
       return cfg.requiredAdapters;
@@ -1088,11 +1286,26 @@ function createRoleSplitController({
     return [];
   }
 
-  function checkAdmission(payload) {
+  function checkAdmission(_payload) {
     return gate.evaluate({
       autonomyEventsV2: Boolean(typeof isAutonomyV2Enabled === 'function' ? isAutonomyV2Enabled() : false),
-      requiredAdapters: buildRequiredAdapters(payload),
+      requiredAdapters: hostRequiredAdapters(),
     });
+  }
+
+  function admissionSummary(admission) {
+    const verified = admission && admission.verifiedAdapters && isPlainRecord(admission.verifiedAdapters)
+      ? Object.keys(admission.verifiedAdapters).sort()
+      : [];
+    const checked = admission && Array.isArray(admission.checkedAdapters)
+      ? admission.checkedAdapters.slice().sort()
+      : [];
+    return {
+      ok: Boolean(admission && admission.ok),
+      code: admission && !admission.ok ? (admission.code || admission.error || null) : null,
+      verifiedAdapterIds: verified,
+      checkedAdapterIds: checked,
+    };
   }
 
   function snapshotState() {
@@ -1101,6 +1314,7 @@ function createRoleSplitController({
     return {
       enabled: Boolean(admission && admission.ok),
       admissionCode: admission && !admission.ok ? admission.code : null,
+      admission: admissionSummary(admission),
       pendingPlanCard: pendingPlanCard ? structuredClone(pendingPlanCard) : null,
       approvedPlanCard: approvedPlanCard ? structuredClone(approvedPlanCard) : null,
       pendingDeltaCard: pendingDeltaCard ? structuredClone(pendingDeltaCard) : null,
@@ -1131,7 +1345,7 @@ function createRoleSplitController({
   }
 
   function proposePlan(payload = {}) {
-    const ipcCheck = validateRoleSplitIpcPayload(payload);
+    const ipcCheck = validateRoleSplitIpcPayload(payload, 'propose');
     if (!ipcCheck.ok) return ipcCheck;
 
     const modeState = currentModeState();
@@ -1162,13 +1376,10 @@ function createRoleSplitController({
 
     const planId = `rsplan-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
     const revision = 1;
-    const testerCalls = Number.isSafeInteger(payload.testerCalls) && payload.testerCalls >= 0 ? payload.testerCalls : 1;
-    const hostBudget = buildRoleSplitCardBudget({
-      estimatedCalls: Number.isSafeInteger(payload.estimatedCalls) ? payload.estimatedCalls : 4,
-      maxCalls: Number.isSafeInteger(payload.hostMaxCalls) ? payload.hostMaxCalls : 8,
-      testerCalls,
-      finalReviewCalls: 1,
-    });
+    const normalizedTasks = normalizeRoleSplitTasks(payload.tasks);
+    if (!normalizedTasks.ok) return normalizedTasks;
+    // R11-GF P1-1：预算（含必需验收预留）一律由宿主按任务体量推导，payload 里的数字不参与。
+    const hostBudget = deriveRoleSplitBudget(normalizedTasks.tasks);
 
     pendingPlanCard = {
       planId,
@@ -1179,11 +1390,12 @@ function createRoleSplitController({
       modeRevision: modeState.modeRevision,
       goal: typeof payload.goal === 'string' ? payload.goal.trim() : '',
       tier: classification ? classification.tier : (payload.tier || 'role_split'),
-      tasks: Array.isArray(payload.tasks) ? payload.tasks.map((t) => ({ ...t })) : [],
+      tasks: normalizedTasks.tasks,
       budget: hostBudget,
       implVersion: admission.implVersion,
       acceptanceReportSha256: admission.acceptanceReportSha256,
       verifiedAdapters: admission.verifiedAdapters,
+      admissionSummary: admissionSummary(admission),
       createdAt: now(),
     };
     emitUpdate();
@@ -1191,7 +1403,7 @@ function createRoleSplitController({
   }
 
   function approvePlan(payload = {}, actor = null) {
-    const ipcCheck = validateRoleSplitIpcPayload(payload);
+    const ipcCheck = validateRoleSplitIpcPayload(payload, 'approvePlan');
     if (!ipcCheck.ok) return ipcCheck;
     if (!actor || actor.role !== 'owner') {
       return fail('INVALID_ACTOR', '只有老板（owner）能批准分工确认卡。');
@@ -1216,8 +1428,40 @@ function createRoleSplitController({
       return fail('STALE_REVISION', '群绑定或协作模式已变化，旧确认卡已失效。');
     }
 
+    // R11-GF P1-1：批准不是「照抄提案数字」，而是按已批准任务清单**重算整块预算**再核对。
+    // 卡上的预算只要和宿主口径对不上，就说明卡本身不可信（被改写、或提案时用的是旧口径），
+    // 一律拒批并要求重新提案——不静默覆盖，否则缺口会被悄悄吸收进下一次发布。
+    const approvedTasks = Array.isArray(pendingPlanCard.tasks) ? pendingPlanCard.tasks : [];
+    const hostBudget = deriveRoleSplitBudget(approvedTasks);
+    const cardBudget = pendingPlanCard.budget || null;
+    const cardNumbers = {
+      estimatedCalls: cardBudget && Number.isInteger(cardBudget.estimatedCalls) ? cardBudget.estimatedCalls : null,
+      maxCalls: cardBudget && Number.isInteger(cardBudget.maxCalls) ? cardBudget.maxCalls : null,
+      acceptanceCalls: cardBudget && cardBudget.acceptanceReserve && Number.isInteger(cardBudget.acceptanceReserve.calls)
+        ? cardBudget.acceptanceReserve.calls
+        : null,
+    };
+    const budgetMatches = cardNumbers.estimatedCalls === hostBudget.estimatedCalls
+      && cardNumbers.maxCalls === hostBudget.maxCalls
+      && cardNumbers.acceptanceCalls === hostBudget.acceptanceReserve.calls;
+    if (!budgetMatches) {
+      return fail(
+        'BUDGET_MISMATCH',
+        `分工确认卡预算与宿主口径不一致（卡：预估 ${cardNumbers.estimatedCalls ?? 'missing'} / 上限 ${cardNumbers.maxCalls ?? 'missing'} / 验收预留 ${cardNumbers.acceptanceCalls ?? 'missing'}；宿主：预估 ${hostBudget.estimatedCalls} / 上限 ${hostBudget.maxCalls} / 验收预留 ${hostBudget.acceptanceReserve.calls}），拒绝批准，请重新提案。`,
+        {
+          cardBudget: cardNumbers,
+          hostBudget: {
+            estimatedCalls: hostBudget.estimatedCalls,
+            maxCalls: hostBudget.maxCalls,
+            acceptanceCalls: hostBudget.acceptanceReserve.calls,
+          },
+        }
+      );
+    }
+
     approvedPlanCard = {
       ...structuredClone(pendingPlanCard),
+      budget: hostBudget,
       approvedAt: now(),
       approvedBy: actor.id || 'owner',
     };
@@ -1232,6 +1476,22 @@ function createRoleSplitController({
     if (!approvedPlanCard || !binding) {
       return fail('NO_ACTIVE_PLAN', '没有已批准的分工计划，不能生成差额卡。');
     }
+    const deltaCheck = validateRoleSplitDelta(delta);
+    if (!deltaCheck.ok) return deltaCheck;
+    const knownTaskIds = new Set((approvedPlanCard.tasks || []).map((t) => t && t.taskId).filter(Boolean));
+    if (serialOrder !== undefined && !Array.isArray(serialOrder)) {
+      return fail('INVALID_DELTA', 'serialOrder 必须是数组。');
+    }
+    const orderTasks = [];
+    for (const item of Array.isArray(serialOrder) ? serialOrder : []) {
+      if (!isPlainRecord(item) || typeof item.taskId !== 'string' || !item.taskId.trim()) {
+        return fail('INVALID_DELTA', 'serialOrder 里的任务必须是带 taskId 的对象。');
+      }
+      if (!knownTaskIds.has(item.taskId.trim())) {
+        return fail('INVALID_DELTA', `serialOrder 含未在已批准计划中的任务：${item.taskId}`);
+      }
+      orderTasks.push({ ...item, taskId: item.taskId.trim() });
+    }
     pendingDeltaCard = {
       deltaId: `rsdelta-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`,
       revision: 1,
@@ -1241,8 +1501,8 @@ function createRoleSplitController({
       bindingEpoch: binding.bindingEpoch ?? 0,
       modeRevision: modeState.modeRevision,
       reason: String(reason || 'C1 冻结复算检出新边扩权'),
-      delta: structuredClone(delta || {}),
-      serialOrder: Array.isArray(serialOrder) ? serialOrder.map((t) => ({ ...t })) : [],
+      delta: deltaCheck.delta,
+      serialOrder: orderTasks,
       createdAt: now(),
     };
     emitUpdate();
@@ -1250,7 +1510,7 @@ function createRoleSplitController({
   }
 
   function approveDelta(payload = {}, actor = null) {
-    const ipcCheck = validateRoleSplitIpcPayload(payload);
+    const ipcCheck = validateRoleSplitIpcPayload(payload, 'approveDelta');
     if (!ipcCheck.ok) return ipcCheck;
     if (!actor || actor.role !== 'owner') {
       return fail('INVALID_ACTOR', '只有老板（owner）能批准差额卡。');
@@ -1301,7 +1561,7 @@ function createRoleSplitController({
   }
 
   async function approveMerge(payload = {}, actor = null, applyFn = null) {
-    const ipcCheck = validateRoleSplitIpcPayload(payload);
+    const ipcCheck = validateRoleSplitIpcPayload(payload, 'approveMerge');
     if (!ipcCheck.ok) return ipcCheck;
     if (!actor || actor.role !== 'owner') {
       return fail('INVALID_ACTOR', '只有老板（owner）能批准合并发布。');
@@ -1326,6 +1586,14 @@ function createRoleSplitController({
     const coordEntry = getBindingCoordinator(binding);
     if (!coordEntry) return fail('COORDINATOR_UNAVAILABLE', '无法打开绑定发布协调器。');
 
+    // R11-GF P2-2：没有宿主注入的合并执行器就不许批复。
+    // 旧实现用「自造成功回执」的桩顶替，一旦 G3 接通真实合并而忘了接线，publishKey 会被记成
+    // completed 却零写入，之后真实发布被 duplicate 永久挡死，审计上还显示「已发布」。
+    const apply = typeof applyFn === 'function' ? applyFn : null;
+    if (!apply) {
+      return fail('APPLY_REQUIRED', '没有宿主注入的合并执行器（applyFn），禁止批复合并发布。');
+    }
+
     const mergeReceipt = {
       approved: true,
       actor: 'owner',
@@ -1338,19 +1606,6 @@ function createRoleSplitController({
       approvedSensitiveOps: Array.isArray(payload.approvedSensitiveOps) ? payload.approvedSensitiveOps.slice() : [],
       approvedAt: now(),
     };
-
-    const apply = typeof applyFn === 'function'
-      ? applyFn
-      : (typeof payload._apply === 'function'
-        ? payload._apply
-        : async () => ({
-            ok: true,
-            receipt: {
-              receiptId: `pub-${pendingMergeCard.mergeCardId}`,
-              treeHash: pendingMergeCard.finalTreeHash,
-              completedAt: now(),
-            },
-          }));
 
     const pubRes = await publishWithMergeReceipt({
       coordinator: coordEntry.coordinator,
@@ -1367,13 +1622,17 @@ function createRoleSplitController({
         receipt: pubRes.receipt || null,
         publishId: pubRes.publishId || null,
       };
-    } else if (pubRes && NON_RETRYABLE_LOCK_CODES.has(pubRes.code)) {
+    } else if (pubRes) {
+      // R11-GF P3-3：任何失败都必须改写 lastLockError，否则 PUBLISH_FAILED / PUBLISH_IN_PROGRESS
+      // 之后快照里还留着上一次的锁错误，界面会读成「还在锁着」。
+      const nonRetryable = NON_RETRYABLE_LOCK_CODES.has(pubRes.code);
       lastLockError = {
-        code: pubRes.code,
+        code: pubRes.code || 'PUBLISH_FAILED',
         detail: pubRes.detail || null,
         lockedKeys: pubRes.lockedKeys || [],
         applyingKeys: pubRes.applyingKeys || [],
-        requiresOwnerAction: true,
+        retryable: !nonRetryable,
+        requiresOwnerAction: nonRetryable,
       };
     }
     emitUpdate();
@@ -1381,7 +1640,7 @@ function createRoleSplitController({
   }
 
   async function unlockPublish(payload = {}, actor = null) {
-    const ipcCheck = validateRoleSplitIpcPayload(payload);
+    const ipcCheck = validateRoleSplitIpcPayload(payload, 'unlockPublish');
     if (!ipcCheck.ok) return ipcCheck;
     if (!actor || actor.role !== 'owner') {
       return fail(BLOCKER.UNLOCK_FORBIDDEN, '只有老板（owner）能解锁绑定发布锁。');
@@ -1411,6 +1670,8 @@ function createRoleSplitController({
   }
 
   function recoverOnRestart(payload = {}) {
+    const ipcCheck = validateRoleSplitIpcPayload(payload, 'recover');
+    if (!ipcCheck.ok) return ipcCheck;
     const admission = checkAdmission(payload);
     if (!admission.ok) return admission;
     const binding = getBinding();
@@ -1422,8 +1683,8 @@ function createRoleSplitController({
       binding,
       coordinator: coordEntry.coordinator,
       lockPath: coordEntry.lockPath,
-      baselineSnapshot: payload.baselineSnapshot || null,
-      probeLockOwner: payload.probeLockOwner || defaultProbeLockOwner,
+      baselineSnapshot: null,
+      probeLockOwner: defaultProbeLockOwner,
       now,
     });
     if (!res.ok && NON_RETRYABLE_LOCK_CODES.has(res.code)) {
@@ -1459,8 +1720,16 @@ function createRoleSplitController({
 module.exports = {
   MAX_CONCURRENT_MODULE_WRITERS,
   FORBIDDEN_ROLE_SPLIT_IPC_FIELDS,
+  ROLE_SPLIT_IPC_ALLOWED_FIELDS,
+  ROLE_SPLIT_IPC_OPERATION_FIELDS,
   NON_RETRYABLE_LOCK_CODES,
   validateRoleSplitIpcPayload,
+  deriveRoleSplitBudget,
+  normalizeRoleSplitTasks,
+  validateRoleSplitDelta,
+  readProcessStartTime,
+  parseProcStartTime,
+  normalizeRecordedStartTime,
   bindingPublishPaths,
   createBindingPublishCoordinator,
   defaultProbeLockOwner,

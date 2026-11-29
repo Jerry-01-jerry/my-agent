@@ -27,6 +27,7 @@ const candidateGate = require('./candidate-gate');
 const { reachable } = require('./role-dependencies');
 const { evaluateTestEvidence } = require('./test-runner');
 const snapshot = require('./snapshot');
+const { readProcessStartTime } = require('./role-proc-time');
 const filesApi = require('./files');
 
 const INTEGRATION_VERSION = 1;
@@ -1274,11 +1275,15 @@ function codedError(code, message) {
   return err;
 }
 
+// R11-GF P1-3：锁里必须记不可本地化的量——写入侧补 procStartTime，
+// 否则读取侧的 pid 复用校验永远拿不到可比对象，只能靠「不用 ps」的 ESRCH 分支，
+// 真遇到 pid 复用就完全没有防线。形状不认识时写 null，读取侧据此走 uncertain。
 function claimLock(lockPath, now) {
   try {
     const fd = fs.openSync(lockPath, 'wx', 0o600);
     try {
-      fs.writeSync(fd, JSON.stringify({ pid: process.pid, at: now() }));
+      const procStartTime = readProcessStartTime(process.pid);
+      fs.writeSync(fd, JSON.stringify({ pid: process.pid, at: now(), procStartTime }));
       fs.fsyncSync(fd);
     } finally {
       fs.closeSync(fd);

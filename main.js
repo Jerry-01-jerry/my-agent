@@ -1463,13 +1463,12 @@ function createProjectMemberIpcBridge(deps) {
     const ctx = validateRoleSplitIpc(event, payload, { requireRequestId: true, requireHealthyBinding: true });
     if (!ctx.ok) return ctx;
     const { current, res } = await checkedMemberResult(ctx, () =>
+      // R11-GF P1-1/P1-2：只透传业务字段。预算、验收预留、准入清单一律由宿主推导，
+      // requiredAdapters / testerCalls / estimatedCalls / hostMaxCalls 不再有任何透传入口。
       ctx.rt.leader.projectManager.proposeRoleSplit({
         goal: typeof payload.goal === 'string' ? payload.goal : '',
         tier: typeof payload.tier === 'string' ? payload.tier : 'role_split',
         tasks: Array.isArray(payload.tasks) ? payload.tasks : [],
-        requiredAdapters: Array.isArray(payload.requiredAdapters) ? payload.requiredAdapters : undefined,
-        testerCalls: Number.isSafeInteger(payload.testerCalls) ? payload.testerCalls : undefined,
-        estimatedCalls: Number.isSafeInteger(payload.estimatedCalls) ? payload.estimatedCalls : undefined,
         classificationInput: payload.classificationInput && typeof payload.classificationInput === 'object' ? payload.classificationInput : undefined,
         vendorSelectionInput: payload.vendorSelectionInput && typeof payload.vendorSelectionInput === 'object' ? payload.vendorSelectionInput : undefined,
       })
@@ -1488,7 +1487,6 @@ function createProjectMemberIpcBridge(deps) {
           planId: payload.planId,
           revision: payload.revision,
           expectedModeRevision: payload.expectedModeRevision,
-          requiredAdapters: Array.isArray(payload.requiredAdapters) ? payload.requiredAdapters : undefined,
         },
         ROLE_SPLIT_HOST_OWNER
       )
@@ -1506,7 +1504,6 @@ function createProjectMemberIpcBridge(deps) {
         {
           deltaId: payload.deltaId,
           revision: payload.revision,
-          requiredAdapters: Array.isArray(payload.requiredAdapters) ? payload.requiredAdapters : undefined,
         },
         ROLE_SPLIT_HOST_OWNER
       )
@@ -1528,7 +1525,6 @@ function createProjectMemberIpcBridge(deps) {
           mergeCardId: payload.mergeCardId,
           mergeCardVersion: payload.mergeCardVersion,
           approvedSensitiveOps: Array.isArray(payload.approvedSensitiveOps) ? payload.approvedSensitiveOps : [],
-          requiredAdapters: Array.isArray(payload.requiredAdapters) ? payload.requiredAdapters : undefined,
         },
         ROLE_SPLIT_HOST_OWNER,
         applyFn
@@ -1557,9 +1553,7 @@ function createProjectMemberIpcBridge(deps) {
     const ctx = validateRoleSplitIpc(event, payload, { requireRequestId: true, requireHealthyBinding: true });
     if (!ctx.ok) return ctx;
     const { current, res } = await checkedMemberResult(ctx, () =>
-      ctx.rt.leader.projectManager.recoverRoleSplitOnRestart({
-        requiredAdapters: Array.isArray(payload.requiredAdapters) ? payload.requiredAdapters : undefined,
-      })
+      ctx.rt.leader.projectManager.recoverRoleSplitOnRestart({})
     );
     if (!current) return staleContext();
     notifyActiveSubscribers(ctx);

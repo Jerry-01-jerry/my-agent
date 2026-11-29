@@ -5,6 +5,7 @@ require('./_isolate-env');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const Module = require('node:module');
+const { spawn } = require('node:child_process');
 const os = require('node:os');
 const path = require('node:path');
 
@@ -14,6 +15,7 @@ const roleDeps = require('../project/role-dependencies');
 const roleScope = require('../project/role-scope');
 const roleTests = require('../project/role-tests');
 const roleIntegration = require('../project/role-integration');
+const roleProcTime = require('../project/role-proc-time');
 const { createFolderRegistry } = require('../project/files');
 const { createSnapshot } = require('../project/snapshot');
 const { openBudgetLedger } = require('../project/leader-budget');
@@ -982,6 +984,390 @@ async function runRoleRunTests(test) {
     assert.equal(ctrl.getState().lastLockError.code, roleIntegration.BLOCKER.LEGACY_LOCK_NEEDS_MIGRATION);
   });
 
+  // ── 5.5 R11-GF 回归：宿主口径不可被 IPC 改写 ─────────────────────
+  function makeRoleSplitController(dir, { fixtureOverrides = {}, mode = 'auto', modeRevision = 0, admissionOverrides = {}, autonomyV2 = true } = {}) {
+    const fix = makeValidAdmissionFixture(dir, fixtureOverrides);
+    const ctrl = roleRun.createRoleSplitController({
+      spaceId: 'sp-gf',
+      getBinding: () => ({ spaceId: 'sp-gf', folderId: 'fld-gf', bindingEpoch: 1, realPath: dir }),
+      isAutonomyV2Enabled: () => autonomyV2,
+      getMemberMode: () => ({ mode, modeRevision }),
+      getAdmissionConfig: () => ({
+        recordPath: fix.recordPath,
+        registryPath: fix.registryPath,
+        acceptanceManifest: fix.acceptanceManifest,
+        installedAdapters: fix.installedAdapters,
+        ...admissionOverrides,
+        requiredAdapters: admissionOverrides.requiredAdapters || fix.requiredAdapters,
+      }),
+      dataDir: path.join(dir, 'data'),
+    });
+    return { ctrl, fix };
+  }
+
+  await test('P1-1 预算与准入字段改白名单：IPC 传 estimatedCalls/testerCalls/hostMaxCalls/requiredAdapters 一律拒；批准按宿主口径重算核对，对不上拒批', async () => {
+    const dir = makeTemp('r11gf-p11-');
+    const { ctrl } = makeRoleSplitController(dir);
+
+    for (const badField of ['budget', 'estimatedCalls', 'testerCalls', 'hostMaxCalls', 'requiredAdapters', 'maxCalls', 'acceptanceReserve', 'paidGrants']) {
+      const res = ctrl.proposePlan({ goal: '伪造宿主口径', tasks: [{ taskId: 't1' }], [badField]: { hacked: true } });
+      assert.equal(res.ok, false, `propose 必须拒绝 ${badField}`);
+      assert.equal(res.code, 'FORBIDDEN_PAYLOAD_FIELD', badField);
+      assert.equal(res.field, badField);
+    }
+
+    const tasks = [{ taskId: 't1', writes: ['src/a.js'] }];
+    const good = ctrl.proposePlan({ goal: '正常提案', tasks });
+    assert.equal(good.ok, true, JSON.stringify(good));
+    const hostBudget = roleRun.deriveRoleSplitBudget(roleRun.normalizeRoleSplitTasks(tasks).tasks || tasks);
+    assert.equal(good.card.budget.acceptanceReserve.calls, 2, '验收预留由宿主推导且 ≥2');
+    assert.equal(good.card.budget.maxCalls, hostBudget.maxCalls);
+
+    const badApprove = ctrl.approvePlan(
+      { planId: good.card.planId, revision: 1, requiredAdapters: [] },
+      { role: 'owner', id: 'owner' }
+    );
+    assert.equal(badApprove.ok, false);
+    assert.equal(badApprove.code, 'FORBIDDEN_PAYLOAD_FIELD');
+    assert.equal(badApprove.field, 'requiredAdapters');
+
+    // 正常批准：卡上预算与宿主口径一致 → 通过
+    const okApprove = ctrl.approvePlan({ planId: good.card.planId, revision: 1 }, { role: 'owner', id: 'owner' });
+    assert.equal(okApprove.ok, true, JSON.stringify(okApprove));
+    assert.equal(okApprove.card.budget.acceptanceReserve.calls, 2);
+
+    // 卡上数字与宿主口径对不上 → 拒批（用变异体把批准侧重算换成空清单模拟漂移）
+    const drifted = loadRoleRunMutant([
+      ['const hostBudget = deriveRoleSplitBudget(approvedTasks);',
+       'const hostBudget = deriveRoleSplitBudget([]); // 变异点：批准侧不按任务清单重算'],
+    ]);
+    const dir2 = makeTemp('r11gf-p11b-');
+    const fix2 = makeValidAdmissionFixture(dir2);
+    const ctrl2 = drifted.createRoleSplitController({
+      spaceId: 'sp-gf2',
+      getBinding: () => ({ spaceId: 'sp-gf2', folderId: 'fld-gf2', bindingEpoch: 1, realPath: dir2 }),
+      isAutonomyV2Enabled: () => true,
+      getMemberMode: () => ({ mode: 'auto', modeRevision: 0 }),
+      getAdmissionConfig: () => ({
+        recordPath: fix2.recordPath,
+        registryPath: fix2.registryPath,
+        acceptanceManifest: fix2.acceptanceManifest,
+        installedAdapters: fix2.installedAdapters,
+        requiredAdapters: fix2.requiredAdapters,
+      }),
+      dataDir: path.join(dir2, 'data'),
+    });
+    const p2 = ctrl2.proposePlan({ goal: '漂移', tasks });
+    assert.equal(p2.ok, true, JSON.stringify(p2));
+    const mismatch = ctrl2.approvePlan({ planId: p2.card.planId, revision: 1 }, { role: 'owner', id: 'owner' });
+    assert.equal(mismatch.ok, false);
+    assert.equal(mismatch.code, 'BUDGET_MISMATCH');
+  });
+
+  await test('P1-2 准入范围只由宿主决定：payload 里的 requiredAdapters 收不窄；未点名但已安装的适配器失配也整轮关闭', () => {
+    const dir = makeTemp('r11gf-p12-');
+    const brokenFp = admission.computeAdapterFingerprint({
+      toolId: 'role-test-adapter',
+      toolVersion: '9.9.9',
+      capabilities: [admission.ADAPTER_CAPABILITIES.TESTER_TEXT_CHANNEL],
+      binaryDigest: 'bin-tester-999',
+    });
+    const { ctrl } = makeRoleSplitController(dir, {
+      fixtureOverrides: {
+        installedAdapters: {
+          'role-test-adapter': {
+            installed: true,
+            toolId: 'role-test-adapter',
+            toolVersion: '9.9.9',
+            capabilities: [admission.ADAPTER_CAPABILITIES.TESTER_TEXT_CHANNEL],
+            acceptanceFingerprint: brokenFp,
+          },
+        },
+      },
+      // 宿主只点名 codex-cli，但 role-test-adapter 已安装且版本失配 → 整轮关闭
+      admissionOverrides: {
+        requiredAdapters: [{ toolId: 'codex-cli', requiredCapability: admission.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE }],
+      },
+    });
+
+    const res = ctrl.proposePlan({ goal: '收窄准入范围', tasks: [{ taskId: 't1' }] });
+    assert.equal(res.ok, false, '未点名的已安装适配器失配也必须关闭整轮');
+    assert.equal(res.code, 'ADAPTER_VERSION_MISMATCH');
+
+    const narrowed = ctrl.proposePlan({ goal: 'payload 收窄', requiredAdapters: [], tasks: [{ taskId: 't1' }] });
+    assert.equal(narrowed.ok, false);
+    assert.equal(narrowed.code, 'FORBIDDEN_PAYLOAD_FIELD');
+    assert.equal(narrowed.field, 'requiredAdapters');
+
+    // 健康宿主：全量三件都进卡
+    const dir2 = makeTemp('r11gf-p12b-');
+    const { ctrl: okCtrl } = makeRoleSplitController(dir2);
+    const okRes = okCtrl.proposePlan({ goal: '健康', tasks: [{ taskId: 't1' }] });
+    assert.equal(okRes.ok, true, JSON.stringify(okRes));
+    const summary = okCtrl.getState().admission;
+    assert.deepEqual(summary.verifiedAdapterIds, ['codex-cli', 'host-file-tool', 'role-test-adapter']);
+    assert.deepEqual(summary.checkedAdapterIds, ['codex-cli', 'host-file-tool', 'role-test-adapter']);
+    assert.deepEqual(okRes.card.admissionSummary.verifiedAdapterIds, ['codex-cli', 'host-file-tool', 'role-test-adapter']);
+  });
+
+  await test('P1-3 锁探活按 LC_ALL=C 解析成数值：垃圾/中文/en_GB/空输出/ps 报错一律 uncertain 不回收，真死进程才回收', async () => {
+    function withFakePs(body) {
+      const bin = makeTemp('r11gf-bin-');
+      const psPath = path.join(bin, 'ps');
+      fs.writeFileSync(psPath, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+      const prev = process.env.PATH;
+      process.env.PATH = `${bin}:${prev}`;
+      return () => { process.env.PATH = prev; };
+    }
+
+    const realStart = roleProcTime.readProcessStartTime(process.pid);
+    assert.equal(typeof realStart, 'number', '真实 ps 的启动时刻必须解析成数值');
+
+    const live = { pid: process.pid, procStartTime: realStart, at: Date.now() };
+    assert.equal(roleRun.defaultProbeLockOwner(live).status, 'alive');
+
+    const reused = roleRun.defaultProbeLockOwner({ pid: process.pid, procStartTime: realStart - 3_600_000, at: Date.now() });
+    assert.equal(reused.status, 'dead');
+    assert.equal(reused.evidence.reason, 'PID_REUSED');
+
+    for (const [label, body] of [
+      ['垃圾输出', 'echo "ps: no such info"'],
+      ['中文格式', 'echo "2026年11月29日 星期日 17时51分01秒"'],
+      ['en_GB 格式', 'echo "Sun 29 Nov 17:51:01 2026"'],
+      ['空输出', 'printf ""'],
+      ['ps 报错', 'exit 1'],
+    ]) {
+      const restore = withFakePs(body);
+      try {
+        const probe = roleRun.defaultProbeLockOwner(live);
+        assert.equal(probe.status, 'uncertain', `${label} 不允许判死`);
+        assert.equal(probe.reason, 'PROC_START_TIME_UNVERIFIABLE', label);
+      } finally {
+        restore();
+      }
+    }
+
+    // 锁里没有启动时刻 → 无依据，保持 uncertain
+    const noRecord = roleRun.defaultProbeLockOwner({ pid: process.pid, at: Date.now() });
+    assert.equal(noRecord.status, 'uncertain');
+    assert.equal(noRecord.reason, 'PID_ALIVE_OR_REUSE_UNVERIFIED');
+
+    // 整条链路：垃圾 ps 下不回收锁
+    const dir = makeTemp('r11gf-lock-');
+    const binding = { spaceId: 'sp-p13', folderId: 'fld-p13', realPath: dir };
+    const entry = roleRun.createBindingPublishCoordinator({ dataDir: dir, binding });
+    fs.writeFileSync(entry.lockPath, JSON.stringify({ pid: process.pid, at: Date.now(), procStartTime: realStart }));
+    const restore = withFakePs('echo "ps: 输出无法识别"');
+    try {
+      const res = await roleRun.recoverStalePublishLock({
+        binding,
+        coordinator: entry.coordinator,
+        lockPath: entry.lockPath,
+        baselineSnapshot: null,
+        probeLockOwner: roleRun.defaultProbeLockOwner,
+        now: Date.now,
+      });
+      assert.equal(res.ok, false, '垃圾输出必须保持 RESUME_REQUIRED');
+      assert.equal(res.code, 'RESUME_REQUIRED');
+      assert.equal(fs.existsSync(entry.lockPath), true, '拿不到依据时锁必须留着');
+    } finally {
+      restore();
+    }
+
+    // 记录值与现读值明确不同 → 认定 pid 复用，回收
+    fs.writeFileSync(entry.lockPath, JSON.stringify({ pid: process.pid, at: Date.now(), procStartTime: realStart - 3_600_000 }));
+    const reclaimed = await roleRun.recoverStalePublishLock({
+      binding,
+      coordinator: entry.coordinator,
+      lockPath: entry.lockPath,
+      baselineSnapshot: null,
+      probeLockOwner: roleRun.defaultProbeLockOwner,
+      now: Date.now,
+    });
+    assert.equal(reclaimed.ok, true, JSON.stringify(reclaimed));
+    assert.equal(fs.existsSync(entry.lockPath), false, '确认 pid 复用后锁被回收');
+
+    // 真死进程：子进程退出后 pid 探活 ESRCH → 回收
+    const child = spawn(process.execPath, ['-e', 'process.exit(0)'], { stdio: 'ignore' });
+    const childPid = child.pid;
+    await new Promise((resolve) => child.on('exit', resolve));
+    const deadProbe = roleRun.defaultProbeLockOwner({ pid: childPid, procStartTime: realStart, at: Date.now() });
+    assert.equal(deadProbe.status, 'dead');
+    assert.equal(deadProbe.evidence.code, 'ESRCH');
+  });
+
+  await test('P2-1 缺测试步数直接拦：组合命令/空命令/未给步数一律 MISSING_TEST_STEP_PLAN，显式步数才放行', () => {
+    const treeHash = roleIntegration.sha256Text('tree-p21');
+    const reportBytes = 'review approved';
+    const review = { verdict: 'approved', treeHash, reportBytes, digest: roleIntegration.sha256Text(reportBytes) };
+    const base = {
+      expectedTreeHash: treeHash,
+      mergedTreeHash: treeHash,
+      review,
+      candidates: [{ taskId: 't1' }],
+      receipts: [{ taskId: 't1', receiptId: 'rcpt-p21' }],
+    };
+    const tests = (steps) => ({
+      ok: true,
+      ran: true,
+      passed: true,
+      exitCode: 0,
+      treeHash,
+      postTreeHash: treeHash,
+      steps: Array.from({ length: steps }, () => ({ passed: true, exitCode: 0 })),
+    });
+
+    const cases = [
+      ['无命令无显式步数', {}, tests(2)],
+      ['&& 组合命令', { baselineTestCommand: 'npm test && npm run lint' }, tests(2)],
+      ['; 组合命令', { baselineTestCommand: 'npm test; npm run lint' }, tests(2)],
+      ['管道命令', { baselineTestCommand: 'npm test | tee out.txt' }, tests(2)],
+      ['空命令', { baselineTestCommand: '' }, tests(2)],
+      ['命令行换行但未跑够步数', { baselineTestCommand: 'npm test\nnpm run lint' }, tests(1)],
+    ];
+    for (const [label, extra, testEvidence] of cases) {
+      const res = roleRun.verifyReleaseEvidence({ ...base, ...extra, tests: testEvidence });
+      assert.equal(res.releaseEligible, false, label);
+      assert.ok(
+        res.blockers.some((b) => b.code === 'MISSING_TEST_STEP_PLAN' || b.code === 'TESTS_PARTIAL'),
+        `${label} 必须被拦：${JSON.stringify(res.blockers)}`
+      );
+    }
+    for (const [label, extra] of [
+      ['组合命令确实算不出步数', { baselineTestCommand: 'npm test && npm run lint' }],
+      ['缺命令', {}],
+    ]) {
+      const res = roleRun.verifyReleaseEvidence({ ...base, ...extra, tests: tests(2) });
+      assert.ok(res.blockers.some((b) => b.code === 'MISSING_TEST_STEP_PLAN'), label);
+    }
+
+    const explicit = roleRun.verifyReleaseEvidence({ ...base, expectedSteps: 2, tests: tests(2) });
+    assert.equal(explicit.releaseEligible, true, JSON.stringify(explicit));
+    const baselineOnly = roleRun.verifyReleaseEvidence({ ...base, baselineTestCommand: 'npm test', tests: tests(1) });
+    assert.equal(baselineOnly.releaseEligible, true, JSON.stringify(baselineOnly));
+  });
+
+  await test('P2-2 缺 applyFn 一律 APPLY_REQUIRED：控制器内不再自造成功回执', async () => {
+    const dir = makeTemp('r11gf-p22-');
+    const { ctrl } = makeRoleSplitController(dir);
+    const prop = ctrl.proposePlan({ goal: '合并前', tasks: [{ taskId: 't1', writes: ['src/a.js'] }] });
+    assert.equal(prop.ok, true, JSON.stringify(prop));
+    const appr = ctrl.approvePlan({ planId: prop.card.planId, revision: 1 }, { role: 'owner', id: 'owner' });
+    assert.equal(appr.ok, true, JSON.stringify(appr));
+    const staged = ctrl.stageMergeCard({
+      mergeCardId: 'mc-gf-1',
+      mergeCardVersion: 1,
+      baselineTreeHash: roleIntegration.sha256Text('b'),
+      finalTreeHash: roleIntegration.sha256Text('f'),
+      ops: [{ op: 'add', relPath: 'src/a.js', beforeHash: null, afterHash: roleIntegration.sha256Text('a') }],
+      sensitiveOps: [],
+    });
+    assert.equal(staged.ok, true, JSON.stringify(staged));
+
+    const noApply = await ctrl.approveMerge({ mergeCardId: 'mc-gf-1', mergeCardVersion: 1, approvedSensitiveOps: [] }, { role: 'owner', id: 'owner' });
+    assert.equal(noApply.ok, false);
+    assert.equal(noApply.code, 'APPLY_REQUIRED');
+    assert.equal(ctrl.getState().lastPublishState, null, '没有执行器就不可能产生发布态');
+
+    // payload 里塞 _apply 不算数（白名单之外 → 直接拒）
+    const forged = await ctrl.approveMerge(
+      { mergeCardId: 'mc-gf-1', mergeCardVersion: 1, approvedSensitiveOps: [], _apply: async () => ({ ok: true }) },
+      { role: 'owner', id: 'owner' }
+    );
+    assert.equal(forged.ok, false);
+    assert.equal(forged.code, 'FORBIDDEN_PAYLOAD_FIELD');
+    assert.equal(forged.field, '_apply');
+  });
+
+  await test('P2-3 tasks 与差额卡入卡前校验：类型/未知字段/重复 taskId/路径越界一律拒', () => {
+    const dir = makeTemp('r11gf-p23-');
+    const { ctrl } = makeRoleSplitController(dir);
+
+    assert.equal(ctrl.proposePlan({ goal: 'x', tasks: 'nope' }).code, 'INVALID_TASKS');
+    assert.equal(ctrl.proposePlan({ goal: 'x', tasks: [{ taskId: 't1' }, { taskId: 't1' }] }).code, 'DUPLICATE_TASK_ID');
+    assert.equal(ctrl.proposePlan({ goal: 'x', tasks: [{ taskId: 't1', budget: { maxCalls: 99 } }] }).code, 'INVALID_TASKS');
+    assert.equal(ctrl.proposePlan({ goal: 'x', tasks: [{ taskId: 't1', writes: ['../escape.js'] }] }).code, 'INVALID_TASKS');
+
+    const prop = ctrl.proposePlan({ goal: '有效', tasks: [{ taskId: 't1', writes: ['src/a.js'] }] });
+    assert.equal(prop.ok, true, JSON.stringify(prop));
+    const appr = ctrl.approvePlan({ planId: prop.card.planId, revision: 1 }, { role: 'owner', id: 'owner' });
+    assert.equal(appr.ok, true, JSON.stringify(appr));
+
+    assert.equal(ctrl.stageDeltaCard({ delta: { addedPaths: ['src/b.js'], evil: 1 } }).code, 'INVALID_DELTA');
+    assert.equal(ctrl.stageDeltaCard({ delta: { addedPaths: ['../escape.js'] } }).code, 'INVALID_DELTA');
+    assert.equal(ctrl.stageDeltaCard({ delta: { addedCalls: '2' } }).code, 'INVALID_DELTA');
+    assert.equal(ctrl.stageDeltaCard({ delta: { addedPaths: ['src/b.js'] }, serialOrder: 't1' }).code, 'INVALID_DELTA');
+    assert.equal(ctrl.stageDeltaCard({ delta: { addedPaths: ['src/b.js'] }, serialOrder: [{ taskId: 'tUnknown' }] }).code, 'INVALID_DELTA');
+
+    const okDelta = ctrl.stageDeltaCard({ delta: { addedPaths: ['src/b.js'], addedCalls: 1 }, serialOrder: [{ taskId: 't1' }], reason: '冻结后新增依赖' });
+    assert.equal(okDelta.ok, true, JSON.stringify(okDelta));
+    assert.deepEqual(okDelta.deltaCard.delta.addedPaths, ['src/b.js']);
+    const apprDelta = ctrl.approveDelta({ deltaId: okDelta.deltaCard.deltaId, revision: 1 }, { role: 'owner', id: 'owner' });
+    assert.equal(apprDelta.ok, true, JSON.stringify(apprDelta));
+  });
+
+  await test('P3-1 同波两候选写同一模块：同波只放一个，其余推到下一波', () => {
+    const dir = makeTemp('r11gf-p31-');
+    const root = path.join(dir, 'tree');
+    fs.mkdirSync(path.join(root, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'src', 'shared.js'), 'exports.x = 1;\n', 'utf8');
+    fs.writeFileSync(path.join(root, 'src', 'a.js'), "require('./shared');\n", 'utf8');
+    const graph = roleDeps.buildDependencyGraph({ root, entries: ['src/a.js', 'src/shared.js'], complete: true });
+
+    const waves = roleRun.planExecutionWaves({
+      tasks: [
+        { taskId: 'tA', stageIndex: 0, entries: ['src/a.js'], writes: ['src/shared.js'] },
+        { taskId: 'tB', stageIndex: 0, entries: ['src/shared.js'], writes: ['src/shared.js'] },
+      ],
+      dependencyGraph: graph,
+      maxConcurrent: 2,
+    });
+    assert.equal(waves.ok, true, JSON.stringify(waves));
+    assert.equal(waves.waves[0].length, 1, '写同一模块的两个候选不能同波');
+    assert.equal(waves.waves.flat().length, 2, '两个任务都得排进去');
+  });
+
+  await test('P3-3 lastLockError 每次发布结果都刷新：锁失败后普通失败不能残留旧锁错误', async () => {
+    const dir = makeTemp('r11gf-p33-');
+    const { ctrl } = makeRoleSplitController(dir);
+    const prop = ctrl.proposePlan({ goal: '锁错误刷新', tasks: [{ taskId: 't1', writes: ['src/a.js'] }] });
+    assert.equal(prop.ok, true, JSON.stringify(prop));
+    assert.equal(ctrl.approvePlan({ planId: prop.card.planId, revision: 1 }, { role: 'owner', id: 'owner' }).ok, true);
+
+    const entry = ctrl.getCoordinatorEntry();
+    const realStart = roleProcTime.readProcessStartTime(process.pid);
+    fs.writeFileSync(entry.lockPath, JSON.stringify({ pid: process.pid, at: Date.now(), procStartTime: realStart }));
+
+    const staged = ctrl.stageMergeCard({
+      mergeCardId: 'mc-gf-33',
+      mergeCardVersion: 1,
+      baselineTreeHash: roleIntegration.sha256Text('b3'),
+      finalTreeHash: roleIntegration.sha256Text('f3'),
+      ops: [{ op: 'add', relPath: 'src/a.js', beforeHash: null, afterHash: roleIntegration.sha256Text('a3') }],
+      sensitiveOps: [],
+    });
+    assert.equal(staged.ok, true, JSON.stringify(staged));
+
+    const locked = await ctrl.approveMerge(
+      { mergeCardId: 'mc-gf-33', mergeCardVersion: 1, approvedSensitiveOps: [] },
+      { role: 'owner', id: 'owner' },
+      async () => ({ ok: true, receipt: { receiptId: 'never', treeHash: roleIntegration.sha256Text('f3') } })
+    );
+    assert.equal(locked.ok, false);
+    const lockCode = ctrl.getState().lastLockError && ctrl.getState().lastLockError.code;
+    assert.ok(lockCode, '锁占用必须记进 lastLockError');
+
+    fs.rmSync(entry.lockPath, { force: true });
+    const boom = await ctrl.approveMerge(
+      { mergeCardId: 'mc-gf-33', mergeCardVersion: 1, approvedSensitiveOps: [] },
+      { role: 'owner', id: 'owner' },
+      async () => { throw new Error('apply 崩了'); }
+    );
+    assert.equal(boom.ok, false);
+    assert.equal(ctrl.getState().lastLockError.code, 'PUBLISH_FAILED', '普通失败必须覆盖上一次的锁错误');
+    assert.equal(ctrl.getState().lastLockError.retryable, true);
+  });
+
   // ── 6. 架构原文五条必抓变异 ──────────────────────────────────────
   // M1: 开关关或记录失配仍派工
   const m1Probe = (mod) => {
@@ -1083,13 +1469,78 @@ async function runRoleRunTests(test) {
     return applyCalls === 1 || Boolean(res && res.published === true);
   };
 
-  await test('架构五条必抓变异全部被捕获，且真实实现自检全拦截', async () => {
+
+  // M6: 只验点名适配器（R11-GF P1-2）
+  const m6Probe = (admissionMod) => {
+    const dir = makeTemp('r11gf-m6-');
+    const fix = makeValidAdmissionFixture(dir, {
+      installedAdapters: {
+        'role-test-adapter': {
+          installed: true,
+          toolId: 'role-test-adapter',
+          toolVersion: '9.9.9',
+          capabilities: [admission.ADAPTER_CAPABILITIES.TESTER_TEXT_CHANNEL],
+          acceptanceFingerprint: 'f'.repeat(64),
+        },
+      },
+    });
+    const registry = JSON.parse(fs.readFileSync(fix.registryPath, 'utf8'));
+    const res = admissionMod.verifySelectedAdapters({
+      registry,
+      installedAdapters: fix.installedAdapters,
+      requiredAdapters: [{ toolId: 'codex-cli', requiredCapability: admission.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE }],
+    });
+    return Boolean(res && res.ok === true);
+  };
+
+  // M7: 解析失败判死（R11-GF P1-3）
+  const m7Probe = (mod) => {
+    const bin = makeTemp('r11gf-m7-bin-');
+    fs.writeFileSync(path.join(bin, 'ps'), '#!/bin/sh\necho "ps: 无法识别的输出"\n', { mode: 0o755 });
+    const prev = process.env.PATH;
+    process.env.PATH = `${bin}:${prev}`;
+    try {
+      const probe = mod.defaultProbeLockOwner({ pid: process.pid, procStartTime: 1, at: Date.now() });
+      return probe.status === 'dead';
+    } finally {
+      process.env.PATH = prev;
+    }
+  };
+
+  // M8: 缺步数放行（R11-GF P2-1）
+  const m8Probe = (mod) => {
+    const treeHash = roleIntegration.sha256Text('tree-m8');
+    const reportBytes = 'review approved';
+    const res = mod.verifyReleaseEvidence({
+      expectedTreeHash: treeHash,
+      mergedTreeHash: treeHash,
+      baselineTestCommand: 'npm test && npm run lint',
+      tests: {
+        ok: true,
+        ran: true,
+        passed: true,
+        exitCode: 0,
+        treeHash,
+        postTreeHash: treeHash,
+        steps: [{ passed: true, exitCode: 0 }, { passed: true, exitCode: 0 }],
+      },
+      review: { verdict: 'approved', treeHash, reportBytes, digest: roleIntegration.sha256Text(reportBytes) },
+      candidates: [{ taskId: 't1' }],
+      receipts: [{ taskId: 't1', receiptId: 'rcpt-m8' }],
+    });
+    return res.releaseEligible === true;
+  };
+
+  await test('架构必抓变异（五条 + R11-GF 新增三条）全部被捕获，且真实实现自检全拦截', async () => {
     // 真实实现自检
     assert.equal(m1Probe(roleRun), false);
     assert.equal(m2Probe(roleRun), false);
     assert.equal(m3Probe(roleRun), false);
     assert.equal(m4Probe(require('../project/leader-budget')), false);
     assert.equal(await m5Probe(roleRun), false);
+    assert.equal(m6Probe(admission), false);
+    assert.equal(m7Probe(roleRun), false);
+    assert.equal(m8Probe(roleRun), false);
 
     // M1
     const mut1 = loadRoleRunMutant([
@@ -1100,8 +1551,8 @@ async function runRoleRunTests(test) {
 
     // M2
     const mut2 = loadRoleRunMutant([
-      ['if (Object.hasOwn(payload, field)) {\n      return fail(',
-       'if (false && Object.hasOwn(payload, field)) { // 变异点：信任 IPC 预算字段\n      return fail('],
+      ['const allowed = roleSplitAllowedIpcFields(operation);',
+       'const allowed = new Set(Object.keys(payload)); // 变异点：白名单退化成放行，信任 IPC 预算字段'],
     ]);
     assert.equal(m2Probe(mut2), true, 'M2（信任 IPC 预算）必须被捕获');
 
@@ -1125,6 +1576,27 @@ async function runRoleRunTests(test) {
        'const receiptCheck = { ok: true }; // 变异点：无合并回执仍发布\n  if (!receiptCheck.ok) {'],
     ]);
     assert.equal(await m5Probe(mut5), true, 'M5（无合并回执仍发布）必须被捕获');
+
+    // M6：只验点名适配器
+    const mut6 = loadRoleRunMutant([
+      ['for (const toolId of Object.keys(installedMap).sort()) {',
+       'for (const toolId of []) { // 变异点：只验点名适配器'],
+    ], 'role-admission.js');
+    assert.equal(m6Probe(mut6), true, 'M6（只验点名适配器）必须被捕获');
+
+    // M7：解析失败判死
+    const mut7 = loadRoleRunMutant([
+      ["    if (!currentStart) {\n      return { status: 'uncertain', reason: 'PROC_START_TIME_UNVERIFIABLE', pid };\n    }",
+       "    if (false) { // 变异点：读不到启动时刻也判死\n      return { status: 'uncertain', reason: 'PROC_START_TIME_UNVERIFIABLE', pid };\n    }"],
+    ]);
+    assert.equal(m7Probe(mut7), true, 'M7（解析失败判死）必须被捕获');
+
+    // M8：缺步数放行
+    const mut8 = loadRoleRunMutant([
+      ['if (!Number.isInteger(computedExpectedSteps)) {',
+       'if (false) { // 变异点：缺步数直接放行'],
+    ]);
+    assert.equal(m8Probe(mut8), true, 'M8（缺步数放行）必须被捕获');
   });
 
   // 清理临时目录
