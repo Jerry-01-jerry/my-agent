@@ -23,6 +23,8 @@ const snapshotMod = require('../project/snapshot');
 const { buildDependencyGraph, reachable } = require('../project/role-dependencies');
 const { createLeaseLedger } = require('../project/role-scope');
 const qoderWriter = require('../workers/qoder-writer');
+const rolePublishHost = require('../project/role-publish-host');
+const roleRun = require('../project/role-run');
 
 const tempDirs = [];
 function tempDir(prefix) {
@@ -1744,6 +1746,410 @@ async function runRoleIntegrationTests(test) {
     }
   });
 
+  // ================================================================ ⑧g R11-I3 生产发布、快照与逐绑定续撤
+  function makeProductionPublishFixture(initialFiles, targetFiles, extra = {}) {
+    const projectDir = tempDir('r11i3-proj-');
+    const stagingParent = tempDir('r11i3-staging-');
+    const dataDir = tempDir('r11i3-data-');
+    const backupBaseDir = tempDir('r11i3-backup-');
+    writeFiles(projectDir, initialFiles, extra.initialModes || {});
+    const binding = makeBinding(projectDir, {
+      projectId: extra.projectId || `proj-${crypto.randomBytes(4).toString('hex')}`,
+      spaceId: extra.spaceId || 'space-i3',
+      bindingEpoch: extra.bindingEpoch ?? 1,
+    });
+    const stagingDir = path.join(stagingParent, 'frozen');
+    const frozen = makeFrozen(stagingDir, targetFiles);
+    const baselineTreeHash = treeHashOf(projectDir);
+    const finalTreeHash = frozen.treeHash;
+
+    const previewSnapDir = tempDir('r11i3-preview-snap-');
+    const previewSnap = snapshotMod.createSnapshot(binding, {
+      backupBaseDir: previewSnapDir,
+      runId: 'preview',
+      round: 0,
+      tag: 'preview',
+    });
+    assert.equal(previewSnap.ok, true, `预览快照失败：${previewSnap.error}`);
+    const described = qoderWriter.describePublishOperations({ frozen, baselineSnapshot: previewSnap.snapshot });
+    assert.equal(described.ok, true, `描述发布操作失败：${described.error}`);
+
+    const deletedFiles = described.ops.filter((o) => o.op === 'delete').map((o) => o.relPath);
+    const sensitiveOps = deletedFiles.map((rel) => ({ id: `delete:${rel}`, type: 'delete', path: rel }));
+    const gateResult = {
+      releaseAllowed: true,
+      candidateTreeHash: finalTreeHash,
+      diff: described.diff,
+      deletedFiles,
+      movedFiles: [],
+    };
+    const mergeCard = roleRun.createMergeConfirmationCard({
+      mergeCardId: extra.mergeCardId || `mcard-${crypto.randomBytes(4).toString('hex')}`,
+      mergeCardVersion: 1,
+      planCard: { planId: 'plan-i3', revision: 1 },
+      finalTreeHash,
+      baselineTreeHash,
+      ops: described.ops,
+      sensitiveOps,
+      testEvidence: { releaseEligible: true, expectedSteps: 1 },
+      reviewEvidence: { verdict: 'approved', digest: sha256Text('ok'), treeHash: finalTreeHash },
+      spaceId: binding.spaceId,
+      bindingEpoch: binding.bindingEpoch,
+      modeRevision: 0,
+    });
+    const mergeReceipt = {
+      approved: true,
+      actor: 'owner',
+      mergeCardId: mergeCard.mergeCardId,
+      mergeCardVersion: mergeCard.mergeCardVersion,
+      baselineTreeHash,
+      finalTreeHash,
+      spaceId: binding.spaceId,
+      bindingEpoch: binding.bindingEpoch,
+      approvedSensitiveOps: sensitiveOps.map((s) => s.id),
+      approvedAt: Date.now(),
+    };
+    const coordEntry = roleRun.createBindingPublishCoordinator({ dataDir, binding, waitMs: 2000, waitIntervalMs: 5 });
+    return {
+      projectDir,
+      dataDir,
+      backupBaseDir,
+      binding,
+      frozen,
+      gateResult,
+      mergeCard,
+      mergeReceipt,
+      coordinator: coordEntry.coordinator,
+      paths: coordEntry,
+    };
+  }
+
+  await test('R11-I3 生产发布：add+modify+delete 落盘、真实基线快照验真、写前意图与写后回执、独立整树实算与单飞并发', async () => {
+    const fx = makeProductionPublishFixture(
+      { 'keep.js': 'keep\n', 'edit.js': 'v1\n', 'gone.js': 'old\n' },
+      { 'keep.js': 'keep\n', 'edit.js': 'v2\n', 'new.js': 'hello\n' }
+    );
+    const events = [];
+    const lockOrder = [];
+    const lockManager = {
+      acquire: (_binding, opts) => {
+        lockOrder.push(`project-lock:${opts.kind}`);
+        return { ok: true, release: () => lockOrder.push('project-unlock') };
+      },
+    };
+
+    const [resA, resB] = await Promise.all([
+      rolePublishHost.executeProductionPublish({
+        binding: fx.binding,
+        coordinator: fx.coordinator,
+        mergeCard: fx.mergeCard,
+        mergeReceipt: fx.mergeReceipt,
+        frozen: fx.frozen,
+        gateResult: fx.gateResult,
+        releaseEvidence: { releaseEligible: true },
+        backupBaseDir: fx.backupBaseDir,
+        lockManager,
+        onBeforeOp: (step) => {
+          events.push(`before:${step.op}:${step.relPath}`);
+          const latest = fx.coordinator.journal.latest(fx.mergeCard.publishKey);
+          assert.ok(latest && Array.isArray(latest.intendedOps), '写前意图必须已落盘');
+          assert.ok(latest.intendedOps.some((i) => i.relPath === step.relPath), '当前路径意图必须先于写入落盘');
+        },
+        onAfterOp: (r) => events.push(`after:${r.op}:${r.relPath}`),
+      }),
+      rolePublishHost.executeProductionPublish({
+        binding: fx.binding,
+        coordinator: fx.coordinator,
+        mergeCard: fx.mergeCard,
+        mergeReceipt: fx.mergeReceipt,
+        frozen: fx.frozen,
+        gateResult: fx.gateResult,
+        releaseEvidence: { releaseEligible: true },
+        backupBaseDir: fx.backupBaseDir,
+      }),
+    ]);
+
+    assert.equal(resA.ok, true, JSON.stringify(resA));
+    assert.equal(resB.ok, true, JSON.stringify(resB));
+    assert.deepEqual([resA.published, resB.published].sort(), [false, true], '两窗同时点只能真正发布一次');
+    assert.equal(resA.receipt.receiptId, resB.receipt.receiptId, '两窗必须拿到同一张回执');
+    assert.equal(readRel(fx.projectDir, 'edit.js'), 'v2\n');
+    assert.equal(readRel(fx.projectDir, 'new.js'), 'hello\n');
+    assert.equal(existsRel(fx.projectDir, 'gone.js'), false);
+    assert.equal(treeHashOf(fx.projectDir), fx.mergeCard.finalTreeHash, '真实目录独立重算必须等于最终树');
+    assert.equal(lockOrder[0], 'project-lock:run', '必须先持项目运行锁再进绑定发布锁');
+    assert.equal(lockOrder[lockOrder.length - 1], 'project-unlock');
+
+    const latest = fx.coordinator.journal.latest(fx.mergeCard.publishKey);
+    assert.equal(latest.phase, integration.PUBLISH_PHASES.COMPLETED);
+    assert.equal(latest.journalFormatVersion, integration.JOURNAL_FORMAT_VERSION);
+    assert.ok(latest.snapshotRef && latest.snapshotRef.snapshotId, '日志必须保存可信快照引用');
+    assert.equal(latest.snapshotRef.baselineCandidateTreeHash, fx.mergeCard.baselineTreeHash);
+    assert.ok(Array.isArray(latest.appliedReceipts) && latest.appliedReceipts.length === 3);
+    assert.ok(events.includes('before:add:new.js') && events.includes('after:delete:gone.js'));
+  });
+
+  await test('R11-I3 生产发布：空差异无变更结案不构造空日志；纯 chmod 差异拒为 PUBLISH_DIFF_MISMATCH', async () => {
+    const fxEmpty = makeProductionPublishFixture({ 'same.js': 'same\n' }, { 'same.js': 'same\n' });
+    const emptyRes = await rolePublishHost.executeProductionPublish({
+      binding: fxEmpty.binding,
+      coordinator: fxEmpty.coordinator,
+      mergeCard: fxEmpty.mergeCard,
+      mergeReceipt: fxEmpty.mergeReceipt,
+      frozen: fxEmpty.frozen,
+      gateResult: fxEmpty.gateResult,
+      backupBaseDir: fxEmpty.backupBaseDir,
+    });
+    assert.equal(emptyRes.ok, true, JSON.stringify(emptyRes));
+    assert.equal(emptyRes.noOp, true);
+    assert.equal(emptyRes.published, false);
+    assert.equal(fxEmpty.coordinator.journal.records().length, 0, '空差异不得构造空日志');
+
+    const projDir = tempDir('r11i3-chmod-');
+    writeFiles(projDir, { 'run.sh': '#!/bin/sh\necho hi\n' }, { 'run.sh': 0o644 });
+    const binding = makeBinding(projDir);
+    const snap = snapshotMod.createSnapshot(binding, {
+      backupBaseDir: tempDir('r11i3-chmod-snap-'),
+      runId: 'chmod-test',
+      round: 1,
+      tag: 'chmod',
+    });
+    assert.equal(snap.ok, true);
+    const stagingDir = path.join(tempDir('r11i3-chmod-stg-'), 'frozen');
+    const frozenBase = makeFrozen(stagingDir, { 'run.sh': '#!/bin/sh\necho hi\n' });
+    const frozen = {
+      ...frozenBase,
+      files: frozenBase.files.map((f) => ({ ...f, sourceMode: 0o755 })),
+    };
+    const described = qoderWriter.describePublishOperations({ frozen, baselineSnapshot: snap.snapshot });
+    assert.equal(described.ok, false);
+    assert.equal(described.error, 'PUBLISH_DIFF_MISMATCH');
+  });
+
+  await test('R11-I3 中途失败保活与启动续撤：部分写入崩溃保持 applying + RESUME_REQUIRED，启动回收死锁重新抢锁并按发布键恢复真实快照', async () => {
+    const fx = makeProductionPublishFixture(
+      { 'a.js': 'A0\n', 'b.js': 'B0\n', 'c.js': 'C0\n' },
+      { 'a.js': 'A1\n', 'b.js': 'B1\n', 'c.js': 'C0\n', 'd.js': 'D1\n' }
+    );
+    let steps = 0;
+    const failed = await rolePublishHost.executeProductionPublish({
+      binding: fx.binding,
+      coordinator: fx.coordinator,
+      mergeCard: fx.mergeCard,
+      mergeReceipt: fx.mergeReceipt,
+      frozen: fx.frozen,
+      gateResult: fx.gateResult,
+      backupBaseDir: fx.backupBaseDir,
+      onBeforeOp: () => {
+        steps += 1;
+        if (steps === 3) throw new Error('SIMULATED_CRASH_MID_PUBLISH');
+      },
+    });
+    assert.equal(failed.ok, false);
+    assert.equal(failed.code, 'RESUME_REQUIRED', '部分写入后中断必须保持 applying + RESUME_REQUIRED，不得 abort');
+    const midRec = fx.coordinator.journal.latest(fx.mergeCard.publishKey);
+    assert.equal(midRec.phase, integration.PUBLISH_PHASES.APPLYING);
+    assert.ok(midRec.snapshotRef && midRec.snapshotRef.snapshotId);
+    assert.equal(existsRel(fx.projectDir, 'd.js'), true, '第 1 步新增文件已落盘');
+    assert.equal(readRel(fx.projectDir, 'a.js'), 'A1\n', '第 2 步修改文件已落盘');
+    assert.equal(readRel(fx.projectDir, 'b.js'), 'B0\n', '第 3 步尚未写入');
+
+    fs.writeFileSync(fx.paths.lockPath, JSON.stringify({ pid: 999999, at: Date.now() - 5000, procStartTime: null }));
+
+    let probeCalls = 0;
+    const recovered = await rolePublishHost.recoverBindingPublish({
+      binding: fx.binding,
+      dataDir: fx.dataDir,
+      backupBaseDir: fx.backupBaseDir,
+      probeLockOwner: (info) => {
+        probeCalls += 1;
+        assert.equal(info.pid, 999999);
+        return { status: 'dead', evidence: { pid: info.pid, code: 'ESRCH' } };
+      },
+    });
+    assert.equal(probeCalls, 1);
+    assert.equal(recovered.ok, true, JSON.stringify(recovered));
+    assert.equal(recovered.reclaimed, true);
+    assert.ok(recovered.lockReclaimedRecord && recovered.lockReclaimedRecord.journalFormatVersion === integration.JOURNAL_FORMAT_VERSION);
+    assert.equal(fs.existsSync(fx.paths.lockPath), false, '恢复后必须释放重新取得的绑定锁');
+    assert.equal(readRel(fx.projectDir, 'a.js'), 'A0\n', '已写文件必须从真实基线快照精确恢复');
+    assert.equal(readRel(fx.projectDir, 'b.js'), 'B0\n');
+    assert.equal(readRel(fx.projectDir, 'c.js'), 'C0\n');
+    assert.equal(existsRel(fx.projectDir, 'd.js'), false, '新增文件若已写也必须撤除');
+    assert.equal(fx.coordinator.journal.latest(fx.mergeCard.publishKey).phase, integration.PUBLISH_PHASES.ROLLED_BACK);
+  });
+
+  await test('R11-I3 写前意图防线：未落意图路径被外部改动（UNINTENDED_PATH_MODIFIED）直接锁定绑定零覆盖', async () => {
+    const fx3 = makeProductionPublishFixture(
+      { 'a.js': 'A0\n', 'b.js': 'B0\n', 'c.js': 'C0\n' },
+      { 'a.js': 'A1\n', 'b.js': 'B1\n', 'c.js': 'C1\n' }
+    );
+    let steps3 = 0;
+    const fail3 = await rolePublishHost.executeProductionPublish({
+      binding: fx3.binding,
+      coordinator: fx3.coordinator,
+      mergeCard: fx3.mergeCard,
+      mergeReceipt: fx3.mergeReceipt,
+      frozen: fx3.frozen,
+      gateResult: fx3.gateResult,
+      backupBaseDir: fx3.backupBaseDir,
+      onBeforeOp: () => {
+        steps3 += 1;
+        if (steps3 === 2) throw new Error('CRASH_BEFORE_C');
+      },
+    });
+    assert.equal(fail3.code, 'RESUME_REQUIRED');
+    writeFiles(fx3.projectDir, { 'c.js': 'C1\n' });
+    const rec3 = await rolePublishHost.recoverBindingPublish({
+      binding: fx3.binding,
+      dataDir: fx3.dataDir,
+      backupBaseDir: fx3.backupBaseDir,
+    });
+    assert.equal(rec3.ok, false);
+    assert.equal(rec3.code, integration.BLOCKER.BINDING_LOCKED);
+    assert.equal(rec3.locked, true);
+    assert.equal(readRel(fx3.projectDir, 'c.js'), 'C1\n', '未落意图路径被外部改动，必须一个字节都不覆盖');
+  });
+
+  await test('R11-I3 快照验真：缺 snapshotRef 或备份字节被篡改时保持 applying + RESUME_REQUIRED，绝不凭当前树补拍', async () => {
+    const fxMissing = makeProductionPublishFixture({ 'a.js': 'A0\n' }, { 'a.js': 'A1\n' });
+    const beforeA = hashRel(fxMissing.projectDir, 'a.js');
+    writeFiles(fxMissing.projectDir, { 'a.js': 'A1\n' });
+    fxMissing.coordinator.journal.begin({
+      key: 'no-snap-key',
+      baselineTreeHash: sha256Text('b'),
+      finalTreeHash: sha256Text('f'),
+      ops: [{ op: 'modify', relPath: 'a.js', beforeHash: beforeA, afterHash: hashRel(fxMissing.projectDir, 'a.js') }],
+    });
+    const rMissing = await rolePublishHost.recoverBindingPublish({
+      binding: fxMissing.binding,
+      dataDir: fxMissing.dataDir,
+      backupBaseDir: fxMissing.backupBaseDir,
+    });
+    assert.equal(rMissing.ok, false);
+    assert.equal(rMissing.code, 'RESUME_REQUIRED');
+    assert.equal(rMissing.resumed[0].error, 'SNAPSHOT_MISSING');
+    assert.equal(fxMissing.coordinator.journal.latest('no-snap-key').phase, integration.PUBLISH_PHASES.APPLYING);
+
+    const fxCorrupt = makeProductionPublishFixture(
+      { 'a.js': 'A0\n', 'b.js': 'B0\n' },
+      { 'a.js': 'A1\n', 'b.js': 'B1\n' }
+    );
+    let s = 0;
+    await rolePublishHost.executeProductionPublish({
+      binding: fxCorrupt.binding,
+      coordinator: fxCorrupt.coordinator,
+      mergeCard: fxCorrupt.mergeCard,
+      mergeReceipt: fxCorrupt.mergeReceipt,
+      frozen: fxCorrupt.frozen,
+      gateResult: fxCorrupt.gateResult,
+      backupBaseDir: fxCorrupt.backupBaseDir,
+      onBeforeOp: () => { s += 1; if (s === 2) throw new Error('CRASH'); },
+    });
+    const rec = fxCorrupt.coordinator.journal.latest(fxCorrupt.mergeCard.publishKey);
+    const snapFile = path.join(
+      fxCorrupt.backupBaseDir,
+      rec.snapshotRef.projectId,
+      rec.snapshotRef.runId,
+      `r${rec.snapshotRef.round}-${rec.snapshotRef.snapshotId}`,
+      'files',
+      'a.js'
+    );
+    fs.writeFileSync(snapFile, 'TAMPERED\n');
+    const rCorrupt = await rolePublishHost.recoverBindingPublish({
+      binding: fxCorrupt.binding,
+      dataDir: fxCorrupt.dataDir,
+      backupBaseDir: fxCorrupt.backupBaseDir,
+    });
+    assert.equal(rCorrupt.ok, false);
+    assert.equal(rCorrupt.code, 'RESUME_REQUIRED');
+    assert.equal(rCorrupt.resumed[0].error, 'SNAPSHOT_CORRUPT');
+    assert.equal(fxCorrupt.coordinator.journal.latest(fxCorrupt.mergeCard.publishKey).phase, integration.PUBLISH_PHASES.APPLYING);
+    assert.equal(readRel(fxCorrupt.projectDir, 'a.js'), 'A1\n', '坏快照不得覆写真实目录');
+  });
+
+  await test('R11-I3 锁属主存活或存疑：不清锁、保持 RESUME_REQUIRED', async () => {
+    const fx = makeProductionPublishFixture({ 'a.js': 'A0\n' }, { 'a.js': 'A1\n' });
+    fs.writeFileSync(fx.paths.lockPath, JSON.stringify({ pid: process.pid, at: Date.now(), procStartTime: null }));
+    for (const status of ['alive', 'uncertain']) {
+      const res = await rolePublishHost.recoverBindingPublish({
+        binding: fx.binding,
+        dataDir: fx.dataDir,
+        backupBaseDir: fx.backupBaseDir,
+        probeLockOwner: () => ({ status }),
+      });
+      assert.equal(res.ok, false);
+      assert.equal(res.code, 'RESUME_REQUIRED');
+      assert.equal(fs.existsSync(fx.paths.lockPath), true, `status=${status} 时绝不能删锁`);
+    }
+  });
+
+  await test('R11-I3 多绑定启动宿主：RECOVERY_PENDING 写闸门、覆盖非当前与已归档群、物理去重、坏绑定不阻塞健康绑定、孤立 journal 上报', async () => {
+    const dataDir = tempDir('r11i3-host-data-');
+    const backupBaseDir = tempDir('r11i3-host-backup-');
+
+    const dir1 = tempDir('r11i3-b1-');
+    writeFiles(dir1, { 'ok.js': '1\n' });
+    const b1 = makeBinding(dir1, { projectId: 'proj-b1', spaceId: 'sp-active' });
+
+    const dir2 = tempDir('r11i3-b2-');
+    writeFiles(dir2, { 'x.js': 'X0\n', 'y.js': 'Y0\n' });
+    const b2 = makeBinding(dir2, { projectId: 'proj-b2', spaceId: 'sp-archived' });
+    const b2Dup = makeBinding(dir2, { projectId: 'proj-b2', spaceId: 'sp-dup' });
+    const snap2 = snapshotMod.createSnapshot(b2, { backupBaseDir, runId: 'r2', round: 1, tag: 'role-publish' });
+    assert.equal(snap2.ok, true);
+    const beforeX = hashRel(dir2, 'x.js');
+    writeFiles(dir2, { 'x.js': 'X1\n' });
+    const c2 = roleRun.createBindingPublishCoordinator({ dataDir, binding: b2 });
+    c2.coordinator.journal.begin({
+      key: 'archived-mid-key',
+      baselineTreeHash: candidateGate.computeCandidateTreeHashFromEntries(snap2.snapshot.entries),
+      finalTreeHash: sha256Text('final-2'),
+      ops: [{ op: 'modify', relPath: 'x.js', beforeHash: beforeX, afterHash: hashRel(dir2, 'x.js') }],
+      snapshotRef: {
+        snapshotId: snap2.snapshot.snapshotId,
+        runId: snap2.snapshot.runId,
+        round: snap2.snapshot.round,
+        projectId: snap2.snapshot.projectId,
+        realPath: snap2.snapshot.realPath,
+        snapshotTreeHash: snap2.snapshot.treeHash,
+        baselineCandidateTreeHash: candidateGate.computeCandidateTreeHashFromEntries(snap2.snapshot.entries),
+      },
+    });
+
+    const dir3 = tempDir('r11i3-b3-');
+    const b3 = makeBinding(dir3, { projectId: 'proj-b3', spaceId: 'sp-missing' });
+    fs.rmSync(dir3, { recursive: true, force: true });
+
+    const orphanDir = path.join(dataDir, 'role-split-publish', 'b-orphan0000000001');
+    fs.mkdirSync(orphanDir, { recursive: true });
+    fs.writeFileSync(path.join(orphanDir, 'journal.jsonl'), `${JSON.stringify({ version: 1, journalFormatVersion: 2, key: 'k', phase: 'applying' })}\n`);
+
+    const host = rolePublishHost.createBindingRecoveryHost({ dataDir, backupBaseDir });
+    const preGate = host.assertBindingReadyForWrite(b1);
+    assert.equal(preGate.ok, false);
+    assert.equal(preGate.code, 'RECOVERY_PENDING');
+
+    const report = await host.scanAndRecoverAllBindings({
+      spaces: [
+        { spaceId: 'sp-active', archived: false, binding: b1 },
+        { spaceId: 'sp-archived', archived: true, binding: b2 },
+        { spaceId: 'sp-dup', archived: false, binding: b2Dup },
+        { spaceId: 'sp-missing', archived: false, binding: b3 },
+      ],
+    });
+    assert.equal(report.summary.total, 3, '物理身份相同的两个群必须去重为 1 个绑定');
+    assert.equal(report.summary.recovered, 2, '坏绑定不得阻塞 b1 和 b2 的恢复');
+    assert.equal(report.summary.failed, 1);
+    assert.equal(report.summary.unmatched, 1);
+    assert.equal(report.unmatchedJournals[0].code, 'UNMATCHED_BINDING_JOURNAL');
+    assert.equal(readRel(dir2, 'x.js'), 'X0\n', '已归档群的中断发布必须照常续撤回基线');
+    assert.equal(host.assertBindingReadyForWrite(b1).ok, true);
+    assert.equal(host.assertBindingReadyForWrite(b2).ok, true);
+    assert.equal(host.assertBindingReadyForWrite(b3).ok, false);
+    assert.equal(fs.existsSync(path.join(orphanDir, 'journal.jsonl')), true, '孤立 journal 绝不自动删除');
+  });
+
   // ================================================================ ⑨ 变异：每条都必须被断言抓到
   const counter = { value: 0 };
   const loadMutant = (replacements) => {
@@ -2286,8 +2692,8 @@ async function runRoleIntegrationTests(test) {
     {
       name: 'apply 拿回完整 journal（写能力外泄）',
       replacements: [[
-        '        const result = await apply({ key, journal: createReadOnlyJournalView(journal), record });',
-        '        const result = await apply({ key, journal, record }); // 变异点：写入口直接交给 apply',
+        '          journal: createReadOnlyJournalView(journal),',
+        '          journal, // 变异点：写入口直接交给 apply',
       ]],
       probe: readonlyViewProbe,
     },
@@ -2325,11 +2731,160 @@ async function runRoleIntegrationTests(test) {
     },
   ];
 
+  // R11-I3 新增变异（4 条：覆盖 role-publish-host.js 与 role-integration.js）
+  const loadHostMutant = (replacements) => {
+    const source = fs.readFileSync(path.join(PROJECT_DIR, 'role-publish-host.js'), 'utf8');
+    let text = source;
+    for (const [from, to] of replacements) {
+      assert.ok(text.includes(from), `宿主变异锚点不存在（源码已变，请同步测试）：${from.slice(0, 70)}`);
+      text = text.split(from).join(to);
+    }
+    for (const [name, abs] of Object.entries({
+      './candidate-gate': path.join(PROJECT_DIR, 'candidate-gate.js'),
+      './files': path.join(PROJECT_DIR, 'files.js'),
+      './snapshot': path.join(PROJECT_DIR, 'snapshot.js'),
+      './role-integration': path.join(PROJECT_DIR, 'role-integration.js'),
+      './role-run': path.join(PROJECT_DIR, 'role-run.js'),
+      '../workers/sandbox/launcher': path.join(WORKERS_DIR, 'sandbox', 'launcher.js'),
+      '../workers/qoder-writer': path.join(WORKERS_DIR, 'qoder-writer.js'),
+    })) {
+      text = text.split(`require('${name}')`).join(`require(${JSON.stringify(abs)})`);
+    }
+    const file = path.join(tempDir('r11i3-mutant-'), `host-mutant-${counter.value++}.js`);
+    fs.writeFileSync(file, text);
+    return { module: require(file), cleanup: () => fs.rmSync(path.dirname(file), { recursive: true, force: true }) };
+  };
+
+  const unintendedIntentProbe = (mod) => {
+    const { projectDir, binding, snapshot } = publishFixture();
+    const journal = mod.createPublishJournal({ journalPath: path.join(tempDir('r11i3-mut-intent-'), 'j.jsonl') });
+    const beforeA = hashRel(projectDir, 'a.js');
+    const beforeB = hashRel(projectDir, 'b.js');
+    writeFiles(projectDir, { 'a.js': 'A1\n', 'b.js': 'B1\n' });
+    const key = 'intent-key';
+    journal.begin({
+      key,
+      baselineTreeHash: sha256Text('b'),
+      finalTreeHash: sha256Text('f'),
+      intentTracking: true,
+      ops: [
+        { op: 'modify', relPath: 'a.js', beforeHash: beforeA, afterHash: hashRel(projectDir, 'a.js') },
+        { op: 'modify', relPath: 'b.js', beforeHash: beforeB, afterHash: hashRel(projectDir, 'b.js') },
+      ],
+    });
+    journal.recordOpIntent({ key, index: 0, op: 'modify', relPath: 'a.js', beforeHash: beforeA, afterHash: hashRel(projectDir, 'a.js') });
+    const res = mod.resumeInterruptedPublish({ binding, journal, key, baselineSnapshot: snapshot });
+    return res.ok === true && readRel(projectDir, 'b.js') === 'B0\n';
+  };
+
+  const keepApplyingProbe = async (mod) => {
+    const dir = tempDir('r11i3-mut-keep-');
+    const coordinator = mod.createPublishCoordinator({
+      journalPath: path.join(dir, 'j.jsonl'),
+      lockPath: path.join(dir, 'l.lock'),
+      waitMs: 100,
+      waitIntervalMs: 5,
+    });
+    const key = 'mid-fail-key';
+    await coordinator.publishOnce({
+      key,
+      ops: lockOps,
+      intentTracking: true,
+      apply: async ({ recordIntent }) => {
+        recordIntent({ index: 0, op: 'add', relPath: 'x.txt', beforeHash: null, afterHash: sha256Text('x') });
+        return { ok: false, code: 'WRITE_FAILED', keepApplying: true, zeroWritesConfirmed: false };
+      },
+    });
+    return coordinator.journal.latest(key).phase === mod.PUBLISH_PHASES.ABORTED;
+  };
+
+  const recoverySnapshotNullProbe = async (hostMod) => {
+    const fx = makeProductionPublishFixture(
+      { 'a.js': 'A0\n', 'b.js': 'B0\n' },
+      { 'a.js': 'A1\n', 'b.js': 'B1\n' }
+    );
+    let s = 0;
+    await rolePublishHost.executeProductionPublish({
+      binding: fx.binding,
+      coordinator: fx.coordinator,
+      mergeCard: fx.mergeCard,
+      mergeReceipt: fx.mergeReceipt,
+      frozen: fx.frozen,
+      gateResult: fx.gateResult,
+      backupBaseDir: fx.backupBaseDir,
+      onBeforeOp: () => { s += 1; if (s === 2) throw new Error('CRASH'); },
+    });
+    const rec = await hostMod.recoverBindingPublish({
+      binding: fx.binding,
+      dataDir: fx.dataDir,
+      backupBaseDir: fx.backupBaseDir,
+    });
+    return rec.ok === false && Array.isArray(rec.resumed) && rec.resumed[0] && rec.resumed[0].error === 'SNAPSHOT_MISSING';
+  };
+
+  const uncertainLockReclaimProbe = async (hostMod) => {
+    const fx = makeProductionPublishFixture({ 'a.js': 'A0\n' }, { 'a.js': 'A1\n' });
+    fs.writeFileSync(fx.paths.lockPath, JSON.stringify({ pid: process.pid, at: Date.now(), procStartTime: null }));
+    const res = await hostMod.recoverBindingPublish({
+      binding: fx.binding,
+      dataDir: fx.dataDir,
+      backupBaseDir: fx.backupBaseDir,
+      probeLockOwner: () => ({ status: 'uncertain', reason: 'TEST_UNCERTAIN' }),
+    });
+    return res.reclaimed === true || fs.existsSync(fx.paths.lockPath) === false;
+  };
+
+  mutations.push(
+    {
+      name: 'R11-I3 去掉写前意图防线（未登记意图路径被误当成我方写入覆盖）',
+      replacements: [[
+        '    if (trackIntents && !intendedPaths.has(op.relPath)) {',
+        '    if (false) { // 变异点：关闭未落意图路径防线',
+      ]],
+      probe: unintendedIntentProbe,
+    },
+    {
+      name: 'R11-I3 去掉中途失败保活（部分写入失败直接 abort 丢弃 applying）',
+      replacements: [[
+        '          if (keepApplying) {',
+        '          if (false) { // 变异点：中途失败不保持 applying',
+      ]],
+      probe: keepApplyingProbe,
+    }
+  );
+
+  const hostMutations = [
+    {
+      name: 'R11-I3 恢复入口退回传 baselineSnapshot: null（断掉真实基线快照接入）',
+      replacements: [[
+        '        baselineSnapshot: snapRes.snapshot,',
+        '        baselineSnapshot: null, // 变异点：恢复时退回传 null 快照',
+      ]],
+      probe: recoverySnapshotNullProbe,
+    },
+    {
+      name: 'R11-I3 恢复入口放行 uncertain 锁属主（误删存活或复用锁）',
+      replacements: [[
+        "      if (!probe || probe.status !== 'dead') {",
+        '      if (false) { // 变异点：uncertain/alive 也强行清锁',
+      ]],
+      probe: uncertainLockReclaimProbe,
+    },
+  ];
+
   await test('变异必须全部被抓到', async () => {
     for (const mutation of mutations) {
       const mutant = loadMutant(mutation.replacements);
       try {
         assert.equal(await mutation.probe(mutant.module), true, `${mutation.name}：变异体必须被断言判定为违规`);
+      } finally {
+        mutant.cleanup();
+      }
+    }
+    for (const mutation of hostMutations) {
+      const mutant = loadHostMutant(mutation.replacements);
+      try {
+        assert.equal(await mutation.probe(mutant.module), true, `${mutation.name}：宿主变异体必须被断言判定为违规`);
       } finally {
         mutant.cleanup();
       }
@@ -2356,6 +2911,10 @@ async function runRoleIntegrationTests(test) {
     assert.equal(await keyTypeProbe(integration), false);
     assert.equal(await defaultLockPathProbe(integration), false);
     assert.equal(await journalVersionProbe(integration), false);
+    assert.equal(unintendedIntentProbe(integration), false);
+    assert.equal(await keepApplyingProbe(integration), false);
+    assert.equal(await recoverySnapshotNullProbe(rolePublishHost), false);
+    assert.equal(await uncertainLockReclaimProbe(rolePublishHost), false);
   });
 }
 

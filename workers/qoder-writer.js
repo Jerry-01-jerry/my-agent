@@ -61,6 +61,7 @@ const {
   DEPENDENCY_POLICY,
   DEFAULT_IGNORE_DIRS,
   compareFileEntries,
+  computeCandidateTreeHashFromEntries,
   matchProtectedPath,
   collectHostSecrets,
   evaluateCandidate,
@@ -896,6 +897,23 @@ function buildUnifiedDiffFromFrozen({ baselineDir, frozenDir, diff, snapshotId =
 }
 
 // 仅在冻结复验通过、闸门允许发布且工作树与轮前快照一致时，将冻结暂存中的改动安全原子发布到真实项目目录。
+function findModeOnlyDiffPaths(baselineSnapshot, frozenFilesByRel, diff) {
+  const modeOnly = [];
+  const files = Array.isArray(diff && diff.files) ? diff.files : [];
+  for (const item of files) {
+    if (!item || item.status !== 'unchanged') continue;
+    const relPath = item.path;
+    const baseEntry = baselineSnapshot && baselineSnapshot.entries ? baselineSnapshot.entries[relPath] : null;
+    const frozenMeta = frozenFilesByRel.get(relPath);
+    if (!baseEntry || !frozenMeta) continue;
+    if (typeof baseEntry.mode !== 'number' || typeof frozenMeta.sourceMode !== 'number') continue;
+    const baseExec = (baseEntry.mode & 0o111) !== 0;
+    const frozenExec = (frozenMeta.sourceMode & 0o111) !== 0;
+    if (baseExec !== frozenExec) modeOnly.push(relPath);
+  }
+  return modeOnly.sort();
+}
+
 function verifySensitivePublishApproval({ ownerApproval, requireSensitiveApproval, diff, gateResult, baselineSnapshot, frozenFilesByRel, treeHash, now }) {
   const needsCheck = Boolean(ownerApproval) || (requireSensitiveApproval === true && (diff.deleted.length > 0 || gateResult.requiresOwnerApproval === true));
   if (!needsCheck) return { ok: true };
@@ -910,6 +928,12 @@ function verifySensitivePublishApproval({ ownerApproval, requireSensitiveApprova
   }
   if (ownerApproval.baselineTreeHash && ownerApproval.baselineTreeHash !== baselineSnapshot.treeHash) {
     return { ok: false, error: 'BASELINE_CHANGED', detail: '批准回执绑定的基线散列与当前基线不符，拒绝发布。' };
+  }
+  if (ownerApproval.baselineCandidateTreeHash) {
+    const currentBaselineCandHash = computeCandidateTreeHashFromEntries(baselineSnapshot.entries);
+    if (ownerApproval.baselineCandidateTreeHash !== currentBaselineCandHash) {
+      return { ok: false, error: 'BASELINE_CHANGED', detail: '批准回执绑定的候选口径基线散列与当前基线不符，拒绝发布。' };
+    }
   }
   if (diff.deleted.length > 0) {
     const deleteMap = new Map();
@@ -954,6 +978,8 @@ function publishFrozenToBinding({
   requireSensitiveApproval = false,
   now = Date.now,
   onBeforeApply = null,
+  onAfterApply = null,
+  disableAutoRollback = false,
 } = {}) {
   if (!gateResult || gateResult.releaseAllowed !== true) {
     return { ok: false, error: 'RELEASE_NOT_ALLOWED', detail: '候选未通过发布闸门，拒绝发布。' };
@@ -989,6 +1015,15 @@ function publishFrozenToBinding({
     toDiffEntries(Object.entries(baselineSnapshot.entries)),
     toDiffEntries([...frozenFilesByRel]),
   );
+  const modeOnlyPaths = findModeOnlyDiffPaths(baselineSnapshot, frozenFilesByRel, diff);
+  if (modeOnlyPaths.length > 0) {
+    return {
+      ok: false,
+      error: 'PUBLISH_DIFF_MISMATCH',
+      detail: `检测到仅修改文件权限（chmod）的差异，首版发布暂不支持纯权限往返：${modeOnlyPaths.join('、')}`,
+      modeOnlyPaths,
+    };
+  }
   const reviewedDiff = gateResult.diff;
   const matches = reviewedDiff && ['files', 'added', 'modified', 'deleted', 'unchangedCount'].every(
     (key) => isDeepStrictEqual(reviewedDiff[key], diff[key])
@@ -1026,13 +1061,37 @@ function publishFrozenToBinding({
     if (sha256Buffer(buffer) !== meta.sha256) {
       return { ok: false, error: 'FROZEN_STAGING_TAMPERED', detail: `冻结文件与清单散列不符：${relPath}` };
     }
-    writes.push({ relPath, buffer, mode: (meta.sourceMode & 0o111) ? 0o755 : 0o644, op: addedSet.has(relPath) ? 'add' : 'modify', sha256: meta.sha256 });
+    const op = addedSet.has(relPath) ? 'add' : 'modify';
+    const baselineEntry = baselineSnapshot.entries[relPath];
+    writes.push({
+      relPath,
+      buffer,
+      mode: (meta.sourceMode & 0o111) ? 0o755 : 0o644,
+      op,
+      beforeHash: op === 'add' ? null : (baselineEntry ? baselineEntry.sha256 : null),
+      sha256: meta.sha256,
+    });
   }
 
   let writtenCount = 0;
   let deletedCount = 0;
   const appliedOps = [];
+  const opReceipts = [];
   const abortWithRollback = (relPath, detail, errorCode = 'PUBLISH_INTERRUPTED') => {
+    if (disableAutoRollback) {
+      return {
+        ok: false,
+        error: errorCode,
+        detail,
+        interruptedAt: relPath,
+        rolledBack: false,
+        rollbackVerified: false,
+        keepApplying: appliedOps.length > 0,
+        zeroWritesConfirmed: appliedOps.length === 0,
+        appliedOps,
+        opReceipts,
+      };
+    }
     const rb = rollbackPartialPublish(binding, baselineSnapshot, appliedOps);
     return {
       ok: false,
@@ -1040,52 +1099,101 @@ function publishFrozenToBinding({
       detail,
       interruptedAt: relPath,
       rolledBack: Boolean(rb.ok),
+      rollbackVerified: Boolean(rb.ok && rb.verified),
+      keepApplying: appliedOps.length > 0 && !(rb.ok && rb.verified),
+      zeroWritesConfirmed: appliedOps.length === 0,
       rollback: rb,
+      appliedOps,
+      opReceipts,
     };
   };
 
   for (let idx = 0; idx < writes.length; idx += 1) {
-    const { relPath, buffer, mode, op, sha256 } = writes[idx];
+    const { relPath, buffer, mode, op, beforeHash, sha256 } = writes[idx];
     if (typeof onBeforeApply === 'function') {
       try {
-        onBeforeApply({ index: idx, op, relPath });
+        onBeforeApply({ index: idx, op, relPath, beforeHash, afterHash: sha256, mode });
       } catch (err) {
         return abortWithRollback(relPath, `发布中断（${relPath}）：${(err && err.message) || String(err)}`);
       }
     }
-    const wr = writeSafeFileAtomic(binding, relPath, buffer, { allowProjectMd: false, mode });
+    const wr = writeSafeFileAtomic(binding, relPath, buffer, {
+      allowProjectMd: false,
+      mode,
+      ...(op === 'add' ? { mustNotExist: true } : { expectedSha256: beforeHash }),
+    });
     if (!wr.ok) {
-      return abortWithRollback(relPath, wr.detail || `发布写入失败：${relPath}`, appliedOps.length > 0 ? 'PUBLISH_INTERRUPTED' : (wr.error || 'PUBLISH_WRITE_FAILED'));
+      const failCode = wr.error === 'HASH_MISMATCH' || wr.error === 'ALREADY_EXISTS'
+        ? 'CONCURRENT_WORKSPACE_EDIT'
+        : (appliedOps.length > 0 ? 'PUBLISH_INTERRUPTED' : (wr.error || 'PUBLISH_WRITE_FAILED'));
+      return abortWithRollback(relPath, wr.detail || `发布写入失败：${relPath}`, failCode);
+    }
+    // 写后核对目标内容与权限模式
+    const postRead = readSafeFile(binding, relPath, { maxBytes: 50 * 1024 * 1024, allowProjectMd: false, encoding: null });
+    if (!postRead.ok || postRead.sha256 !== sha256 || postRead.mode !== mode) {
+      appliedOps.push({ op, relPath, writtenSha256: sha256 });
+      return abortWithRollback(
+        relPath,
+        `写后核对失败（${relPath}）：目标内容或权限位与冻结清单不符。`,
+        'PUBLISH_POST_WRITE_VERIFY_FAILED'
+      );
     }
     appliedOps.push({ op, relPath, writtenSha256: sha256 });
+    const receiptItem = { index: idx, op, relPath, beforeHash, writtenSha256: sha256, mode: postRead.mode, verified: true };
+    opReceipts.push(receiptItem);
     writtenCount += 1;
+    if (typeof onAfterApply === 'function') {
+      try {
+        onAfterApply(receiptItem);
+      } catch (err) {
+        return abortWithRollback(relPath, `写后记账中断（${relPath}）：${(err && err.message) || String(err)}`);
+      }
+    }
   }
 
   for (let idx = 0; idx < diff.deleted.length; idx += 1) {
     const relPath = diff.deleted[idx];
+    const snapEntry = baselineSnapshot.entries[relPath];
+    const beforeHash = snapEntry ? snapEntry.sha256 : null;
     if (matchProtectedPath(relPath).hit) {
       return abortWithRollback(relPath, `拒绝删除受保护路径：${relPath}`, 'PROTECTED_PATH');
     }
     if (typeof onBeforeApply === 'function') {
       try {
-        onBeforeApply({ index: writes.length + idx, op: 'delete', relPath });
+        onBeforeApply({ index: writes.length + idx, op: 'delete', relPath, beforeHash, afterHash: null, mode: null });
       } catch (err) {
         return abortWithRollback(relPath, `发布中断（${relPath}）：${(err && err.message) || String(err)}`);
       }
     }
-    const snapEntry = baselineSnapshot.entries[relPath];
     const del = deleteSafeFile(binding, relPath, {
-      expectedSha256: snapEntry ? snapEntry.sha256 : undefined,
+      expectedSha256: beforeHash !== null ? beforeHash : undefined,
       allowProjectMd: false,
     });
     if (!del.ok && del.error !== 'NOT_FOUND') {
-      return abortWithRollback(relPath, del.detail || `发布删除失败：${relPath}`, appliedOps.length > 0 ? 'PUBLISH_INTERRUPTED' : (del.error || 'PUBLISH_DELETE_FAILED'));
+      const failCode = del.error === 'HASH_MISMATCH'
+        ? 'CONCURRENT_WORKSPACE_EDIT'
+        : (appliedOps.length > 0 ? 'PUBLISH_INTERRUPTED' : (del.error || 'PUBLISH_DELETE_FAILED'));
+      return abortWithRollback(relPath, del.detail || `发布删除失败：${relPath}`, failCode);
+    }
+    const postDel = readSafeFile(binding, relPath, { maxBytes: 1024, allowProjectMd: false, encoding: null });
+    if (postDel.ok || postDel.error !== 'NOT_FOUND') {
+      appliedOps.push({ op: 'delete', relPath, writtenSha256: null });
+      return abortWithRollback(relPath, `删后核对失败（${relPath}）：目标路径仍存在。`, 'PUBLISH_POST_WRITE_VERIFY_FAILED');
     }
     appliedOps.push({ op: 'delete', relPath, writtenSha256: null });
+    const receiptItem = { index: writes.length + idx, op: 'delete', relPath, beforeHash, writtenSha256: null, mode: null, verified: true };
+    opReceipts.push(receiptItem);
     deletedCount += 1;
+    if (typeof onAfterApply === 'function') {
+      try {
+        onAfterApply(receiptItem);
+      } catch (err) {
+        return abortWithRollback(relPath, `删后记账中断（${relPath}）：${(err && err.message) || String(err)}`);
+      }
+    }
   }
 
-  return { ok: true, writtenCount, deletedCount, treeHash: verify.treeHash };
+  return { ok: true, writtenCount, deletedCount, treeHash: verify.treeHash, appliedOps, opReceipts };
 }
 
 // ---------------------------------------------------------------------------
@@ -1117,6 +1225,15 @@ function describePublishOperations({ frozen, baselineSnapshot, gateResult = null
     toDiffEntries(Object.entries(baselineSnapshot.entries)),
     toDiffEntries([...frozenFilesByRel]),
   );
+  const modeOnlyPaths = findModeOnlyDiffPaths(baselineSnapshot, frozenFilesByRel, diff);
+  if (modeOnlyPaths.length > 0) {
+    return {
+      ok: false,
+      error: 'PUBLISH_DIFF_MISMATCH',
+      detail: `检测到仅修改文件权限（chmod）的差异，首版发布暂不支持纯权限往返：${modeOnlyPaths.join('、')}`,
+      modeOnlyPaths,
+    };
+  }
   if (gateResult && gateResult.diff) {
     const matches = ['files', 'added', 'modified', 'deleted', 'unchangedCount'].every(
       (key) => isDeepStrictEqual(gateResult.diff[key], diff[key])

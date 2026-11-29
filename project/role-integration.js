@@ -1045,7 +1045,16 @@ function createPublishJournal({ journalPath, now = Date.now } = {}) {
     records,
     inspectFormatVersion,
     latest,
-    begin({ key, baselineTreeHash, finalTreeHash, ops = [], publishId = null } = {}) {
+    begin({
+      key,
+      baselineTreeHash,
+      finalTreeHash,
+      ops = [],
+      publishId = null,
+      snapshotRef = null,
+      bindingIdentity = null,
+      intentTracking = false,
+    } = {}) {
       const keyError = validatePublishKey(key);
       if (keyError) throw codedError(keyError.code, keyError.detail);
       if (!Array.isArray(ops) || ops.length === 0) throw new TypeError('journal.begin 需要非空 ops');
@@ -1062,8 +1071,21 @@ function createPublishJournal({ journalPath, now = Date.now } = {}) {
           relPath,
           beforeHash: op.beforeHash == null ? null : String(op.beforeHash),
           afterHash: op.afterHash == null ? null : String(op.afterHash),
+          ...(op.mode !== undefined ? { mode: op.mode } : {}),
         };
       });
+      const extra = {};
+      if (snapshotRef && typeof snapshotRef === 'object' && !Array.isArray(snapshotRef)) {
+        extra.snapshotRef = { ...snapshotRef };
+      }
+      if (bindingIdentity && typeof bindingIdentity === 'object' && !Array.isArray(bindingIdentity)) {
+        extra.bindingIdentity = { ...bindingIdentity };
+      }
+      if (intentTracking === true) {
+        extra.intentTracking = true;
+        extra.intendedOps = [];
+        extra.appliedReceipts = [];
+      }
       return append({
         key,
         publishId: publishId || `pub-${sha256Text(`${key}:${baselineTreeHash}:${finalTreeHash}:${normalizedOps.length}`).slice(0, 16)}`,
@@ -1071,10 +1093,54 @@ function createPublishJournal({ journalPath, now = Date.now } = {}) {
         baselineTreeHash: baselineTreeHash || null,
         finalTreeHash: finalTreeHash || null,
         ops: normalizedOps,
+        ...extra,
         startedAt: now(),
         completedAt: null,
         receipt: null,
         reason: null,
+      });
+    },
+    recordOpIntent({ key, index = 0, op, relPath, beforeHash = null, afterHash = null, mode = null } = {}) {
+      const keyError = validatePublishKey(key);
+      if (keyError) throw codedError(keyError.code, keyError.detail);
+      const previous = latest(key);
+      if (!previous || previous.phase !== PUBLISH_PHASES.APPLYING) {
+        throw new Error(`journal.recordOpIntent 只能在 applying 状态调用：${key}`);
+      }
+      const cleanRel = normalizeRel(relPath);
+      if (!cleanRel) throw new TypeError(`recordOpIntent 含非法路径：${relPath}`);
+      if (!['add', 'modify', 'delete'].includes(op)) throw new TypeError(`recordOpIntent 未知操作：${op}`);
+      const prevIntents = Array.isArray(previous.intendedOps) ? previous.intendedOps.slice() : [];
+      const entry = { index, op, relPath: cleanRel, beforeHash, afterHash, mode, intendedAt: now() };
+      const dupIdx = prevIntents.findIndex((item) => item && item.relPath === cleanRel && item.op === op);
+      if (dupIdx >= 0) prevIntents[dupIdx] = entry;
+      else prevIntents.push(entry);
+      return append({
+        ...previous,
+        phase: PUBLISH_PHASES.APPLYING,
+        intentTracking: true,
+        intendedOps: prevIntents,
+      });
+    },
+    recordOpReceipt({ key, index = 0, op, relPath, writtenSha256 = null, mode = null, verified = false } = {}) {
+      const keyError = validatePublishKey(key);
+      if (keyError) throw codedError(keyError.code, keyError.detail);
+      const previous = latest(key);
+      if (!previous || previous.phase !== PUBLISH_PHASES.APPLYING) {
+        throw new Error(`journal.recordOpReceipt 只能在 applying 状态调用：${key}`);
+      }
+      const cleanRel = normalizeRel(relPath);
+      if (!cleanRel) throw new TypeError(`recordOpReceipt 含非法路径：${relPath}`);
+      if (!['add', 'modify', 'delete'].includes(op)) throw new TypeError(`recordOpReceipt 未知操作：${op}`);
+      const prevReceipts = Array.isArray(previous.appliedReceipts) ? previous.appliedReceipts.slice() : [];
+      const entry = { index, op, relPath: cleanRel, writtenSha256, mode, verified: Boolean(verified), appliedAt: now() };
+      const dupIdx = prevReceipts.findIndex((item) => item && item.relPath === cleanRel && item.op === op);
+      if (dupIdx >= 0) prevReceipts[dupIdx] = entry;
+      else prevReceipts.push(entry);
+      return append({
+        ...previous,
+        phase: PUBLISH_PHASES.APPLYING,
+        appliedReceipts: prevReceipts,
       });
     },
     complete({ key, receipt = null } = {}) {
@@ -1143,13 +1209,34 @@ function createPublishJournal({ journalPath, now = Date.now } = {}) {
 }
 
 // 发布日志的哈希对账：只有「当前内容 === 我写入后的哈希」才认作我改的。
+// 启用写前意图跟踪（intentTracking:true）的新记录中，没有写前意图的路径仍应等于原状态，差异按外部编辑处理。
 function reconcileJournalOps({ record, readCurrent } = {}) {
   const ops = Array.isArray(record && record.ops) ? record.ops : [];
+  const trackIntents = Boolean(record && record.intentTracking === true);
+  const intendedPaths = new Set(
+    trackIntents && Array.isArray(record.intendedOps)
+      ? record.intendedOps.map((item) => item && item.relPath).filter(Boolean)
+      : []
+  );
   const states = [];
   for (const op of ops) {
     const current = readCurrent(op.relPath);
     if (!current || current.error) {
       states.push({ op, state: 'conflict', reason: (current && current.error) || 'READ_FAILED' });
+      continue;
+    }
+    if (trackIntents && !intendedPaths.has(op.relPath)) {
+      if (op.op === 'add') {
+        if (!current.exists) states.push({ op, state: 'pending' });
+        else states.push({ op, state: 'conflict', reason: 'UNINTENDED_PATH_MODIFIED', expected: null, actual: current.sha256 });
+        continue;
+      }
+      if (op.op === 'modify' || op.op === 'delete') {
+        if (current.exists && current.sha256 === op.beforeHash) states.push({ op, state: 'pending' });
+        else states.push({ op, state: 'conflict', reason: 'UNINTENDED_PATH_MODIFIED', expected: op.beforeHash, actual: current.exists ? current.sha256 : null });
+        continue;
+      }
+      states.push({ op, state: 'conflict', reason: 'UNKNOWN_OP' });
       continue;
     }
     if (op.op === 'add') {
@@ -1186,7 +1273,7 @@ function readBindingFileState(binding, relPath) {
 
 // 中断恢复：先对账，再逆序撤掉「确实是我写的」操作。
 // 任何一处内容既不是基线也不是我写的 → 判定为外部编辑，锁发布，一个字节都不写。
-function resumeInterruptedPublish({ binding, journal, key, baselineSnapshot } = {}) {
+function resumeInterruptedPublish({ binding, journal, key, baselineSnapshot, requireSnapshot = false } = {}) {
   const keyError = validatePublishKey(key);
   if (keyError) return { ok: false, code: keyError.code, detail: keyError.detail };
   const bindingState = scanBindingState(journal);
@@ -1230,14 +1317,38 @@ function resumeInterruptedPublish({ binding, journal, key, baselineSnapshot } = 
     .map((item) => ({ op: item.op.op, relPath: item.op.relPath, writtenSha256: item.op.afterHash }));
   const pending = states.filter((item) => item.state === 'pending').map((item) => item.op.relPath);
 
+  const needsSnapshot = appliedOps.length > 0 || requireSnapshot === true;
+  if (needsSnapshot) {
+    if (!baselineSnapshot || typeof baselineSnapshot !== 'object' || !baselineSnapshot.entries) {
+      return {
+        ok: false,
+        code: 'RESUME_REQUIRED',
+        error: 'SNAPSHOT_MISSING',
+        detail: '缺少可信基线快照，保持 applying 待核实，禁止凭当前树补拍原始快照。',
+        record,
+      };
+    }
+    const integrity = snapshot.verifySnapshotIntegrity(binding, baselineSnapshot);
+    if (!integrity.ok) {
+      return {
+        ok: false,
+        code: 'RESUME_REQUIRED',
+        error: integrity.error || 'SNAPSHOT_CORRUPT',
+        detail: integrity.detail || '基线快照完整性校验失败，保持 applying 待核实。',
+        record,
+      };
+    }
+  }
+
   let rollback = { ok: true, restoredCount: 0, removedCount: 0, verified: true, externalEdits: [] };
   if (appliedOps.length > 0) {
     rollback = snapshot.rollbackPartialPublish(binding, baselineSnapshot, appliedOps, { tolerateUnrelatedChanges: true });
     if (!rollback || rollback.ok !== true) {
       return {
         ok: false,
+        code: 'RESUME_REQUIRED',
         error: (rollback && rollback.error) || 'ROLLBACK_FAILED',
-        detail: (rollback && rollback.detail) || '逆序撤销失败。',
+        detail: (rollback && rollback.detail) || '逆序撤销失败，保持 applying 待核实。',
         rollback,
         record,
       };
@@ -1704,7 +1815,17 @@ function createPublishCoordinator({
     return null;
   }
 
-  async function publishOnce({ key, baselineTreeHash = null, finalTreeHash = null, ops = [], apply } = {}) {
+  async function publishOnce({
+    key,
+    baselineTreeHash = null,
+    finalTreeHash = null,
+    ops = [],
+    snapshotRef = null,
+    bindingIdentity = null,
+    intentTracking = false,
+    prepare = null,
+    apply,
+  } = {}) {
     // '@' 前缀是绑定级记录的保留命名空间：拿它当发布 key 能绕开 scanBindingState（扫描跳过 @binding）。
     // 类型同理：数字 key 在扫描里被 typeof 判定跳过，等于同一个绑定有两套命名空间。
     const keyError = validatePublishKey(key);
@@ -1767,22 +1888,123 @@ function createPublishCoordinator({
       if (again && again.phase === PUBLISH_PHASES.COMPLETED) {
         return { ok: true, published: false, duplicate: true, receipt: again.receipt, publishId: again.publishId };
       }
+
+      let effectiveBaseline = baselineTreeHash;
+      let effectiveFinal = finalTreeHash;
+      let effectiveOps = ops;
+      let effectiveSnapshotRef = snapshotRef;
+      let effectiveBindingIdentity = bindingIdentity;
+      let effectiveIntentTracking = intentTracking;
+      let prepared = null;
+      if (typeof prepare === 'function') {
+        prepared = await prepare({ key, journal: createReadOnlyJournalView(journal) });
+        if (!prepared || prepared.ok !== true) {
+          return {
+            ok: false,
+            published: false,
+            code: (prepared && (prepared.code || prepared.error)) || 'PREPARE_FAILED',
+            detail: (prepared && prepared.detail) || '发布锁内预备校验失败，真实目录零写入。',
+            result: prepared || null,
+          };
+        }
+        if (prepared.noOp === true) {
+          return {
+            ok: true,
+            published: false,
+            duplicate: false,
+            noOp: true,
+            receipt: prepared.receipt || null,
+          };
+        }
+        if (prepared.baselineTreeHash !== undefined) effectiveBaseline = prepared.baselineTreeHash;
+        if (prepared.finalTreeHash !== undefined) effectiveFinal = prepared.finalTreeHash;
+        if (Array.isArray(prepared.ops)) effectiveOps = prepared.ops;
+        if (prepared.snapshotRef !== undefined) effectiveSnapshotRef = prepared.snapshotRef;
+        if (prepared.bindingIdentity !== undefined) effectiveBindingIdentity = prepared.bindingIdentity;
+        if (prepared.intentTracking !== undefined) effectiveIntentTracking = Boolean(prepared.intentTracking);
+      }
+
       let record = again;
       if (!record || record.phase === PUBLISH_PHASES.ROLLED_BACK) {
-        record = journal.begin({ key, baselineTreeHash, finalTreeHash, ops });
+        record = journal.begin({
+          key,
+          baselineTreeHash: effectiveBaseline,
+          finalTreeHash: effectiveFinal,
+          ops: effectiveOps,
+          snapshotRef: effectiveSnapshotRef,
+          bindingIdentity: effectiveBindingIdentity,
+          intentTracking: effectiveIntentTracking,
+        });
       }
+
+      let intentsRecorded = 0;
+      const recordIntent = (opInfo) => {
+        intentsRecorded += 1;
+        return journal.recordOpIntent({ key, ...opInfo });
+      };
+      const recordReceipt = (receiptInfo) => journal.recordOpReceipt({ key, ...receiptInfo });
 
       try {
         // 交给 apply 的是只读视图：能读状态、做对账，但摸不到 begin/complete/abort/unlock 这些写入口。
-        const result = await apply({ key, journal: createReadOnlyJournalView(journal), record });
+        const result = await apply({
+          key,
+          journal: createReadOnlyJournalView(journal),
+          record,
+          prepared,
+          recordIntent,
+          recordReceipt,
+        });
         if (!result || result.ok !== true) {
+          const failCode = (result && (result.code || result.error)) || 'PUBLISH_FAILED';
+          const isExternalConflict = Boolean(
+            result && (failCode === BLOCKER.EXTERNAL_EDIT_CONFLICT || result.locked === true)
+          );
+          if (isExternalConflict) {
+            journal.abort({ key, reason: BLOCKER.EXTERNAL_EDIT_CONFLICT, detail: (result && result.detail) || null });
+            return {
+              ok: false,
+              published: false,
+              locked: true,
+              code: BLOCKER.EXTERNAL_EDIT_CONFLICT,
+              detail: (result && result.detail) || null,
+              result,
+            };
+          }
+          const keepApplying = Boolean(
+            result && (
+              result.keepApplying === true
+              || failCode === 'RESUME_REQUIRED'
+              || (intentsRecorded > 0 && result.zeroWritesConfirmed !== true && result.rollbackVerified !== true)
+            )
+          );
+          if (keepApplying) {
+            return {
+              ok: false,
+              published: false,
+              code: 'RESUME_REQUIRED',
+              phase: PUBLISH_PHASES.APPLYING,
+              publishId: record.publishId,
+              detail: (result && result.detail) || '发布中断且尚未确认全部撤回，保持 applying 等待对账续撤。',
+              result,
+            };
+          }
           journal.abort({ key, reason: (result && (result.error || result.code)) || 'APPLY_FAILED', detail: (result && result.detail) || null });
-          return { ok: false, code: (result && (result.code || result.error)) || 'PUBLISH_FAILED', detail: (result && result.detail) || null, result };
+          return { ok: false, code: failCode, detail: (result && result.detail) || null, result };
         }
-        const receipt = result.receipt || { key, publishId: record.publishId, treeHash: finalTreeHash, completedAt: now() };
+        const receipt = result.receipt || { key, publishId: record.publishId, treeHash: effectiveFinal, completedAt: now() };
         const completed = journal.complete({ key, receipt });
         return { ok: true, published: true, duplicate: false, receipt, publishId: completed.publishId };
       } catch (err) {
+        if (intentsRecorded > 0) {
+          return {
+            ok: false,
+            published: false,
+            code: 'RESUME_REQUIRED',
+            phase: PUBLISH_PHASES.APPLYING,
+            publishId: record.publishId,
+            detail: (err && err.message) || String(err),
+          };
+        }
         journal.abort({ key, reason: 'APPLY_THREW', detail: (err && err.message) || String(err) });
         return { ok: false, code: 'PUBLISH_FAILED', detail: (err && err.message) || String(err) };
       }
@@ -1833,6 +2055,8 @@ module.exports = {
   applyUnlock,
   isReservedKey,
   createReadOnlyJournalView,
+  claimLock,
+  releaseLock,
   validatePublishKey,
   validateLockPath,
   validateReason,

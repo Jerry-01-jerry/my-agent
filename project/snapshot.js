@@ -167,11 +167,40 @@ function computeTreeHash(entriesMap) {
   return h.digest('hex');
 }
 
+function fsyncDirOf(filePath) {
+  try {
+    const fd = fs.openSync(path.dirname(filePath), 'r');
+    try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  } catch (_) { /* 目录 fsync 尽力而为 */ }
+}
+
+const O_NOFOLLOW = typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0;
+const O_NONBLOCK = typeof fs.constants.O_NONBLOCK === 'number' ? fs.constants.O_NONBLOCK : 0;
+const SAFE_SNAPSHOT_SEG_RE = /^[a-zA-Z0-9._-]+$/;
+
+function writeFileDurable(filePath, buf, mode = 0o600) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
+  const fd = fs.openSync(filePath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | O_NOFOLLOW, mode);
+  try {
+    fs.writeFileSync(fd, buf);
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 function writeJsonAtomic(filePath, data) {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
   const tmp = `${filePath}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
+  const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW, 0o600);
+  try {
+    fs.writeFileSync(fd, JSON.stringify(data, null, 2), 'utf8');
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
   fs.renameSync(tmp, filePath);
+  fsyncDirOf(filePath);
 }
 
 // 创建轮前/任务前快照：Git 仓库用私有临时 index + commit-tree + 私有 ref；非 Git 复制到应用备份目录。
@@ -316,9 +345,10 @@ function createSnapshot(
       fs.mkdirSync(filesDir, { recursive: true, mode: 0o700 });
       for (const relPath of Object.keys(entries)) {
         const dest = path.join(filesDir, relPath);
-        fs.mkdirSync(path.dirname(dest), { recursive: true });
-        fs.writeFileSync(dest, fileBuffers.get(relPath), { mode: entries[relPath].mode });
+        writeFileDurable(dest, fileBuffers.get(relPath), entries[relPath].mode);
+        fsyncDirOf(dest);
       }
+      fsyncDirOf(path.join(filesDir, '.'));
       storageKind = 'copy';
     } catch (err) {
       try { fs.rmSync(snapDir, { recursive: true, force: true }); } catch (_) {}
@@ -1006,10 +1036,19 @@ function undoRound(binding, snapshot, postDiff, { journalPath = null, resumeJour
   };
 }
 
-// 校验快照自身完整性（每条记录均能读出且 sha256 匹配，防损坏快照覆盖工作树）
+// 校验快照自身完整性（清单 treeHash 与每条记录原字节均能读出且 sha256 匹配，防损坏快照覆盖工作树）
 function verifySnapshotIntegrity(binding, snapshot) {
   if (!snapshot || typeof snapshot !== 'object' || !snapshot.entries || typeof snapshot.entries !== 'object') {
     return { ok: false, error: 'SNAPSHOT_INCOMPLETE', detail: '快照清单缺失或不完整。' };
+  }
+  if (binding && binding.projectId && snapshot.projectId && snapshot.projectId !== binding.projectId) {
+    return { ok: false, error: 'SNAPSHOT_SCOPE_MISMATCH', detail: '快照归属项目与当前绑定不一致。' };
+  }
+  if (typeof snapshot.treeHash === 'string' && snapshot.treeHash.length > 0) {
+    const recomputed = computeTreeHash(snapshot.entries);
+    if (recomputed !== snapshot.treeHash) {
+      return { ok: false, error: 'SNAPSHOT_CORRUPT', detail: '快照清单 treeHash 校验失败。' };
+    }
   }
   for (const relPath of Object.keys(snapshot.entries).sort()) {
     const entry = snapshot.entries[relPath];
@@ -1022,6 +1061,102 @@ function verifySnapshotIntegrity(binding, snapshot) {
     }
   }
   return { ok: true };
+}
+
+// 安全读取宿主快照清单（O_NOFOLLOW + 属主/权限/路径边界校验 + treeHash 与逐项字节复验）
+function readSafeSnapshotJson(dir, name) {
+  const full = path.join(dir, name);
+  const fd = fs.openSync(full, fs.constants.O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+  try {
+    const info = fs.fstatSync(fd);
+    if (
+      !info.isFile()
+      || info.nlink !== 1
+      || (info.mode & 0o022) !== 0
+      || info.size > 16 * 1024 * 1024
+      || (typeof process.getuid === 'function' && info.uid !== process.getuid())
+    ) {
+      const err = new Error('UNSAFE_STORAGE');
+      err.code = 'UNSAFE_STORAGE';
+      throw err;
+    }
+    return JSON.parse(fs.readFileSync(fd, 'utf8'));
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function loadVerifiedSnapshot(binding, snapshotRef, { backupBaseDir } = {}) {
+  const reval = revalidateBinding(binding);
+  if (!reval.ok) return reval;
+  if (!snapshotRef || typeof snapshotRef !== 'object') {
+    return { ok: false, error: 'SNAPSHOT_MISSING', detail: '缺少可信基线快照引用。' };
+  }
+  const { snapshotId, runId, round, projectId, snapshotTreeHash } = snapshotRef;
+  if (
+    typeof snapshotId !== 'string' || !SAFE_SNAPSHOT_SEG_RE.test(snapshotId)
+    || typeof runId !== 'string' || !SAFE_SNAPSHOT_SEG_RE.test(runId)
+    || !Number.isSafeInteger(round) || round < 1
+    || typeof projectId !== 'string' || !SAFE_SNAPSHOT_SEG_RE.test(projectId)
+  ) {
+    return { ok: false, error: 'SNAPSHOT_CORRUPT', detail: '快照引用标识不合法。' };
+  }
+  if (binding.projectId && projectId !== binding.projectId) {
+    return { ok: false, error: 'SNAPSHOT_SCOPE_MISMATCH', detail: '快照引用归属与当前绑定不一致。' };
+  }
+  if (typeof backupBaseDir !== 'string' || !backupBaseDir.trim()) {
+    return { ok: false, error: 'SNAPSHOT_MISSING', detail: '缺少宿主快照备份根目录。' };
+  }
+  let baseReal;
+  try {
+    baseReal = fs.realpathSync(backupBaseDir);
+  } catch (_) {
+    return { ok: false, error: 'SNAPSHOT_MISSING', detail: '宿主快照备份根目录不存在。' };
+  }
+  const expectedDir = path.join(baseReal, projectId, runId, `r${round}-${snapshotId}`);
+  let realDir;
+  try {
+    realDir = fs.realpathSync(expectedDir);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return { ok: false, error: 'SNAPSHOT_MISSING', detail: `找不到快照目录：${snapshotId}` };
+    }
+    return { ok: false, error: 'SNAPSHOT_CORRUPT', detail: '快照目录无法解析。' };
+  }
+  if (realDir !== expectedDir || !realDir.startsWith(baseReal + path.sep)) {
+    return { ok: false, error: 'UNSAFE_STORAGE', detail: '快照目录超出备份根或含符号链接。' };
+  }
+  let manifest;
+  try {
+    manifest = readSafeSnapshotJson(realDir, 'manifest.json');
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return { ok: false, error: 'SNAPSHOT_MISSING', detail: `快照清单不存在：${snapshotId}` };
+    }
+    if (err && err.code === 'UNSAFE_STORAGE') {
+      return { ok: false, error: 'UNSAFE_STORAGE', detail: '快照清单权限、属主或链接状态不安全。' };
+    }
+    return { ok: false, error: 'SNAPSHOT_CORRUPT', detail: '快照清单损坏或无法解析。' };
+  }
+  if (
+    !manifest || typeof manifest !== 'object'
+    || manifest.snapshotId !== snapshotId
+    || manifest.runId !== runId
+    || manifest.round !== round
+    || manifest.projectId !== binding.projectId
+    || manifest.realPath !== binding.realPath
+    || typeof manifest.treeHash !== 'string' || !/^[a-f0-9]{64}$/.test(manifest.treeHash)
+  ) {
+    return { ok: false, error: 'SNAPSHOT_SCOPE_MISMATCH', detail: '快照清单身份与绑定或引用不一致。' };
+  }
+  if (snapshotTreeHash && manifest.treeHash !== snapshotTreeHash) {
+    return { ok: false, error: 'SNAPSHOT_CORRUPT', detail: '快照清单 treeHash 与日志记录的摘要不一致。' };
+  }
+  // 使用已校验的 realDir 作为 snapDir，防清单内篡改路径
+  const verifiedManifest = { ...manifest, snapDir: realDir };
+  const integrity = verifySnapshotIntegrity(binding, verifiedManifest);
+  if (!integrity.ok) return integrity;
+  return { ok: true, snapshot: verifiedManifest };
 }
 
 // 核对当前工作树与快照的文件集合、逐字节哈希、权限位及 git 指纹完全一致
@@ -1412,7 +1547,9 @@ module.exports = {
   computeDiff,
   detectAndRestoreViolations,
   readPendingUndoJournal,
+  fsyncDirOf,
   verifySnapshotIntegrity,
+  loadVerifiedSnapshot,
   verifyWorkingTreeMatchesSnapshot,
   previewUndo,
   undoRound,
