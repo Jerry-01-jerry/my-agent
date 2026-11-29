@@ -30,6 +30,7 @@ const {
   findForbiddenTaskField,
   verifyVendorSelection,
   verifyAdapterEvidence,
+  bindSelectionToAdapterEvidence,
 } = require('./role-host-evidence');
 const { detectConflict } = require('./role-dependencies');
 const {
@@ -53,6 +54,7 @@ const { createRecoveryStore } = require('./role-recovery');
 const {
   INTEGRATION_VERSION,
   JOURNAL_FORMAT_VERSION,
+  PUBLISH_WAIT_MS,
   BINDING_KEY,
   BLOCKER,
   createPublishCoordinator,
@@ -204,7 +206,7 @@ function createBindingPublishCoordinator({
   binding,
   now = Date.now,
   sleep,
-  waitMs = 5000,
+  waitMs = PUBLISH_WAIT_MS,
   waitIntervalMs = 25,
 } = {}) {
   const paths = bindingPublishPaths({ dataDir, binding });
@@ -1315,6 +1317,13 @@ function normalizeRoleSplitTasks(tasks) {
   // 与待批卡，等于让渲染端按任务改写厂商证据；任务是执行意图，不承担选角语义。
   const forged = findForbiddenTaskField(tasks);
   if (forged) {
+    // R11-I1G ②：超过遍历上限的容器不能当「没命中」放过去，直接拒出卡。
+    if (forged.limitExceeded === true) {
+      return fail('FORBIDDEN_PAYLOAD_FIELD', `任务嵌套层级超过可核验上限：${forged.path}`, {
+        path: forged.path,
+        reason: 'TASK_NESTING_LIMIT_EXCEEDED',
+      });
+    }
     return fail('FORBIDDEN_PAYLOAD_FIELD', `任务不得携带自报厂商/分级字段：${forged.path}`, {
       field: forged.field,
       path: forged.path,
@@ -1375,6 +1384,14 @@ function normalizeRoleSplitTasks(tasks) {
     }
     if (task.stageIndex !== undefined && !Number.isSafeInteger(task.stageIndex)) {
       return fail('INVALID_TASKS', `任务 ${taskId} 的 stageIndex 必须是整数。`);
+    }
+    // R11-I1G ②：这些字段在宿主/卡面都按文本使用，对象或数组会把它们变成夹带容器。
+    for (const field of ['title', 'moduleId', 'role', 'stage']) {
+      if (task[field] === undefined) continue;
+      if (typeof task[field] !== 'string') {
+        return fail('INVALID_TASKS', `任务 ${taskId} 的 ${field} 必须是字符串。`, { field });
+      }
+      if (field !== 'title') task[field] = task[field].trim();
     }
     out.push(task);
   }
@@ -1557,22 +1574,41 @@ function createRoleSplitController({
     if (!isPlainRecord(raw) || !isPlainRecord(raw.evidence)) {
       return fail('CLASSIFICATION_INCOMPLETE', '宿主没有给出可用的提案证据，拒绝出卡。', { reason: 'EVIDENCE_UNAVAILABLE' });
     }
-    // 宿主可以直接交自己算好的分级摘要 + 证据（生产装配由宿主进程计算）；也可以只交证据，
-    // 由控制器调分类器复算。两条路都必须通过同一套证据指纹，摘要字段必须自有且类型正确。
-    let built = null;
+    // 零任务提案没有可分类的执行意图（旧行为允许空清单），不做可信分级；批准入口
+    // 仍要求卡上带提案指纹，所以这类卡不可能被批准派发。
+    if (Array.isArray(tasks) && tasks.length === 0) return { ok: true, trusted: null };
+    // R11-I1G ①：不论宿主是否交了分级摘要，都对同一份证据跑分类器复算。摘要只能作为
+    // 「宿主自己的读数」与复算逐字段核对，绝不能替代复算；矛盾直接拒，不许出卡。
+    const fp = fingerprintProposalEvidence(raw.evidence);
+    if (!fp.ok) return fp;
+    const built = buildTrustedProposal({ evidence: raw.evidence, tasks });
+    if (!built.ok) return built;
     if (raw.classification !== undefined) {
-      const fp = fingerprintProposalEvidence(raw.evidence);
-      if (!fp.ok) return fp;
       const summary = normalizeTrustedClassification(raw.classification);
       if (!summary.ok) return summary;
-      built = { ok: true, classification: summary.classification, evidenceFingerprint: fp.evidenceFingerprint };
-    } else {
-      built = buildTrustedProposal({ evidence: raw.evidence, tasks });
-      if (!built.ok) return built;
+      const fields = [
+        'policyVersion',
+        'tier',
+        'fastTrackKind',
+        'dispatchAllowed',
+        'needsCompletion',
+        'requiresSerialByOpaqueDependency',
+      ];
+      const mismatched = fields.filter((field) => summary.classification[field] !== built.classification[field]);
+      if (mismatched.length > 0) {
+        return fail('CLASSIFICATION_CONFLICT', '宿主提交的分级摘要与同一份证据的复算结果不一致，拒绝出卡。', {
+          reason: 'TRUSTED_SUMMARY_CONFLICT',
+          mismatchedFields: mismatched,
+          summary: summary.classification,
+          recomputed: built.classification,
+        });
+      }
     }
 
     let selection = null;
-    if (raw.vendorSelection !== undefined) {
+    // R11-I4F ②：宿主显式交 null 等同于「没采到」，不在这一步报错——要让卡真的出得来、
+    // 卡面留 null，再由批准侧的「两组必填」统一拒（否则空证据会被当成一致而放行）。
+    if (raw.vendorSelection !== undefined && raw.vendorSelection !== null) {
       const payloadSelection = isPlainRecord(raw.vendorSelection) && isPlainRecord(raw.vendorSelection.selection)
         ? raw.vendorSelection.selection
         : raw.vendorSelection;
@@ -1585,12 +1621,27 @@ function createRoleSplitController({
     }
 
     let adapterEvidence = null;
-    if (raw.adapterEvidence !== undefined) {
+    if (raw.adapterEvidence !== undefined && raw.adapterEvidence !== null) {
       const checked = verifyAdapterEvidence(raw.adapterEvidence);
       if (!checked.ok) return checked;
       adapterEvidence = {
         fingerprint: checked.adapterEvidenceFingerprint,
         checkedAdapters: checked.checkedAdapters,
+        verifiedAdapters: checked.verifiedAdapters,
+        selected: Array.isArray(checked.selected) ? checked.selected : [],
+      };
+    }
+
+    // R11-I4（I1R ②）：两份证据都在时，必须证明它们指同一批工具——被批准的人选
+    // 跑的正是已实装、已准入的那个适配器。只有一份时保持旧行为（卡上只带单侧指纹），
+    // 批准侧再要求「要么两件都有且绑定一致，要么都没有」。
+    let selectionAdapterBinding = null;
+    if (selection && adapterEvidence) {
+      const bindCheck = bindSelectionToAdapterEvidence({ selection, adapterEvidence });
+      if (!bindCheck.ok) return bindCheck;
+      selectionAdapterBinding = {
+        fingerprint: bindCheck.bindingFingerprint,
+        bound: bindCheck.bound,
       };
     }
 
@@ -1598,9 +1649,10 @@ function createRoleSplitController({
       ok: true,
       trusted: {
         classification: built.classification,
-        evidenceFingerprint: built.evidenceFingerprint,
+        evidenceFingerprint: fp.evidenceFingerprint,
         selection,
         adapterEvidence,
+        selectionAdapterBinding,
       },
     };
   }
@@ -1796,14 +1848,86 @@ function createRoleSplitController({
   }
 
   // 宿主真正启动写手时调用一次；第二次调用只报「已派发」，绝不重复启动。
+  /**
+   * R11-I4（I2R ①）：派发前的四项复验。
+   * 过去只要认领记录还在就能推到 dispatched——已批卡被后来的提案/模式变更清掉、
+   * 群绑定换了目录、协作模式改了修订号，都照样启动写手。这里把「这单到底是哪一单」
+   * 重新对一遍：已批卡 ↔ 认领记录 ↔ 当前绑定 ↔ 当前模式，任何一项对不上就不许启动。
+   */
+  function verifyDispatchPreconditions(rec) {
+    const binding = getBinding();
+    if (!binding) {
+      return fail('STALE_CONTEXT', '当前未绑定有效项目目录，拒绝启动写手。', {
+        reason: 'DISPATCH_BINDING_MISSING',
+        claimId: rec.claimId,
+      });
+    }
+    const modeState = currentModeState();
+    const modeCheck = isRoleSplitAllowedInMode(modeState.mode);
+    if (!modeCheck.ok) {
+      return fail('STALE_CONTEXT', '当前协作模式不允许分工派发，拒绝启动写手。', {
+        reason: 'DISPATCH_MODE_NOT_ALLOWED',
+        mode: modeState.mode,
+        claimId: rec.claimId,
+      });
+    }
+    const mismatched = [];
+    if (rec.bindingEpoch !== (binding.bindingEpoch ?? 0)) mismatched.push('bindingEpoch');
+    if (rec.modeRevision !== modeState.modeRevision) mismatched.push('modeRevision');
+    const card = approvedPlanCard;
+    if (!card) {
+      mismatched.push('approvedPlanCard');
+    } else {
+      if (card.planId !== rec.planId || card.revision !== rec.revision) mismatched.push('planId');
+      if ((card.bindingEpoch ?? 0) !== (binding.bindingEpoch ?? 0)) mismatched.push('cardBindingEpoch');
+      if (card.modeRevision !== modeState.modeRevision) mismatched.push('cardModeRevision');
+      const claimOnCard = isPlainRecord(card.claim) && typeof card.claim.claimId === 'string' ? card.claim.claimId : null;
+      if (claimOnCard && claimOnCard !== rec.claimId) mismatched.push('claimId');
+      if (planRunKey(card) !== rec.claimKey) mismatched.push('claimKey');
+    }
+    if (mismatched.length > 0) {
+      return fail('STALE_CONTEXT', `派发前复验失败（${mismatched.join('、')} 与当前已批卡/绑定/模式不一致），拒绝启动写手。`, {
+        reason: 'DISPATCH_CONTEXT_MISMATCH',
+        mismatched,
+        claimId: rec.claimId,
+        claimKey: rec.claimKey,
+        expected: { bindingEpoch: binding.bindingEpoch ?? 0, modeRevision: modeState.modeRevision },
+        claim: { bindingEpoch: rec.bindingEpoch, modeRevision: rec.modeRevision, planId: rec.planId, revision: rec.revision },
+      });
+    }
+    return { ok: true };
+  }
+
   function markPlanDispatched({ planId, revision, claimId } = {}) {
     const rec = findPlanRun({ claimId, planId, revision });
+    if (rec && claimId && (planId !== undefined || revision !== undefined)) {
+      // R11-I4F ④：命中 claimId 只是「这单存在」，不证明调用方点的是这一单。
+      // 过去传了 claimId 就完全忽略调用参数里的 planId/revision，拿一张有效认领记录
+      // 配错计划/修订也能推进到 dispatched。两处都必须逐字相等。
+      const mismatched = [];
+      if (planId !== undefined && planId !== rec.planId) mismatched.push('planId');
+      if (revision !== undefined && revision !== rec.revision) mismatched.push('revision');
+      if (mismatched.length > 0) {
+        return fail('STALE_CONTEXT', `派发参数与认领记录不一致（${mismatched.join('、')}），拒绝启动写手。`, {
+          reason: 'DISPATCH_CLAIM_ARGUMENT_MISMATCH',
+          mismatched,
+          claimId: rec.claimId,
+          expected: { planId: rec.planId, revision: rec.revision },
+          received: { planId: planId ?? null, revision: revision ?? null },
+        });
+      }
+    }
     if (!rec) {
       return fail('STALE_REVISION', '没有对应的运行认领记录，拒绝启动写手。', {
         duplicate: false,
         runStarted: false,
         claimId: claimId || null,
       });
+    }
+    // 已派发过的第二窗只报状态，不做上下文复验（它没有要启动的东西）。
+    if (rec.state !== 'dispatched') {
+      const pre = verifyDispatchPreconditions(rec);
+      if (!pre.ok) return pre;
     }
     if (rec.state === 'dispatched') {
       return fail('STALE_REVISION', '这次运行已经派发过，不再二次启动写手。', {
@@ -1989,6 +2113,10 @@ function createRoleSplitController({
       adapterEvidenceFingerprint: trustedProposal && trustedProposal.adapterEvidence
         ? trustedProposal.adapterEvidence.fingerprint
         : null,
+      // R11-I4：选角指纹与实装指纹必须指向同一批工具；这份绑定指纹批准时按同一算法复验。
+      selectionAdapterBindingFingerprint: trustedProposal && trustedProposal.selectionAdapterBinding
+        ? trustedProposal.selectionAdapterBinding.fingerprint
+        : null,
       createdAt: now(),
     };
     // R11-GF3 ②：新提案等于换计划，旧差额卡必须失效（否则会把旧计划的差额批进新计划）。
@@ -2120,6 +2248,64 @@ function createRoleSplitController({
         reason: 'PROPOSAL_EVIDENCE_CHANGED',
       });
     }
+    // R11-I4F ②：选角与实装两组证据**必须成对存在**。过去两侧指纹可以同时为 null，
+    // 于是「宿主根本没采选角/适配器证据」和「采了但一致」在批准侧长得一模一样，
+    // 缺口就这样被静默放过。现在任一侧缺一项就拒，缺什么逐项列出来。
+    const cardGroups = {
+      vendorSelectionFingerprint: typeof pendingPlanCard.vendorSelectionFingerprint === 'string'
+        && pendingPlanCard.vendorSelectionFingerprint ? pendingPlanCard.vendorSelectionFingerprint : null,
+      adapterEvidenceFingerprint: typeof pendingPlanCard.adapterEvidenceFingerprint === 'string'
+        && pendingPlanCard.adapterEvidenceFingerprint ? pendingPlanCard.adapterEvidenceFingerprint : null,
+    };
+    const freshGroups = {
+      vendorSelectionFingerprint: trustedRecheck.selection && typeof trustedRecheck.selection.fingerprint === 'string'
+        && trustedRecheck.selection.fingerprint ? trustedRecheck.selection.fingerprint : null,
+      adapterEvidenceFingerprint: trustedRecheck.adapterEvidence
+        && typeof trustedRecheck.adapterEvidence.fingerprint === 'string' && trustedRecheck.adapterEvidence.fingerprint
+        ? trustedRecheck.adapterEvidence.fingerprint
+        : null,
+    };
+    const missingGroups = [];
+    if (!cardGroups.vendorSelectionFingerprint) missingGroups.push('card.vendorSelectionFingerprint');
+    if (!cardGroups.adapterEvidenceFingerprint) missingGroups.push('card.adapterEvidenceFingerprint');
+    if (!freshGroups.vendorSelectionFingerprint) missingGroups.push('fresh.vendorSelection');
+    if (!freshGroups.adapterEvidenceFingerprint) missingGroups.push('fresh.adapterEvidence');
+    if (missingGroups.length > 0) {
+      return fail('SELECTION_ADAPTER_UNBOUND', `选角与实装适配器证据必须两组齐全（缺：${missingGroups.join('、')}），拒绝批准，请让宿主重新提案。`, {
+        reason: 'SELECTION_ADAPTER_EVIDENCE_MISSING',
+        missing: missingGroups,
+      });
+    }
+
+    // R11-I4（I1R ② / I1GR ②）：单侧证据、或绑定关系变了，都不许批。
+    // 顺序放在「两侧指纹各自比对」之前：缺一侧时先报「没绑上」，不把它混成泛泛的
+    // *_EVIDENCE_CHANGED——复核要能一眼分清「证据变了」还是「根本没成对」。
+    // 选角与实装清单必须成对出现（卡上有绑定指纹 ⇔ 复算也有），且按同一算法算出的指纹相等。
+    const cardBindingFingerprint = typeof pendingPlanCard.selectionAdapterBindingFingerprint === 'string'
+      && pendingPlanCard.selectionAdapterBindingFingerprint
+      ? pendingPlanCard.selectionAdapterBindingFingerprint
+      : null;
+    const freshBinding = trustedRecheck.selectionAdapterBinding || null;
+    const freshBindingFingerprint = freshBinding && typeof freshBinding.fingerprint === 'string'
+      ? freshBinding.fingerprint
+      : null;
+    if (!cardBindingFingerprint && freshBindingFingerprint) {
+      return fail('SELECTION_ADAPTER_UNBOUND', '提案时没有把选角与实装适配器绑定，复算却给出了绑定关系，计划卡作废，请重新提案。', {
+        reason: 'SELECTION_ADAPTER_BINDING_MISSING_ON_CARD',
+      });
+    }
+    if (cardBindingFingerprint && !freshBindingFingerprint) {
+      return fail('SELECTION_ADAPTER_UNBOUND', '卡上绑定了选角与实装适配器，复算却缺一份证据，拒绝批准。', {
+        reason: 'SELECTION_ADAPTER_BINDING_EVIDENCE_MISSING',
+      });
+    }
+    if (cardBindingFingerprint && freshBindingFingerprint && cardBindingFingerprint !== freshBindingFingerprint) {
+      return fail('SELECTION_ADAPTER_MISMATCH', '选角与实装适配器的绑定关系已变化，计划卡作废，请重新提案。', {
+        reason: 'SELECTION_ADAPTER_BINDING_CHANGED',
+        cardBindingFingerprint,
+        freshBindingFingerprint,
+      });
+    }
     if (pendingPlanCard.vendorSelectionFingerprint
       && (!trustedRecheck.selection || trustedRecheck.selection.fingerprint !== pendingPlanCard.vendorSelectionFingerprint)) {
       return fail('STALE_REVISION', '选角证据已变化，计划卡作废，请重新提案。', {
@@ -2140,6 +2326,25 @@ function createRoleSplitController({
         reason: 'CLASSIFICATION_CHANGED',
       });
     }
+
+    // R11-I2 ①：顺序固定为「分级证据 → 原子认领 → 写已批状态」。
+    // 证据不足或已被另一窗认领时，既不写已批状态也不占运行槽，待批卡原样留着刷新后可重试。
+    const dispatchGate = resolvePlanDispatchGate(pendingPlanCard, binding, modeState, { admissionEnabled: true });
+    const dispatchExplicitlyAllowed = dispatchGate.ok === true
+      && isPlainRecord(dispatchGate.classification)
+      && dispatchGate.classification.dispatchAllowed === true;
+
+    // R11-I1G ④：反向矛盾也要报冲突码。可信复算说不行、派发证据明确说行，同样不批不认领；
+    // 先读派发证据再决定归因，不能一律落成 DISPATCH_NOT_ALLOWED 把矛盾藏起来。
+    if (!freshDispatch && dispatchExplicitlyAllowed) {
+      return fail('CLASSIFICATION_CONFLICT', '可信提案与派发证据结论冲突：复算拒绝派发，派发证据允许。', {
+        reason: 'DISPATCH_EVIDENCE_CONFLICT',
+        trustedDispatchAllowed: false,
+        dispatchAllowed: true,
+        dispatchClassification: dispatchGate.classification,
+        classification: trustedRecheck.classification,
+      });
+    }
     // R11-I1F ②：重算结论必须为 true。批准证据与提案分级任何一方说「不许派发」都不能过；
     // 一方 true 一方 false 属于跨源矛盾，用冲突码而不是静默采信任一侧。
     if (!freshDispatch) {
@@ -2148,12 +2353,9 @@ function createRoleSplitController({
         dispatchAllowed: false,
         needsCompletion: trustedRecheck.classification.needsCompletion === true,
         classification: trustedRecheck.classification,
+        dispatchVerdict: dispatchGate.dispatchVerdict || null,
       });
     }
-
-    // R11-I2 ①：顺序固定为「分级证据 → 原子认领 → 写已批状态」。
-    // 证据不足或已被另一窗认领时，既不写已批状态也不占运行槽，待批卡原样留着刷新后可重试。
-    const dispatchGate = resolvePlanDispatchGate(pendingPlanCard, binding, modeState, { admissionEnabled: true });
     if (!dispatchGate.ok) {
       // R11-I1F ②：可信提案说可以派发、派发证据却说不行，不能挑一个信的。
       if (dispatchGate.reason === 'DISPATCH_NOT_ALLOWED' && dispatchGate.dispatchVerdict === 'explicit-false') {

@@ -17,38 +17,105 @@ const roleScope = require('../project/role-scope');
 const roleTests = require('../project/role-tests');
 const roleIntegration = require('../project/role-integration');
 const roleProcTime = require('../project/role-proc-time');
+const rolePlan = require('../project/role-plan');
+const roleExecution = require('../project/role-execution');
+const roleHostEvidence = require('../project/role-host-evidence');
 const { createFolderRegistry } = require('../project/files');
 const { createSnapshot } = require('../project/snapshot');
 const { openBudgetLedger } = require('../project/leader-budget');
 
 
-function defaultTrustedProposal(req = {}) {
-  // R11-I1F ③/④：宿主证据（文件内容哈希 + 图 + 适配器 + 测试指纹）与宿主算好的分级摘要。
-  // 控制器会按证据算指纹并要求批准时复算一致；摘要字段必须自有且类型正确。
+// R11-I4F ②：选角 + 逐成员实装证据的夹具。三件工具、三种家族，工具的验收指纹由
+// 准入模块现算，保证与 verifySelectedAdapters 读的是同一套算法。
+function roleAdapterEvidenceFixture() {
+  const toolIds = ['codex-cli', 'ds-cli', 'kimi-cli'];
+  const adapters = {};
+  const installed = {};
+  for (const toolId of toolIds) {
+    const fp = admission.computeAdapterFingerprint({
+      toolId,
+      toolVersion: '1.0.0',
+      capabilities: [admission.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE],
+      binaryDigest: `bin-${toolId}`,
+    });
+    adapters[toolId] = {
+      toolVersion: '1.0.0',
+      capabilities: [admission.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE],
+      acceptanceFingerprint: fp,
+      enabled: true,
+    };
+    installed[toolId] = {
+      installed: true,
+      toolId,
+      toolVersion: '1.0.0',
+      capabilities: [admission.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE],
+      acceptanceFingerprint: fp,
+    };
+  }
+  return {
+    vendorSelection: {
+      selection: {
+        writers: [{ roleId: 'w1', vendor: 'gpt-5', family: 'openai' }],
+        testers: [{ roleId: 't1', vendor: 'deepseek-chat', family: 'deepseek' }],
+        reviewers: [{ roleId: 'r1', vendor: 'kimi-k2', family: 'kimi' }],
+      },
+      registryEntries: [
+        { id: 'openai', family: 'openai', aliases: ['gpt-5'] },
+        { id: 'deepseek', family: 'deepseek', aliases: ['deepseek-chat'] },
+        { id: 'kimi', family: 'kimi', aliases: ['kimi-k2'] },
+      ],
+    },
+    adapterEvidence: {
+      registry: { schemaVersion: admission.ADMISSION_SCHEMA_VERSION, adapters },
+      installedAdapters: installed,
+      requiredAdapters: toolIds.map((toolId) => ({
+        toolId,
+        requiredCapability: admission.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE,
+      })),
+      catalogs: [
+        { toolId: 'codex-cli', model: 'gpt-5', family: 'openai' },
+        { toolId: 'ds-cli', model: 'deepseek-chat', family: 'deepseek' },
+        { toolId: 'kimi-cli', model: 'kimi-k2', family: 'kimi' },
+      ],
+      modelSelection: {
+        writers: [{ roleId: 'w1', toolId: 'codex-cli', model: 'gpt-5', family: 'openai' }],
+        testers: [{ roleId: 't1', toolId: 'ds-cli', model: 'deepseek-chat', family: 'deepseek' }],
+        reviewers: [{ roleId: 'r1', toolId: 'kimi-cli', model: 'kimi-k2', family: 'kimi' }],
+      },
+    },
+  };
+}
+
+function defaultTrustedProposal(dir) {
+  // R11-I1G ①：夹具也只交证据，由控制器统一复算——摘要入口不再能绕开分类器。
+  // 建一棵最小的真实树：src 下三个模块文件，写入路径都能落到模块归属里。
+  const files = {
+    'src/a.js': 'module.exports = 1;\n',
+    'src/b.js': 'module.exports = 2;\n',
+    'src/shared.js': 'module.exports = {};\n',
+  };
+  const sha = (text) => crypto.createHash('sha256').update(text, 'utf8').digest('hex');
+  for (const [rel, content] of Object.entries(files)) {
+    const abs = path.join(dir, rel);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, content, 'utf8');
+  }
   return {
     evidence: {
-      baselineFiles: ['src/a.js'],
-      baselineTreeHash: crypto.createHash('sha256').update('r11-i1f-fixture-tree', 'utf8').digest('hex'),
-      dependencyGraph: { modules: {}, edges: [], issues: [] },
-      adapter: {
-        supported: true,
-        supportsFileListing: true,
-        supportsEntryRecognition: true,
-        supportsTestExecution: true,
-        riskVerifiable: true,
-      },
-      testFingerprint: { command: 'node test', sha256: 'f'.repeat(64) },
+      baselineFiles: Object.entries(files).map(([rel, content]) => ({ path: rel, sha256: sha(content) })),
+      dependencyGraph: roleDeps.buildDependencyGraph({ root: dir, entries: ['src/a.js', 'src/b.js'] }),
+      adapter: rolePlan.createDefaultNodeAdapter({
+        modules: [{ id: 'mod-src', dir: 'src', entries: ['src/a.js', 'src/b.js', 'src/shared.js'], kind: 'lib' }],
+        // 夹具树是临时目录，写入路径不保证都落在 src 下；任何代码文件都归到同一模块，
+        // 让分类器只考「能否核实归属」，不因夹具路径制造 unowned-path。
+        resolveModule: (relPath) => (/\.[a-z0-9]+$/i.test(relPath) ? { id: 'mod-src', kind: 'lib' } : null),
+      }),
+      testFingerprint: { supportedCommand: true, command: 'node test', fingerprint: 'sha256-r11-i1g-fixture' },
       acceptanceItems: [],
       aliases: {},
     },
-    classification: {
-      policyVersion: 'r11-plan-v1',
-      tier: 'architecture',
-      fastTrackKind: null,
-      dispatchAllowed: true,
-      needsCompletion: false,
-      requiresSerialByOpaqueDependency: false,
-    },
+    // R11-I4F ②：批准侧现在要求选角与实装两组证据齐全，默认夹具就按真链路各交一份。
+    ...roleAdapterEvidenceFixture(),
   };
 }
 
@@ -390,7 +457,7 @@ async function runRoleRunTests(test) {
 
     const ctrl = roleRun.createRoleSplitController({
       getDispatchEvidence: (req) => defaultDispatchEvidence(req),
-      getTrustedProposal: () => defaultTrustedProposal(),
+      getTrustedProposal: () => defaultTrustedProposal(dir),
       spaceId: 'sp1',
       getBinding: () => binding,
       isAutonomyV2Enabled: () => true,
@@ -999,7 +1066,7 @@ async function runRoleRunTests(test) {
     const binding = { spaceId: 'sp-lu', folderId: 'fld-lu', bindingEpoch: 1, realPath: dir };
     const ctrl = roleRun.createRoleSplitController({
       getDispatchEvidence: (req) => defaultDispatchEvidence(req),
-      getTrustedProposal: () => defaultTrustedProposal(),
+      getTrustedProposal: () => defaultTrustedProposal(dir),
       spaceId: 'sp-lu',
       getBinding: () => binding,
       isAutonomyV2Enabled: () => true,
@@ -1040,7 +1107,7 @@ async function runRoleRunTests(test) {
     const fix = makeValidAdmissionFixture(dir, fixtureOverrides);
     const ctrl = roleRun.createRoleSplitController({
       getDispatchEvidence: (req) => defaultDispatchEvidence(req),
-      getTrustedProposal: () => defaultTrustedProposal(),
+      getTrustedProposal: () => defaultTrustedProposal(dir),
       spaceId: 'sp-gf',
       getBinding: () => ({ spaceId: 'sp-gf', folderId: 'fld-gf', bindingEpoch: 1, realPath: dir }),
       isAutonomyV2Enabled: () => autonomyV2,
@@ -1114,7 +1181,7 @@ async function runRoleRunTests(test) {
     const fix2 = makeValidAdmissionFixture(dir2);
     const ctrl2 = drifted.createRoleSplitController({
       getDispatchEvidence: (req) => defaultDispatchEvidence(req),
-      getTrustedProposal: () => defaultTrustedProposal(),
+      getTrustedProposal: () => defaultTrustedProposal(dir),
       spaceId: 'sp-gf2',
       getBinding: () => ({ spaceId: 'sp-gf2', folderId: 'fld-gf2', bindingEpoch: 1, realPath: dir2 }),
       isAutonomyV2Enabled: () => true,
@@ -1447,7 +1514,7 @@ async function runRoleRunTests(test) {
     const dir = makeTemp('r11gf2-p1-');
     const { ctrl } = makeRoleSplitController(dir);
 
-    const one = ctrl.proposePlan({ goal: '单任务', tasks: [{ taskId: 't1' }] });
+    const one = ctrl.proposePlan({ goal: '单任务', tasks: [{ taskId: 't1', writes: ['src/a.js'] }] });
     assert.equal(one.ok, true, JSON.stringify(one));
     assert.equal(one.card.tasks.length, 1);
     assert.equal(one.card.budget.estimatedCalls, 5, '1 任务：1 基线 + 2×1 起草 + 2 验收 = 5');
@@ -1461,7 +1528,7 @@ async function runRoleRunTests(test) {
     assert.equal(echoed.ok, true, JSON.stringify(echoed));
     assert.equal(echoed.card.approvalEcho.maxCalls, 7, '批准记录里必须留着回传的上限');
 
-    const tasks64 = Array.from({ length: 64 }, (_, i) => ({ taskId: `t${i + 1}` }));
+    const tasks64 = Array.from({ length: 64 }, (_, i) => ({ taskId: `t${i + 1}`, writes: [`src/f${i + 1}.js`] }));
     const big = ctrl.proposePlan({ goal: '64 任务', tasks: tasks64 });
     assert.equal(big.ok, true, JSON.stringify(big));
     assert.equal(big.card.tasks.length, 64);
@@ -1777,7 +1844,7 @@ async function runRoleRunTests(test) {
     const owner = { role: 'owner', id: 'owner' };
     const recomputeA = { delta: { addedPaths: ['src/c.js'], addedContracts: [], addedCalls: 1 }, serialOrder: [{ taskId: 't1' }] };
 
-    const planA = ctrl.proposePlan({ goal: '计划 A', tasks: [{ taskId: 't1' }, { taskId: 't2' }] });
+    const planA = ctrl.proposePlan({ goal: '计划 A', tasks: [{ taskId: 't1', writes: ['src/a.js'] }, { taskId: 't2', writes: ['src/b.js'] }] });
     assert.equal(planA.ok, true, JSON.stringify(planA));
     const approvedA = ctrl.approvePlan(
       { planId: planA.card.planId, revision: 1, maxCalls: planA.card.budget.maxCalls },
@@ -1794,7 +1861,7 @@ async function runRoleRunTests(test) {
     assert.equal(deltaA.deltaCard.planId, planA.card.planId);
 
     // 换计划 B：旧差额卡立刻被标失效（卡不删，留审计）
-    const planB = ctrl.proposePlan({ goal: '计划 B', tasks: [{ taskId: 't1' }] });
+    const planB = ctrl.proposePlan({ goal: '计划 B', tasks: [{ taskId: 't1', writes: ['src/a.js'] }] });
     assert.equal(planB.ok, true, JSON.stringify(planB));
     const staged = ctrl.getState().pendingDeltaCard;
     assert.ok(staged && staged.invalidated, '计划被替换后旧差额卡必须盖失效标记');
@@ -1842,7 +1909,7 @@ async function runRoleRunTests(test) {
     const live = { bindingEpoch: 1, mode: 'auto', modeRevision: 0 };
     const ctrl = roleRun.createRoleSplitController({
       getDispatchEvidence: (req) => defaultDispatchEvidence(req),
-      getTrustedProposal: () => defaultTrustedProposal(),
+      getTrustedProposal: () => defaultTrustedProposal(dir),
       spaceId: 'sp-gf4',
       getBinding: () => ({ spaceId: 'sp-gf4', folderId: 'fld-gf4', bindingEpoch: live.bindingEpoch, realPath: dir }),
       isAutonomyV2Enabled: () => true,
@@ -2050,7 +2117,7 @@ async function runRoleRunTests(test) {
     const fix = makeValidAdmissionFixture(dir);
     const ctrl = mod.createRoleSplitController({
       getDispatchEvidence: (req) => defaultDispatchEvidence(req),
-      getTrustedProposal: () => defaultTrustedProposal(),
+      getTrustedProposal: () => defaultTrustedProposal(dir),
       spaceId: 'sp-m1',
       getBinding: () => ({ spaceId: 'sp-m1', folderId: 'fld-m1', bindingEpoch: 1, realPath: dir }),
       isAutonomyV2Enabled: () => false, // 开关关闭！
@@ -2074,7 +2141,7 @@ async function runRoleRunTests(test) {
     const fix = makeValidAdmissionFixture(dir);
     const ctrl = mod.createRoleSplitController({
       getDispatchEvidence: (req) => defaultDispatchEvidence(req),
-      getTrustedProposal: () => defaultTrustedProposal(),
+      getTrustedProposal: () => defaultTrustedProposal(dir),
       spaceId: 'sp-m2',
       getBinding: () => ({ spaceId: 'sp-m2', folderId: 'fld-m2', bindingEpoch: 1, realPath: dir }),
       isAutonomyV2Enabled: () => true,
@@ -2223,7 +2290,7 @@ async function runRoleRunTests(test) {
     const fix = makeValidAdmissionFixture(dir);
     const ctrl = mod.createRoleSplitController({
       getDispatchEvidence: (req) => defaultDispatchEvidence(req),
-      getTrustedProposal: () => defaultTrustedProposal(),
+      getTrustedProposal: () => defaultTrustedProposal(dir),
       spaceId: 'sp-m11',
       getBinding: () => ({ spaceId: 'sp-m11', folderId: 'fld-m11', bindingEpoch: 1, realPath: dir }),
       isAutonomyV2Enabled: () => true,
@@ -2237,7 +2304,7 @@ async function runRoleRunTests(test) {
       }),
       dataDir: path.join(dir, 'data'),
     });
-    const prop = ctrl.proposePlan({ goal: 'm11', tasks: [{ taskId: 't1' }, { taskId: 't2' }] });
+    const prop = ctrl.proposePlan({ goal: 'm11', tasks: [{ taskId: 't1', writes: ['src/a.js'] }, { taskId: 't2', writes: ['src/b.js'] }] });
     if (!prop.ok) return false;
     const appr = ctrl.approvePlan(
       { planId: prop.card.planId, revision: 1, maxCalls: prop.card.budget.maxCalls },
@@ -2331,7 +2398,7 @@ async function runRoleRunTests(test) {
     const fix = makeValidAdmissionFixture(dir);
     const ctrl = mod.createRoleSplitController({
       getDispatchEvidence: (req) => defaultDispatchEvidence(req),
-      getTrustedProposal: () => defaultTrustedProposal(),
+      getTrustedProposal: () => defaultTrustedProposal(dir),
       spaceId: 'sp-m14',
       getBinding: () => ({ spaceId: 'sp-m14', folderId: 'fld-m14', bindingEpoch: 1, realPath: dir }),
       isAutonomyV2Enabled: () => true,
@@ -2346,7 +2413,7 @@ async function runRoleRunTests(test) {
       dataDir: path.join(dir, 'data'),
     });
     const owner = { role: 'owner', id: 'owner' };
-    const planA = ctrl.proposePlan({ goal: 'm14-A', tasks: [{ taskId: 't1' }, { taskId: 't2' }] });
+    const planA = ctrl.proposePlan({ goal: 'm14-A', tasks: [{ taskId: 't1', writes: ['src/a.js'] }, { taskId: 't2', writes: ['src/b.js'] }] });
     if (!planA.ok) return false;
     if (!ctrl.approvePlan({ planId: planA.card.planId, revision: 1, maxCalls: planA.card.budget.maxCalls }, owner).ok) return false;
     const recompute = { delta: { addedPaths: ['src/c.js'], addedContracts: [], addedCalls: 1 }, serialOrder: [{ taskId: 't1' }] };
@@ -2356,7 +2423,7 @@ async function runRoleRunTests(test) {
       recompute,
     });
     if (!delta.ok) return false;
-    const planB = ctrl.proposePlan({ goal: 'm14-B', tasks: [{ taskId: 't1' }] });
+    const planB = ctrl.proposePlan({ goal: 'm14-B', tasks: [{ taskId: 't1', writes: ['src/a.js'] }] });
     if (!planB.ok) return false;
     if (!ctrl.approvePlan({ planId: planB.card.planId, revision: 1, maxCalls: planB.card.budget.maxCalls }, owner).ok) return false;
     const res = ctrl.approveDelta({ deltaId: delta.deltaCard.deltaId, revision: 1 }, owner);
@@ -2372,7 +2439,7 @@ async function runRoleRunTests(test) {
     const fix = makeValidAdmissionFixture(dir);
     const ctrl = mod.createRoleSplitController({
       getDispatchEvidence: (req) => defaultDispatchEvidence(req),
-      getTrustedProposal: () => defaultTrustedProposal(),
+      getTrustedProposal: () => defaultTrustedProposal(dir),
       spaceId: 'sp-m16',
       getBinding: () => ({ spaceId: 'sp-m16', folderId: 'fld-m16', bindingEpoch: 1, realPath: dir }),
       isAutonomyV2Enabled: () => true,
@@ -2408,7 +2475,7 @@ async function runRoleRunTests(test) {
         requiredAdapters: fix.requiredAdapters,
       }),
       getDispatchEvidence: () => evidenceRef.value,
-      getTrustedProposal: () => defaultTrustedProposal(),
+      getTrustedProposal: () => defaultTrustedProposal(dir),
       dataDir: path.join(dir, 'data'),
     });
     const owner = { role: 'owner', id: 'owner' };
@@ -2786,7 +2853,7 @@ async function runRoleRunTests(test) {
     const fix = makeValidAdmissionFixture(dir);
     const ctrl = mod.createRoleSplitController({
       getDispatchEvidence: (req) => defaultDispatchEvidence(req),
-      getTrustedProposal: () => defaultTrustedProposal(),
+      getTrustedProposal: () => defaultTrustedProposal(dir),
       spaceId: 'sp-gf4',
       getBinding: () => ({ spaceId: 'sp-gf4', folderId: 'fld-gf4', bindingEpoch: 1, realPath: dir }),
       isAutonomyV2Enabled: () => true,
@@ -3058,7 +3125,7 @@ async function runRoleRunTests(test) {
     const live = { bindingEpoch: 1, mode: 'auto', modeRevision: 0 };
     const ctrl = mod.createRoleSplitController({
       getDispatchEvidence: (req) => defaultDispatchEvidence(req),
-      getTrustedProposal: () => defaultTrustedProposal(),
+      getTrustedProposal: () => defaultTrustedProposal(dir),
       spaceId,
       getBinding: () => ({ spaceId, folderId: `fld-${spaceId}`, bindingEpoch: live.bindingEpoch, realPath: dir }),
       isAutonomyV2Enabled: () => true,
@@ -3075,7 +3142,7 @@ async function runRoleRunTests(test) {
     const owner = { role: 'owner', id: 'owner' };
     const finalHash = roleIntegration.sha256Text(`${spaceId}-final`);
     const baseline = roleIntegration.sha256Text(`${spaceId}-baseline`);
-    const plan = ctrl.proposePlan({ goal: spaceId, tasks: [{ taskId: 't1' }] });
+    const plan = ctrl.proposePlan({ goal: spaceId, tasks: [{ taskId: 't1', writes: ['src/a.js'] }] });
     if (!plan || !plan.ok) return null;
     if (!ctrl.approvePlan({ planId: plan.card.planId, revision: 1, maxCalls: plan.card.budget.maxCalls }, owner).ok) return null;
     const staged = ctrl.stageMergeCard({
@@ -3309,6 +3376,1073 @@ async function runRoleRunTests(test) {
        '      const settleHere = true; // 变异点：结案无条件清待批卡'],
     ]);
     assert.equal(await m19Probe(mut19), true, 'M19（结案无条件清待批卡）必须被捕获');
+  });
+
+  // ── R11-I4 ①：派发前复验 + 执行编排（同批互斥真的跑起来）────────────────
+  // 夹具：绑定的绑代次/模式/是否有绑定都可在批准后改动，用来造「批完就变」的现场。
+  function makeI4Rig(dir, spaceId, mod = roleRun) {
+    const fix = makeValidAdmissionFixture(dir);
+    const live = { bindingEpoch: 1, mode: 'auto', modeRevision: 0, binding: true };
+    const held = { proposed: null };
+    const ctrl = mod.createRoleSplitController({
+      spaceId,
+      getBinding: () => (live.binding
+        ? { spaceId, folderId: `fld-${spaceId}`, bindingEpoch: live.bindingEpoch, realPath: dir }
+        : null),
+      isAutonomyV2Enabled: () => true,
+      getMemberMode: () => ({ mode: live.mode, modeRevision: live.modeRevision }),
+      getAdmissionConfig: () => ({
+        recordPath: fix.recordPath,
+        registryPath: fix.registryPath,
+        acceptanceManifest: fix.acceptanceManifest,
+        installedAdapters: fix.installedAdapters,
+        requiredAdapters: fix.requiredAdapters,
+      }),
+      // 派发证据如实反映「此刻」的绑定与模式：批准时一致，之后改动只有派发前复验能抓。
+      getDispatchEvidence: () => {
+        const card = held.proposed;
+        if (!card) return null;
+        return {
+          spaceId,
+          planId: card.card.planId,
+          revision: 1,
+          bindingEpoch: live.bindingEpoch,
+          modeRevision: live.modeRevision,
+          dispatchAllowed: true,
+          needsCompletion: false,
+          tier: 'architecture',
+        };
+      },
+      getTrustedProposal: () => defaultTrustedProposal(dir),
+      dataDir: path.join(dir, 'data'),
+    });
+    const owner = { role: 'owner', id: 'owner' };
+    const proposed = ctrl.proposePlan({ goal: spaceId, tasks: [{ taskId: 't1', writes: ['src/a.js'] }] });
+    held.proposed = proposed;
+    return {
+      ctrl,
+      live,
+      dir,
+      owner,
+      proposed,
+      approve: () => ctrl.approvePlan(
+        { planId: proposed.card.planId, revision: 1, maxCalls: proposed.card.budget.maxCalls },
+        owner
+      ),
+    };
+  }
+
+  await test('R11-I4 ① 派发前复验：换绑/改模式/卡作废/伪造认领一律 STALE_CONTEXT 且不推到 dispatched', async () => {
+    // 正常路径：批准 → 复验通过 → 推到 dispatched。
+    const okRig = makeI4Rig(makeTemp('r11i4-disp-ok-'), 'i4-disp-ok');
+    const okFirst = okRig.approve();
+    assert.equal(okFirst.ok, true, JSON.stringify(okFirst));
+    const dispatched = okRig.ctrl.markPlanDispatched({ planId: okRig.proposed.card.planId, revision: 1, claimId: okFirst.claimId });
+    assert.equal(dispatched.ok, true, JSON.stringify(dispatched));
+    assert.equal(okRig.ctrl.getState().planRuns[0].state, 'dispatched');
+
+    // 换绑代次：批准之后、派发之前换了绑定 —— 必须拒。
+    const bindRig = makeI4Rig(makeTemp('r11i4-disp-bind-'), 'i4-disp-bind');
+    const bindFirst = bindRig.approve();
+    assert.equal(bindFirst.ok, true, JSON.stringify(bindFirst));
+    bindRig.live.bindingEpoch = 2;
+    const bindRefused = bindRig.ctrl.markPlanDispatched({ planId: bindRig.proposed.card.planId, revision: 1, claimId: bindFirst.claimId });
+    assert.equal(bindRefused.ok, false, JSON.stringify(bindRefused));
+    assert.equal(bindRefused.code, 'STALE_CONTEXT');
+    assert.equal(bindRefused.reason, 'DISPATCH_CONTEXT_MISMATCH');
+    assert.ok(bindRefused.mismatched.includes('bindingEpoch'), JSON.stringify(bindRefused));
+    assert.equal(bindRig.ctrl.getState().planRuns[0].state, 'claimed', '拒了就不许把运行槽推到 dispatched');
+
+    // 解绑：连绑定都没有，写手一律不启动。
+    const unboundRig = makeI4Rig(makeTemp('r11i4-disp-unbound-'), 'i4-disp-unbound');
+    const unboundFirst = unboundRig.approve();
+    assert.equal(unboundFirst.ok, true, JSON.stringify(unboundFirst));
+    unboundRig.live.binding = false;
+    const unboundRefused = unboundRig.ctrl.markPlanDispatched({ planId: unboundRig.proposed.card.planId, revision: 1, claimId: unboundFirst.claimId });
+    assert.equal(unboundRefused.ok, false, JSON.stringify(unboundRefused));
+    assert.equal(unboundRefused.code, 'STALE_CONTEXT');
+    assert.equal(unboundRefused.reason, 'DISPATCH_BINDING_MISSING');
+
+    // 改协作模式：模式不允许或模式修订号变了都拒。
+    const modeRig = makeI4Rig(makeTemp('r11i4-disp-mode-'), 'i4-disp-mode');
+    const modeFirst = modeRig.approve();
+    assert.equal(modeFirst.ok, true, JSON.stringify(modeFirst));
+    modeRig.live.mode = 'group';
+    modeRig.live.modeRevision = 1;
+    const modeRefused = modeRig.ctrl.markPlanDispatched({ planId: modeRig.proposed.card.planId, revision: 1, claimId: modeFirst.claimId });
+    assert.equal(modeRefused.ok, false, JSON.stringify(modeRefused));
+    assert.equal(modeRefused.code, 'STALE_CONTEXT');
+    assert.ok(
+      ['DISPATCH_MODE_NOT_ALLOWED', 'DISPATCH_CONTEXT_MISMATCH'].includes(modeRefused.reason),
+      JSON.stringify(modeRefused)
+    );
+
+    // 切到独立模式：已批卡随模式作废，运行槽保留在 claimed，绝不因「卡没了」而静默派发。
+    const staleRig = makeI4Rig(makeTemp('r11i4-disp-stale-'), 'i4-disp-stale');
+    const staleFirst = staleRig.approve();
+    assert.equal(staleFirst.ok, true, JSON.stringify(staleFirst));
+    staleRig.live.mode = 'independent';
+    staleRig.live.modeRevision = 1;
+    staleRig.ctrl.invalidatePendingOnModeChange('independent', 1);
+    assert.equal(staleRig.ctrl.getState().approvedPlanCard, null, '独立模式下已批卡必须作废');
+    const staleRefused = staleRig.ctrl.markPlanDispatched({ planId: staleRig.proposed.card.planId, revision: 1, claimId: staleFirst.claimId });
+    assert.equal(staleRefused.ok, false, JSON.stringify(staleRefused));
+    assert.equal(staleRefused.code, 'STALE_CONTEXT');
+    assert.equal(staleRig.ctrl.getState().planRuns[0].state, 'claimed');
+  });
+
+  await test('R11-I4 ② 执行编排：波内真并发、写手失败整轮中止、同波新边要差额卡、步数一律宿主核定', async () => {
+    const dir = makeTemp('r11i4-exec-');
+    defaultTrustedProposal(dir);
+    const graph = roleDeps.buildDependencyGraph({ root: dir, entries: ['src/a.js', 'src/b.js'] });
+    const fakeController = (extra = {}) => ({
+      markPlanDispatched: () => ({ ok: true, dispatched: true, claimId: 'rsclaim-fake', claimKey: 'k-fake' }),
+      ...extra,
+    });
+
+    // 两块互不冲突的模块：同一波、真的并发跑，波次与并发峰值都可核对。
+    let active = 0;
+    let peak = 0;
+    const order = [];
+    const parallel = await roleExecution.runRoleSplitExecution({
+      controller: fakeController(),
+      planId: 'plan-i4',
+      revision: 1,
+      claimId: 'rsclaim-fake',
+      tasks: [
+        { taskId: 't1', entries: ['src/a.js'], writes: ['src/a.js'] },
+        { taskId: 't2', entries: ['src/b.js'], writes: ['src/b.js'] },
+      ],
+      dependencyGraph: graph,
+      startWriter: async ({ task }) => {
+        active += 1;
+        peak = Math.max(peak, active);
+        order.push(task.taskId);
+        await new Promise((resolve) => setTimeout(resolve, 6));
+        active -= 1;
+        return { ok: true, taskId: task.taskId };
+      },
+    });
+    assert.equal(parallel.ok, true, JSON.stringify(parallel));
+    assert.deepEqual(parallel.waves, [['t1', 't2']]);
+    assert.equal(peak, 2, '同波两个写手必须真的并发（峰值 2）');
+    assert.deepEqual(order.slice().sort(), ['t1', 't2']);
+    assert.equal(parallel.writerResults.length, 2);
+
+    // 派发闸门：控制器说不许派发，写手一次都不许启动。
+    let started = 0;
+    const refused = await roleExecution.runRoleSplitExecution({
+      controller: { markPlanDispatched: () => ({ ok: false, code: 'STALE_CONTEXT', reason: 'DISPATCH_CONTEXT_MISMATCH' }) },
+      planId: 'plan-i4',
+      revision: 1,
+      tasks: [{ taskId: 't1', entries: ['src/a.js'], writes: ['src/a.js'] }],
+      dependencyGraph: graph,
+      startWriter: async () => { started += 1; return { ok: true }; },
+    });
+    assert.equal(refused.ok, false, JSON.stringify(refused));
+    assert.equal(refused.stage, 'dispatch');
+    assert.equal(refused.code, 'STALE_CONTEXT');
+    assert.equal(started, 0, '派发闸门没过绝不许启动写手');
+
+    // 写手失败：整轮中止，不冻结、不发布。
+    let freezeCalls = 0;
+    const writerFailed = await roleExecution.runRoleSplitExecution({
+      controller: fakeController(),
+      planId: 'plan-i4',
+      revision: 1,
+      claimId: 'rsclaim-fake',
+      tasks: [
+        { taskId: 't1', entries: ['src/a.js'], writes: ['src/a.js'] },
+        { taskId: 't2', entries: ['src/b.js'], writes: ['src/b.js'] },
+      ],
+      dependencyGraph: graph,
+      startWriter: async ({ task }) => (task.taskId === 't1'
+        ? { ok: false, code: 'WRITER_FAILED', detail: '写手崩了' }
+        : { ok: true }),
+      freeze: async () => { freezeCalls += 1; return { ok: true }; },
+    });
+    assert.equal(writerFailed.ok, false, JSON.stringify(writerFailed));
+    assert.equal(writerFailed.stage, 'writers');
+    assert.equal(writerFailed.code, 'WRITER_FAILED');
+    assert.deepEqual(writerFailed.failed.map((item) => item.taskId), ['t1']);
+    assert.equal(freezeCalls, 0, '有写手失败就不许进冻结');
+
+    // 同波里两任务写同一文件：冻结复算检出新边 → 必须先补差额卡。
+    const conflicting = await roleExecution.runRoleSplitExecution({
+      controller: fakeController(),
+      planId: 'plan-i4',
+      revision: 1,
+      claimId: 'rsclaim-fake',
+      tasks: [
+        { taskId: 't1', entries: ['src/a.js'], writes: ['src/a.js'] },
+        { taskId: 't2', entries: ['src/a.js'], writes: ['src/a.js'] },
+      ],
+      waves: [[
+        { taskId: 't1', entries: ['src/a.js'], writes: ['src/a.js'] },
+        { taskId: 't2', entries: ['src/a.js'], writes: ['src/a.js'] },
+      ]],
+      dependencyGraph: graph,
+      approvedPaths: ['src/b.js'],
+      startWriter: async () => ({ ok: true }),
+    });
+    assert.equal(conflicting.ok, false, JSON.stringify(conflicting));
+    assert.equal(conflicting.stage, 'freeze-conflict');
+    assert.equal(conflicting.code, 'DELTA_APPROVAL_REQUIRED');
+    assert.deepEqual(conflicting.delta.addedPaths, ['src/a.js']);
+    assert.equal(conflicting.discardParallelDiffs, true);
+
+    // 宿主算不出步数：一步都不许往发布判定里走。
+    const noSteps = await roleExecution.runRoleSplitExecution({
+      controller: fakeController(),
+      planId: 'plan-i4',
+      revision: 1,
+      claimId: 'rsclaim-fake',
+      tasks: [{ taskId: 't1', entries: ['src/a.js'], writes: ['src/a.js'] }],
+      dependencyGraph: graph,
+      startWriter: async () => ({ ok: true }),
+      release: { baselineTestCommand: '', tests: { totalSteps: 1 } },
+    });
+    assert.equal(noSteps.ok, false, JSON.stringify(noSteps));
+    assert.equal(noSteps.stage, 'release');
+    assert.equal(noSteps.code, 'MISSING_TEST_STEP_PLAN');
+
+    // 证据自报 1 步、宿主核定 2 步：按宿主口径拦成 TESTS_PARTIAL。
+    const stepMismatch = await roleExecution.runRoleSplitExecution({
+      controller: fakeController(),
+      planId: 'plan-i4',
+      revision: 1,
+      claimId: 'rsclaim-fake',
+      tasks: [{ taskId: 't1', entries: ['src/a.js'], writes: ['src/a.js'] }],
+      dependencyGraph: graph,
+      startWriter: async () => ({ ok: true }),
+      release: {
+        baselineTestCommand: 'node test',
+        approvedExtraSteps: 1,
+        tests: { totalSteps: 1, passed: true },
+      },
+    });
+    assert.equal(stepMismatch.ok, false, JSON.stringify(stepMismatch));
+    assert.equal(stepMismatch.stage, 'release');
+    assert.equal(stepMismatch.expectedSteps, 2, '步数必须按宿主核定（基线 1 + 获批追加 1）');
+    assert.ok(
+      stepMismatch.releaseEvidence.blockers.some((blocker) => blocker.code === 'TESTS_PARTIAL'),
+      JSON.stringify(stepMismatch.releaseEvidence.blockers)
+    );
+  });
+
+  await test('R11-I4 ③ 宿主传输凭证：正文自称的回显不再算数，凭证只能用宿主读到的元数据造', async () => {
+    assert.equal(roleExecution.hostExpectedSteps({ baselineTestCommand: 'node test' }), 1);
+    assert.equal(roleExecution.hostExpectedSteps({ baselineTestCommand: 'node test', approvedExtraSteps: 2 }), 3);
+    assert.equal(roleExecution.hostExpectedSteps({ baselineTestCommand: '' }), null);
+
+    let meta = { model: 'deepseek-chat', toolId: 'codex-cli', family: 'deepseek', adapterId: 'adapter-x' };
+    const registry = roleHostEvidence.createHostTransportRegistry();
+    const invoke = roleExecution.createExecutionEchoInvoker({
+      registry,
+      invoke: async () => ({ ok: true, response: { text: '写手正文' }, meta }),
+    });
+    const call = {
+      callId: 'call-i4-1',
+      sessionId: 'sess-i4',
+      stageId: 'stage-i4',
+      treeHash: 'tree-i4',
+      role: 'writer',
+      roleId: 'w1',
+      requestedModel: 'deepseek-chat',
+      toolId: 'codex-cli',
+    };
+    const echoed = await invoke({ call });
+    assert.equal(echoed.ok, true, JSON.stringify(echoed));
+    assert.equal(registry.has('call-i4-1'), true);
+    assert.equal(echoed.transport.model, 'deepseek-chat');
+
+    // 正文里自称 adapter-response 的 echo 不能替代凭证。
+    const forged = roleHostEvidence.resolveEchoFromTransport({
+      transport: { ...echoed.transport },
+      bound: call,
+      requireHostTransport: true,
+    });
+    assert.equal(forged.ok, false, JSON.stringify(forged));
+    assert.equal(forged.code, 'UNKNOWN_VENDOR');
+    assert.equal(forged.reason, 'ECHO_TRANSPORT_UNTRUSTED');
+
+    const wrongCall = roleHostEvidence.resolveEchoFromTransport({
+      transport: echoed.transport,
+      bound: { ...call, callId: 'call-i4-other' },
+      requireHostTransport: true,
+    });
+    assert.equal(wrongCall.ok, false, JSON.stringify(wrongCall));
+    assert.equal(wrongCall.code, 'ECHO_CONTEXT_MISMATCH');
+    assert.equal(wrongCall.reason, 'TRANSPORT_CALL_MISMATCH');
+
+    // 适配器没给宿主可读元数据：拿不到凭证，不算证据。
+    meta = null;
+    const noMeta = await invoke({ call: { ...call, callId: 'call-i4-2' } });
+    assert.equal(noMeta.ok, false, JSON.stringify(noMeta));
+    assert.equal(noMeta.code, 'UNKNOWN_VENDOR');
+    assert.equal(noMeta.reason, 'ECHO_TRANSPORT_MISSING');
+  });
+
+  await test('R11-I4 ④ 分段包装接 verifyActualEcho：写手正文自称 adapter-response 不算证据，凭证与正文矛盾一律拒', async () => {
+    const registryEntries = [
+      { id: 'openai', family: 'openai', aliases: ['gpt-5'] },
+      { id: 'deepseek', family: 'deepseek', aliases: ['deepseek-chat'] },
+      { id: 'kimi', family: 'kimi', aliases: ['kimi-k2'] },
+    ];
+    const approval = roleHostEvidence.verifyVendorSelection({
+      selection: {
+        writers: [{ roleId: 'w1', vendor: 'gpt-5' }],
+        testers: [{ roleId: 't1', vendor: 'deepseek-chat' }],
+        reviewers: [{ roleId: 'r1', vendor: 'kimi-k2' }],
+      },
+      registryEntries,
+    });
+    assert.equal(approval.ok, true, JSON.stringify(approval));
+    const call = {
+      callId: 'call-df-1',
+      sessionId: 'sess-df',
+      stageId: 'stage-write',
+      treeHash: 'tree-df',
+      role: 'writer',
+      roleId: 'w1',
+      requestedModel: 'gpt-5',
+    };
+    const registry = roleHostEvidence.createHostTransportRegistry();
+    const invoke = roleExecution.createExecutionEchoInvoker({
+      registry,
+      invoke: async () => ({
+        ok: true,
+        // 写手正文把 echo 写全了、还自称 adapter-response —— 这份自称在宿主眼里什么都不是。
+        response: { text: '写手正文', echo: { source: 'adapter-response', model: 'gpt-5' } },
+        meta: { model: 'gpt-5', toolId: 'codex-cli', family: 'openai' },
+      }),
+    });
+    const echoed = await invoke({ call, phase: 'writer' });
+    assert.equal(echoed.ok, true, JSON.stringify(echoed));
+
+    // ① 只拿正文自称（没有宿主凭证）→ 拒。
+    const bodyOnly = roleHostEvidence.verifyActualEcho({
+      approval: approval.selection,
+      registryEntries,
+      call,
+      response: echoed.response,
+      expect: { stageId: call.stageId, treeHash: call.treeHash },
+      requireHostTransport: true,
+    });
+    assert.equal(bodyOnly.ok, false, JSON.stringify(bodyOnly));
+    assert.equal(bodyOnly.code, 'UNKNOWN_VENDOR');
+    assert.equal(bodyOnly.reason, 'ECHO_TRANSPORT_MISSING');
+
+    // ② 宿主凭证在手 → 通过，厂商按凭证解析。
+    const withTransport = roleHostEvidence.verifyActualEcho({
+      approval: approval.selection,
+      registryEntries,
+      call,
+      response: echoed.response,
+      transport: echoed.transport,
+      requireHostTransport: true,
+      expect: { stageId: call.stageId, treeHash: call.treeHash },
+    });
+    assert.equal(withTransport.ok, true, JSON.stringify(withTransport));
+    assert.equal(withTransport.vendor, 'openai');
+    assert.match(withTransport.echoFingerprint, /^[0-9a-f]{64}$/);
+
+    // ③ 正文与凭证矛盾（正文说 gpt-5，凭证说是别的模型）→ TRANSPORT_CONFLICT，不认正文也不认凭证。
+    const conflicting = roleHostEvidence.verifyActualEcho({
+      approval: approval.selection,
+      registryEntries,
+      call,
+      response: { echo: { source: 'adapter-response', model: 'gpt-5-azure' } },
+      transport: echoed.transport,
+      requireHostTransport: true,
+    });
+    assert.equal(conflicting.ok, false, JSON.stringify(conflicting));
+    assert.equal(conflicting.code, 'ECHO_CONTEXT_MISMATCH');
+    assert.equal(conflicting.reason, 'TRANSPORT_CONFLICT');
+    assert.equal(conflicting.field, 'model');
+  });
+
+  await test('R11-I4 ⑤ 控制器兜底：卡上有「选角×实装」绑定而批准时证据缺一侧 → SELECTION_ADAPTER_UNBOUND 不批不认领', async () => {
+    const dir = makeTemp('r11i4-bind-');
+    const base = defaultTrustedProposal(dir);
+    const admissionFix = makeValidAdmissionFixture(dir);
+    const registryEntries = [
+      { id: 'openai', family: 'openai', aliases: ['gpt-5'] },
+      { id: 'deepseek', family: 'deepseek', aliases: ['deepseek-chat'] },
+      { id: 'kimi', family: 'kimi', aliases: ['kimi-k2'] },
+    ];
+    const toolIds = ['codex-cli', 'ds-cli', 'kimi-cli'];
+    const fpOf = (toolId) => admission.computeAdapterFingerprint({
+      toolId,
+      toolVersion: '1.0.0',
+      capabilities: [admission.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE],
+      binaryDigest: `bin-${toolId}`,
+    });
+    const adapters = {};
+    const installed = {};
+    for (const toolId of toolIds) {
+      const fp = fpOf(toolId);
+      adapters[toolId] = {
+        toolVersion: '1.0.0',
+        capabilities: [admission.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE],
+        acceptanceFingerprint: fp,
+        enabled: true,
+      };
+      installed[toolId] = {
+        installed: true,
+        toolId,
+        toolVersion: '1.0.0',
+        capabilities: [admission.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE],
+        acceptanceFingerprint: fp,
+      };
+    }
+    const adapterEvidenceInput = {
+      registry: { schemaVersion: admission.ADMISSION_SCHEMA_VERSION, adapters },
+      installedAdapters: installed,
+      requiredAdapters: toolIds.map((toolId) => ({
+        toolId,
+        requiredCapability: admission.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE,
+      })),
+      catalogs: [
+        { toolId: 'codex-cli', model: 'gpt-5', family: 'openai' },
+        { toolId: 'ds-cli', model: 'deepseek-chat', family: 'deepseek' },
+        { toolId: 'kimi-cli', model: 'kimi-k2', family: 'kimi' },
+      ],
+      modelSelection: {
+        writers: [{ roleId: 'w1', toolId: 'codex-cli', model: 'gpt-5', family: 'openai' }],
+        testers: [{ roleId: 't1', toolId: 'ds-cli', model: 'deepseek-chat', family: 'deepseek' }],
+        reviewers: [{ roleId: 'r1', toolId: 'kimi-cli', model: 'kimi-k2', family: 'kimi' }],
+      },
+    };
+    const vendorSelection = {
+      selection: {
+        writers: [{ roleId: 'w1', vendor: 'gpt-5' }],
+        testers: [{ roleId: 't1', vendor: 'deepseek-chat' }],
+        reviewers: [{ roleId: 'r1', vendor: 'kimi-k2' }],
+      },
+      registryEntries,
+    };
+    let withAdapterEvidence = true;
+    const live = { bindingEpoch: 1, mode: 'auto', modeRevision: 0 };
+    const spaceId = 'sp-i4-bind';
+    const ctrl = roleRun.createRoleSplitController({
+      spaceId,
+      getBinding: () => ({ spaceId, folderId: `fld-${spaceId}`, bindingEpoch: live.bindingEpoch, realPath: dir }),
+      isAutonomyV2Enabled: () => true,
+      getMemberMode: () => ({ mode: live.mode, modeRevision: live.modeRevision }),
+      getAdmissionConfig: () => ({
+        recordPath: admissionFix.recordPath,
+        registryPath: admissionFix.registryPath,
+        acceptanceManifest: admissionFix.acceptanceManifest,
+        installedAdapters: admissionFix.installedAdapters,
+        requiredAdapters: admissionFix.requiredAdapters,
+      }),
+      dataDir: path.join(dir, 'data'),
+      getTrustedProposal: () => ({
+        evidence: base.evidence,
+        vendorSelection,
+        ...(withAdapterEvidence ? { adapterEvidence: adapterEvidenceInput } : {}),
+      }),
+      getDispatchEvidence: (req) => ({
+        spaceId: req.spaceId,
+        planId: req.planId,
+        revision: req.revision,
+        bindingEpoch: req.bindingEpoch,
+        modeRevision: req.modeRevision,
+        dispatchAllowed: true,
+        needsCompletion: false,
+        policyVersion: 'r11-i4-test',
+        tier: 'architecture',
+        fastTrackKind: null,
+      }),
+    });
+    const owner = { role: 'owner', id: 'owner' };
+    const proposed = ctrl.proposePlan({ goal: '绑定兜底', tasks: [{ taskId: 't1', writes: ['src/a.js'] }] }, owner);
+    assert.equal(proposed.ok, true, JSON.stringify(proposed));
+    assert.match(proposed.card.selectionAdapterBindingFingerprint, /^[0-9a-f]{64}$/, '两侧证据齐时卡上必须留绑定指纹');
+
+    // 批准时宿主只交出证据、不给适配器证据 → 卡上的绑定无法复算，必须拒批。
+    withAdapterEvidence = false;
+    const approved = ctrl.approvePlan({
+      planId: proposed.card.planId,
+      revision: proposed.card.revision,
+      expectedModeRevision: proposed.card.modeRevision,
+      maxCalls: proposed.card.budget.maxCalls,
+    }, owner);
+    assert.equal(approved.ok, false, JSON.stringify(approved));
+    assert.equal(approved.code, 'SELECTION_ADAPTER_UNBOUND');
+    // R11-I4F ②：缺的是「复算侧的实装证据」这一整组，按组缺失报 EVIDENCE_MISSING
+    // （BINDING_EVIDENCE_MISSING 留给「两组都在、但绑定指纹算不出来」的窄场景）。
+    assert.equal(approved.reason, 'SELECTION_ADAPTER_EVIDENCE_MISSING');
+    assert.ok(approved.missing.includes('fresh.adapterEvidence'), JSON.stringify(approved.missing));
+    assert.equal(ctrl.getState().approvedPlanCard, null, '缺一侧证据时不得写已批卡');
+    assert.equal(ctrl.getState().planRuns.length, 0, '缺一侧证据时不得认领运行槽');
+  });
+
+  // ── R11-I4F ②：两组证据同时为空也必须拒批 ────────────────────────────────
+  await test('R11-I4F ② 选角与实装两组同时为空：卡面与复算指纹全为 null → SELECTION_ADAPTER_UNBOUND 不批不认领', async () => {
+    const dir = makeTemp('r11i4f-empty-');
+    const fix = makeValidAdmissionFixture(dir);
+    const base = defaultTrustedProposal(dir);
+    const live = { bindingEpoch: 1, mode: 'auto', modeRevision: 0 };
+    const ctrl = roleRun.createRoleSplitController({
+      spaceId: 'sp-i4f-empty',
+      getBinding: () => ({ spaceId: 'sp-i4f-empty', folderId: 'fld-i4f-empty', bindingEpoch: live.bindingEpoch, realPath: dir }),
+      isAutonomyV2Enabled: () => true,
+      getMemberMode: () => ({ mode: live.mode, modeRevision: live.modeRevision }),
+      getAdmissionConfig: () => ({
+        recordPath: fix.recordPath,
+        registryPath: fix.registryPath,
+        acceptanceManifest: fix.acceptanceManifest,
+        installedAdapters: fix.installedAdapters,
+        requiredAdapters: fix.requiredAdapters,
+      }),
+      dataDir: path.join(dir, 'data'),
+      // 两组都是 null：旧实现会把「卡面 null + 复算 null」当成一致而放行。
+      getTrustedProposal: () => ({ evidence: base.evidence, vendorSelection: null, adapterEvidence: null }),
+      getDispatchEvidence: (req) => ({
+        spaceId: req.spaceId,
+        planId: req.planId,
+        revision: req.revision,
+        bindingEpoch: req.bindingEpoch,
+        modeRevision: req.modeRevision,
+        dispatchAllowed: true,
+        needsCompletion: false,
+        policyVersion: 'r11-i4f-test',
+        tier: 'architecture',
+        fastTrackKind: null,
+      }),
+    });
+    const owner = { role: 'owner', id: 'owner' };
+    const proposed = ctrl.proposePlan({ goal: '两组同空', tasks: [{ taskId: 't1', writes: ['src/a.js'] }] }, owner);
+    assert.equal(proposed.ok, true, JSON.stringify(proposed));
+    assert.equal(proposed.card.vendorSelectionFingerprint, null, '没采到选角时卡面指纹必须是 null');
+    assert.equal(proposed.card.adapterEvidenceFingerprint, null, '没采到实装时必须留 null');
+
+    const approved = ctrl.approvePlan({
+      planId: proposed.card.planId,
+      revision: proposed.card.revision,
+      expectedModeRevision: proposed.card.modeRevision,
+      maxCalls: proposed.card.budget.maxCalls,
+    }, owner);
+    assert.equal(approved.ok, false, JSON.stringify(approved));
+    assert.equal(approved.code, 'SELECTION_ADAPTER_UNBOUND');
+    assert.equal(approved.reason, 'SELECTION_ADAPTER_EVIDENCE_MISSING');
+    assert.deepEqual(approved.missing.slice().sort(), [
+      'card.adapterEvidenceFingerprint',
+      'card.vendorSelectionFingerprint',
+      'fresh.adapterEvidence',
+      'fresh.vendorSelection',
+    ].sort());
+    assert.equal(ctrl.getState().approvedPlanCard, null, '两组同空时不得写已批卡');
+    assert.equal(ctrl.getState().planRuns.length, 0, '两组同空时不得认领运行槽');
+  });
+
+  // ── R11-I4F ③：成对绑定必须精确到工具，不是「同家族就算对上」───────────────
+  await test('R11-I4F ③ 同家族点名 tool-A、实装选中 tool-B → SELECTION_ADAPTER_MISMATCH 不批', async () => {
+    const dir = makeTemp('r11i4f-tool-');
+    const fix = makeValidAdmissionFixture(dir);
+    const base = defaultTrustedProposal(dir);
+    const live = { bindingEpoch: 1, mode: 'auto', modeRevision: 0 };
+    const ctrl = roleRun.createRoleSplitController({
+      spaceId: 'sp-i4f-tool',
+      getBinding: () => ({ spaceId: 'sp-i4f-tool', folderId: 'fld-i4f-tool', bindingEpoch: live.bindingEpoch, realPath: dir }),
+      isAutonomyV2Enabled: () => true,
+      getMemberMode: () => ({ mode: live.mode, modeRevision: live.modeRevision }),
+      getAdmissionConfig: () => ({
+        recordPath: fix.recordPath,
+        registryPath: fix.registryPath,
+        acceptanceManifest: fix.acceptanceManifest,
+        installedAdapters: fix.installedAdapters,
+        requiredAdapters: fix.requiredAdapters,
+      }),
+      dataDir: path.join(dir, 'data'),
+      // 选角点名的是「openai 家族里的另一个工具」，实装证据里能通过的只有 codex-cli。
+      getTrustedProposal: () => ({
+        evidence: base.evidence,
+        vendorSelection: {
+          selection: {
+            writers: [{ roleId: 'w1', vendor: 'gpt-5', family: 'openai', toolId: 'codex-cli-alt' }],
+            testers: [{ roleId: 't1', vendor: 'deepseek-chat', family: 'deepseek', toolId: 'ds-cli' }],
+            reviewers: [{ roleId: 'r1', vendor: 'kimi-k2', family: 'kimi', toolId: 'kimi-cli' }],
+          },
+          registryEntries: base.vendorSelection.registryEntries,
+        },
+        adapterEvidence: base.adapterEvidence,
+      }),
+      getDispatchEvidence: (req) => ({
+        spaceId: req.spaceId,
+        planId: req.planId,
+        revision: req.revision,
+        bindingEpoch: req.bindingEpoch,
+        modeRevision: req.modeRevision,
+        dispatchAllowed: true,
+        needsCompletion: false,
+        policyVersion: 'r11-i4f-test',
+        tier: 'architecture',
+        fastTrackKind: null,
+      }),
+    });
+    const owner = { role: 'owner', id: 'owner' };
+    // 绑定在出卡时就要算：点名 tool-A、实装 tool-B 连卡都出不来（更不可能被批准）。
+    const proposed = ctrl.proposePlan({ goal: '工具错配', tasks: [{ taskId: 't1', writes: ['src/a.js'] }] }, owner);
+    assert.equal(proposed.ok, false, JSON.stringify(proposed));
+    assert.equal(proposed.code, 'SELECTION_ADAPTER_MISMATCH');
+    assert.equal(proposed.reason, 'SELECTION_TOOL_MISMATCH');
+    assert.equal(proposed.roleId, 'w1');
+    assert.equal(proposed.selectionToolId, 'codex-cli-alt');
+    assert.equal(proposed.adapterToolId, 'codex-cli');
+    assert.equal(ctrl.getState().pendingPlanCard, null, '工具错配时不得留待批卡');
+    assert.equal(ctrl.getState().approvedPlanCard, null);
+  });
+
+  // ── R11-I4F ④：命中 claimId 也要核对调用参数里的 planId/revision ────────────
+  await test('R11-I4F ④ 派发时调用参数的 planId/revision 与认领记录不符 → STALE_CONTEXT 不推 dispatched', async () => {
+    const dir = makeTemp('r11i4f-mark-');
+    const rig = makeI4Rig(dir, 'sp-i4f-mark');
+    const approved = rig.approve();
+    assert.equal(approved.ok, true, JSON.stringify(approved));
+    const claim = rig.ctrl.getPlanRuns()[0];
+    assert.ok(claim && claim.claimId, '批准后必须有认领记录');
+
+    const wrongPlan = rig.ctrl.markPlanDispatched({ planId: 'rsplan-not-mine', revision: 1, claimId: claim.claimId });
+    assert.equal(wrongPlan.ok, false, JSON.stringify(wrongPlan));
+    assert.equal(wrongPlan.code, 'STALE_CONTEXT');
+    assert.equal(wrongPlan.reason, 'DISPATCH_CLAIM_ARGUMENT_MISMATCH');
+    assert.ok(wrongPlan.mismatched.includes('planId'));
+    assert.equal(rig.ctrl.getPlanRuns()[0].state, 'claimed', '参数不符不得推进状态');
+
+    const wrongRevision = rig.ctrl.markPlanDispatched({ planId: claim.planId, revision: 99, claimId: claim.claimId });
+    assert.equal(wrongRevision.ok, false, JSON.stringify(wrongRevision));
+    assert.equal(wrongRevision.reason, 'DISPATCH_CLAIM_ARGUMENT_MISMATCH');
+    assert.ok(wrongRevision.mismatched.includes('revision'));
+
+    const right = rig.ctrl.markPlanDispatched({ planId: claim.planId, revision: claim.revision, claimId: claim.claimId });
+    assert.equal(right.ok, true, JSON.stringify(right));
+    assert.equal(rig.ctrl.getPlanRuns()[0].state, 'dispatched');
+  });
+
+  // ── R11-I4 变异探针：每一条都必须被现有断言抓到（M20–M28，共 9 条）────────
+  await test('R11-I4 变异探针（九条：派发闸门/写手失败/同波新边/步数口径/正文自称回显/派发复验/追加步数/空 toolId 回退/选角错配）全部被捕获，真实实现全拦', async () => {
+    const dir = makeTemp('r11i4-mut-');
+    defaultTrustedProposal(dir);
+    const graph = roleDeps.buildDependencyGraph({ root: dir, entries: ['src/a.js', 'src/b.js'] });
+    const okController = () => ({ markPlanDispatched: () => ({ ok: true, dispatched: true, claimId: 'rsclaim-mut', claimKey: 'k-mut' }) });
+    const baseExec = (over = {}) => ({
+      controller: okController(),
+      planId: 'plan-mut',
+      revision: 1,
+      claimId: 'rsclaim-mut',
+      dependencyGraph: graph,
+      ...over,
+    });
+
+    // M20：派发闸门不看复验结果（控制器说拒，写手照样启动）
+    const m20Probe = async (mod) => {
+      let started = 0;
+      const res = await mod.runRoleSplitExecution(baseExec({
+        controller: { markPlanDispatched: () => ({ ok: false, code: 'STALE_CONTEXT' }) },
+        tasks: [{ taskId: 't1', entries: ['src/a.js'], writes: ['src/a.js'] }],
+        startWriter: async () => { started += 1; return { ok: true }; },
+      }));
+      return Boolean(res && res.ok === true && started > 0);
+    };
+
+    // M21：波内有写手失败仍继续冻结/发布
+    const m21Probe = async (mod) => {
+      const res = await mod.runRoleSplitExecution(baseExec({
+        tasks: [
+          { taskId: 't1', entries: ['src/a.js'], writes: ['src/a.js'] },
+          { taskId: 't2', entries: ['src/b.js'], writes: ['src/b.js'] },
+        ],
+        startWriter: async ({ task }) => (task.taskId === 't1' ? { ok: false, code: 'WRITER_FAILED' } : { ok: true }),
+      }));
+      return Boolean(res && res.ok === true);
+    };
+
+    // M22：同波多任务不复算冻结新边（写集重叠也当没事）
+    const m22Probe = async (mod) => {
+      const tasks = [
+        { taskId: 't1', entries: ['src/a.js'], writes: ['src/a.js'] },
+        { taskId: 't2', entries: ['src/a.js'], writes: ['src/a.js'] },
+      ];
+      const res = await mod.runRoleSplitExecution(baseExec({
+        tasks,
+        waves: [tasks],
+        approvedPaths: ['src/b.js'],
+        startWriter: async () => ({ ok: true }),
+      }));
+      return Boolean(res && res.ok === true);
+    };
+
+    // M23：宿主算不出步数也放行（步数口径退化成证据自报）
+    const m23Probe = async (mod) => {
+      const res = await mod.runRoleSplitExecution(baseExec({
+        tasks: [{ taskId: 't1', entries: ['src/a.js'], writes: ['src/a.js'] }],
+        startWriter: async () => ({ ok: true }),
+        release: { baselineTestCommand: 'node test', approvedExtraSteps: 1, tests: { totalSteps: 1, passed: true } },
+      }));
+      const blockers = (res && res.releaseEvidence && res.releaseEvidence.blockers) || [];
+      return !blockers.some((blocker) => blocker.code === 'TESTS_PARTIAL');
+    };
+
+    // M24：写手正文自称的 echo 被当成宿主传输凭证
+    const m24Probe = async (mod) => {
+      const registry = roleHostEvidence.createHostTransportRegistry();
+      const invoke = mod.createExecutionEchoInvoker({
+        registry,
+        invoke: async () => ({
+          ok: true,
+          response: { echo: { source: 'adapter-response', model: 'deepseek-chat', toolId: 'codex-cli' } },
+        }),
+      });
+      const out = await invoke({ call: { callId: 'c-m24', sessionId: 's-m24', stageId: 'st-m24', treeHash: 'h-m24', role: 'writer', roleId: 'w1' } });
+      return Boolean(out && out.ok === true);
+    };
+
+    // M25：派发前不复验绑定/模式/卡（批完换绑也照派）
+    const m25Probe = async (mod) => {
+      const rig = makeI4Rig(makeTemp('r11i4-m25-'), 'i4-m25', mod);
+      const first = rig.approve();
+      if (!first || !first.ok) return false;
+      rig.live.bindingEpoch = 2;
+      const res = rig.ctrl.markPlanDispatched({ planId: rig.proposed.card.planId, revision: 1, claimId: first.claimId });
+      return Boolean(res && res.ok === true);
+    };
+
+    // M26：宿主核定步数忽略获批追加步数
+    const m26Probe = (mod) => mod.hostExpectedSteps({ baselineTestCommand: 'node test', approvedExtraSteps: 2 }) === 1;
+
+    // 真实实现自检：一条都不许命中
+    assert.equal(await m20Probe(roleExecution), false);
+    assert.equal(await m21Probe(roleExecution), false);
+    assert.equal(await m22Probe(roleExecution), false);
+    assert.equal(await m23Probe(roleExecution), false);
+    assert.equal(await m24Probe(roleExecution), false);
+    assert.equal(await m25Probe(roleRun), false);
+    assert.equal(m26Probe(roleExecution), false);
+
+    const mutants = [];
+    mutants.push(['M20（派发闸门不看复验）', await m20Probe(loadRoleRunMutant([
+      ['  if (!dispatched || dispatched.ok !== true) {',
+       '  if (false) { // 变异点：派发闸门不看复验结果'],
+    ], 'role-execution.js'))]);
+    mutants.push(['M21（写手失败也继续）', await m21Probe(loadRoleRunMutant([
+      ['    if (failed.length > 0) {',
+       '    if (false) { // 变异点：写手失败也继续'],
+    ], 'role-execution.js'))]);
+    mutants.push(['M22（同波不复算新边）', await m22Probe(loadRoleRunMutant([
+      ['    if (waveTasks.length > 1) {',
+       '    if (false) { // 变异点：同波不复算新边'],
+    ], 'role-execution.js'))]);
+    mutants.push(['M23（证据自报步数优先）', await m23Probe(loadRoleRunMutant([
+      ['    releaseEvidence = verifyReleaseEvidence({ ...release, expectedSteps });',
+       '    releaseEvidence = verifyReleaseEvidence({ ...release, expectedSteps: (release.tests && release.tests.totalSteps) || expectedSteps }); // 变异点：证据自报步数优先'],
+    ], 'role-execution.js'))]);
+    mutants.push(['M24（正文自称回显当凭证）', await m24Probe(loadRoleRunMutant([
+      ['    const meta = isPlainRecord(raw.meta) ? raw.meta : null;',
+       '    const meta = isPlainRecord(raw.meta) ? raw.meta : ((raw.response && raw.response.echo) || null); // 变异点：正文自称的 echo 当传输元数据'],
+    ], 'role-execution.js'))]);
+    mutants.push(['M25（派发前不复验上下文）', await m25Probe(loadRoleRunMutant([
+      ['      const pre = verifyDispatchPreconditions(rec);\n      if (!pre.ok) return pre;',
+       '      const pre = verifyDispatchPreconditions(rec);\n      if (false) return pre; // 变异点：派发前不复验上下文'],
+    ]))]);
+    mutants.push(['M26（忽略获批追加步数）', m26Probe(loadRoleRunMutant([
+      ['  const extra = Number.isInteger(approvedExtraSteps) ? Math.max(0, approvedExtraSteps) : 0;',
+       '  const extra = 0; // 变异点：忽略获批追加步数'],
+    ], 'role-execution.js'))]);
+
+    for (const [label, caught] of mutants) {
+      assert.equal(caught, true, `${label} 必须被捕获`);
+    }
+    // M27/M28：本行新增的两处「成对证据」守卫（宿主证据层），锚点小、行为独立。
+    const m27Probe = (mod) => {
+      const res = mod.verifyAdapterEvidence({
+        registry: { schemaVersion: admission.ADMISSION_SCHEMA_VERSION, adapters: {
+          'codex-cli': { toolVersion: '1.0.0', capabilities: [admission.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE], acceptanceFingerprint: admission.computeAdapterFingerprint({ toolId: 'codex-cli', toolVersion: '1.0.0', capabilities: [admission.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE], binaryDigest: 'bin-codex-cli' }), enabled: true },
+        } },
+        installedAdapters: {
+          'codex-cli': { installed: true, toolId: 'codex-cli', toolVersion: '1.0.0', capabilities: [admission.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE], acceptanceFingerprint: admission.computeAdapterFingerprint({ toolId: 'codex-cli', toolVersion: '1.0.0', capabilities: [admission.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE], binaryDigest: 'bin-codex-cli' }) },
+        },
+        requiredAdapters: [{ toolId: 'codex-cli', requiredCapability: admission.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE }],
+        catalogs: [{ toolId: 'codex-cli', model: 'gpt-5', family: 'openai' }],
+        modelSelection: { writers: [{ roleId: 'w1', toolId: '', model: 'gpt-5', family: 'openai' }] },
+      });
+      return Boolean(res && res.ok === true);
+    };
+    const m28Probe = (mod) => {
+      const adapterEvidence = mod.verifyAdapterEvidence({
+        registry: { schemaVersion: admission.ADMISSION_SCHEMA_VERSION, adapters: {
+          'codex-cli': { toolVersion: '1.0.0', capabilities: [admission.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE], acceptanceFingerprint: admission.computeAdapterFingerprint({ toolId: 'codex-cli', toolVersion: '1.0.0', capabilities: [admission.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE], binaryDigest: 'bin-codex-cli' }), enabled: true },
+        } },
+        installedAdapters: {
+          'codex-cli': { installed: true, toolId: 'codex-cli', toolVersion: '1.0.0', capabilities: [admission.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE], acceptanceFingerprint: admission.computeAdapterFingerprint({ toolId: 'codex-cli', toolVersion: '1.0.0', capabilities: [admission.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE], binaryDigest: 'bin-codex-cli' }) },
+        },
+        requiredAdapters: [{ toolId: 'codex-cli', requiredCapability: admission.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE }],
+        catalogs: [{ toolId: 'codex-cli', model: 'gpt-5', family: 'openai' }],
+        modelSelection: { writers: [{ roleId: 'w1', toolId: 'codex-cli', model: 'gpt-5', family: 'openai' }] },
+      });
+      const bound = mod.bindSelectionToAdapterEvidence({
+        selection: { writers: [{ roleId: 'nobody', vendor: 'gpt-5' }] },
+        adapterEvidence,
+      });
+      return Boolean(bound && bound.ok === true);
+    };
+    assert.equal(m27Probe(roleHostEvidence), false, '真实实现：显式空 toolId 不许按模型回退');
+    assert.equal(m28Probe(roleHostEvidence), false, '真实实现：选角对不上实装账号必须拒');
+    mutants.push(['M27（空 toolId 回退按模型查）', m27Probe(loadRoleRunMutant([
+      ["  if (typeof raw !== 'string' || !raw.trim()) {",
+       '  if (false) { // 变异点：显式无效 toolId 当没写，回退按模型匹配'],
+    ], 'role-host-evidence.js'))]);
+    const m28AnchorFrom = '      if (!toolId || !admitted.has(toolId)) {\n        missing.push({ roleId, group, toolId });\n        continue;\n      }';
+    const m28AnchorTo = '      if (!toolId || !admitted.has(toolId)) {\n        bound.push({ roleId, group, toolId: toolId || null, family, model: null }); // 变异点：错配当已绑定\n        continue;\n      }';
+    mutants.push(['M28（选角错配当已绑定）', m28Probe(loadRoleRunMutant([[m28AnchorFrom, m28AnchorTo]], 'role-host-evidence.js'))]);
+
+    // ── I4F 追加：复核点名「原专项漏网」的三条 + 三条新防线（M29–M34）──────
+    const vendorRegistryEntries = [
+      { id: 'openai', family: 'openai', aliases: ['gpt-5'] },
+      { id: 'deepseek', family: 'deepseek', aliases: ['deepseek-chat'] },
+      { id: 'kimi', family: 'kimi', aliases: ['kimi-k2'] },
+    ];
+    const baseSelectionParties = {
+      writers: [{ roleId: 'w1', vendor: 'gpt-5' }],
+      testers: [{ roleId: 't1', vendor: 'deepseek-chat' }],
+      reviewers: [{ roleId: 'r1', vendor: 'kimi-k2' }],
+    };
+    const makeEvidenceController = (mod, dir, ref, spaceId) => {
+      const fix = makeValidAdmissionFixture(dir);
+      const live = { bindingEpoch: 1, mode: 'auto', modeRevision: 0 };
+      return mod.createRoleSplitController({
+        spaceId,
+        getBinding: () => ({ spaceId, folderId: `fld-${spaceId}`, bindingEpoch: live.bindingEpoch, realPath: dir }),
+        isAutonomyV2Enabled: () => true,
+        getMemberMode: () => ({ mode: live.mode, modeRevision: live.modeRevision }),
+        getAdmissionConfig: () => ({
+          recordPath: fix.recordPath,
+          registryPath: fix.registryPath,
+          acceptanceManifest: fix.acceptanceManifest,
+          installedAdapters: fix.installedAdapters,
+          requiredAdapters: fix.requiredAdapters,
+        }),
+        dataDir: path.join(dir, 'data'),
+        getTrustedProposal: () => ref.value,
+        getDispatchEvidence: (req) => ({
+          spaceId: req.spaceId,
+          planId: req.planId,
+          revision: req.revision,
+          bindingEpoch: req.bindingEpoch,
+          modeRevision: req.modeRevision,
+          dispatchAllowed: true,
+          needsCompletion: false,
+          policyVersion: 'r11-i4f-mut',
+          tier: 'architecture',
+          fastTrackKind: null,
+        }),
+      });
+    };
+    const approveOn = (ctrl, card, owner) => ctrl.approvePlan({
+      planId: card.planId,
+      revision: card.revision,
+      expectedModeRevision: card.modeRevision,
+      maxCalls: card.budget.maxCalls,
+    }, owner);
+    const baseEvidenceRef = (dir) => {
+      const base = defaultTrustedProposal(dir);
+      return {
+        value: {
+          evidence: base.evidence,
+          vendorSelection: { selection: baseSelectionParties, registryEntries: vendorRegistryEntries },
+          adapterEvidence: base.adapterEvidence,
+        },
+      };
+    };
+
+    // M29：选角规范化把 toolId 丢掉（只剩家族）——同家族点名别的工具也算对上。
+    // 直接打规范化函数：控制器里的绑定靠它保留下来的 toolId 才能逐字比。
+    const m29Probe = (mod) => {
+      const reg = roleTests.makeVendorRegistry(vendorRegistryEntries);
+      if (!reg || !reg.ok) return false;
+      const picked = mod.selectRoleVendors({
+        writers: [{ roleId: 'w1', vendor: 'gpt-5', family: 'openai', toolId: 'codex-cli-alt' }],
+        testers: [{ roleId: 't1', vendor: 'deepseek-chat' }],
+        reviewers: [{ roleId: 'r1', vendor: 'kimi-k2' }],
+        registry: reg,
+      });
+      if (!picked || !picked.ok) return false;
+      const w1 = picked.selection.writers.find((party) => party.roleId === 'w1');
+      // 返回「坏行为是否发生」：点名工具被丢掉才算变异生效。
+      return Boolean(w1 && w1.toolId !== 'codex-cli-alt');
+    };
+    const m29AnchorFrom = "        toolId: typeof party.toolId === 'string' && party.toolId.trim() ? party.toolId.trim() : null,";
+    const m29AnchorTo = "        toolId: null, // 变异点：规范化时把点名的工具丢掉";
+
+    // M30：跳过「实装适配器指纹」独立比对。多装一件工具：selected 与绑定都不变，
+    // 变的只有 verifiedAdapters 与实装指纹。
+    const m30Probe = (mod) => {
+      const dir = makeTemp('r11i4f-m30-');
+      const ref = baseEvidenceRef(dir);
+      const ctrl = makeEvidenceController(mod, dir, ref, 'sp-m30');
+      const owner = { role: 'owner', id: 'owner' };
+      const proposed = ctrl.proposePlan({ goal: 'm30', tasks: [{ taskId: 't1', writes: ['src/a.js'] }] }, owner);
+      if (!proposed || !proposed.ok) return false;
+      const extraFp = admission.computeAdapterFingerprint({
+        toolId: 'extra-cli',
+        toolVersion: '1.0.0',
+        capabilities: [admission.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE],
+        binaryDigest: 'bin-extra-cli',
+      });
+      const extra = {
+        toolVersion: '1.0.0',
+        capabilities: [admission.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE],
+        acceptanceFingerprint: extraFp,
+        enabled: true,
+      };
+      ref.value = {
+        ...ref.value,
+        adapterEvidence: {
+          ...ref.value.adapterEvidence,
+          registry: { schemaVersion: admission.ADMISSION_SCHEMA_VERSION, adapters: { ...ref.value.adapterEvidence.registry.adapters, 'extra-cli': extra } },
+          installedAdapters: { ...ref.value.adapterEvidence.installedAdapters, 'extra-cli': { installed: true, toolId: 'extra-cli', ...extra } },
+        },
+      };
+      const approved = approveOn(ctrl, proposed.card, owner);
+      return Boolean(approved && approved.ok === true);
+    };
+    const m30AnchorFrom = [
+      '    if (pendingPlanCard.adapterEvidenceFingerprint',
+      '      && (!trustedRecheck.adapterEvidence',
+      '        || trustedRecheck.adapterEvidence.fingerprint !== pendingPlanCard.adapterEvidenceFingerprint)) {',
+    ].join('\n');
+    const m30AnchorTo = '    if (false) { // 变异点：不再独立比对实装证据指纹';
+
+    // M31：把「传输实际模型」换成「请求里的模型」——请求值覆盖真回显。
+    const m31Probe = (mod) => {
+      const approval = roleHostEvidence.verifyVendorSelection({
+        selection: baseSelectionParties,
+        registryEntries: vendorRegistryEntries,
+      });
+      if (!approval || !approval.ok) return false;
+      const made = mod.createHostEchoTransport({
+        callId: 'call-m31',
+        sessionId: 'session-m31',
+        stageId: 'stage-write',
+        treeHash: 'tree-m31',
+        model: 'gpt-5-real',
+      });
+      if (!made || !made.ok) return false;
+      const res = mod.verifyActualEcho({
+        approval: approval.selection,
+        registryEntries: vendorRegistryEntries,
+        call: {
+          callId: 'call-m31',
+          sessionId: 'session-m31',
+          stageId: 'stage-write',
+          treeHash: 'tree-m31',
+          role: 'writer',
+          roleId: 'w1',
+          requestedModel: 'gpt-5',
+        },
+        response: { echo: { source: 'adapter-response', model: 'gpt-5' } },
+        transport: made.transport,
+      });
+      return Boolean(res && res.ok === true);
+    };
+    const mutM31 = loadRoleRunMutant([
+      ['      model: transport.model,', '      model: bound.requestedModel || transport.model, // 变异点'],
+    ], 'role-host-evidence.js');
+
+    // M32：跳过「两组必填」，空证据照样批。
+    const m32Probe = (mod) => {
+      const dir = makeTemp('r11i4f-m32-');
+      const base = defaultTrustedProposal(dir);
+      const ref = { value: { evidence: base.evidence, vendorSelection: null, adapterEvidence: null } };
+      const ctrl = makeEvidenceController(mod, dir, ref, 'sp-m32');
+      const owner = { role: 'owner', id: 'owner' };
+      const proposed = ctrl.proposePlan({ goal: 'm32', tasks: [{ taskId: 't1', writes: ['src/a.js'] }] }, owner);
+      if (!proposed || !proposed.ok) return false;
+      const approved = approveOn(ctrl, proposed.card, owner);
+      return Boolean(approved && approved.ok === true);
+    };
+    const m32AnchorFrom = '    if (missingGroups.length > 0) {';
+    const m32AnchorTo = '    if (false) { // 变异点：两组必填不再拦';
+
+    // M33：派发时忽略调用参数的 planId/revision。
+    const m33Probe = (mod) => {
+      const dir = makeTemp('r11i4f-m33-');
+      const rig = makeI4Rig(dir, 'sp-m33', mod);
+      const approved = rig.approve();
+      if (!approved || !approved.ok) return false;
+      const claim = rig.ctrl.getPlanRuns()[0];
+      if (!claim || !claim.claimId) return false;
+      const res = rig.ctrl.markPlanDispatched({ planId: 'rsplan-not-mine', revision: 99, claimId: claim.claimId });
+      return Boolean(res && res.ok === true);
+    };
+    const m33AnchorFrom = [
+      "      if (planId !== undefined && planId !== rec.planId) mismatched.push('planId');",
+      "      if (revision !== undefined && revision !== rec.revision) mismatched.push('revision');",
+    ].join('\n');
+    const m33AnchorTo = "      if (false) mismatched.push('planId'); // 变异点：不看调用参数";
+
+    // M34：绑定只比家族，不比点名的工具。
+    const m34Probe = (mod) => {
+      const adapterEvidence = mod.verifyAdapterEvidence({
+        registry: { schemaVersion: admission.ADMISSION_SCHEMA_VERSION, adapters: {
+          'codex-cli': { toolVersion: '1.0.0', capabilities: [admission.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE], acceptanceFingerprint: admission.computeAdapterFingerprint({ toolId: 'codex-cli', toolVersion: '1.0.0', capabilities: [admission.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE], binaryDigest: 'bin-codex-cli' }), enabled: true },
+        } },
+        installedAdapters: {
+          'codex-cli': { installed: true, toolId: 'codex-cli', toolVersion: '1.0.0', capabilities: [admission.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE], acceptanceFingerprint: admission.computeAdapterFingerprint({ toolId: 'codex-cli', toolVersion: '1.0.0', capabilities: [admission.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE], binaryDigest: 'bin-codex-cli' }) },
+        },
+        requiredAdapters: [{ toolId: 'codex-cli', requiredCapability: admission.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE }],
+        catalogs: [{ toolId: 'codex-cli', model: 'gpt-5', family: 'openai' }],
+        modelSelection: { writers: [{ roleId: 'w1', toolId: 'codex-cli', model: 'gpt-5', family: 'openai' }] },
+      });
+      const bound = mod.bindSelectionToAdapterEvidence({
+        selection: { writers: [{ roleId: 'w1', vendor: 'gpt-5', family: 'openai', toolId: 'codex-cli-alt' }] },
+        adapterEvidence,
+      });
+      return Boolean(bound && bound.ok === true);
+    };
+    const m34AnchorFrom = '        if (namedToolId && namedToolId !== detail.toolId) {';
+    const m34AnchorTo = '        if (false) { // 变异点：只比家族不比工具';
+
+    assert.equal(m29Probe(roleTests), false, '真实实现：选角规范化必须保住点名的 toolId');
+    assert.equal(m30Probe(roleRun), false, '真实实现：出卡后换实装证据必须拒批');
+    assert.equal(m31Probe(roleHostEvidence), false, '真实实现：传输模型优先，请求模型不许覆盖');
+    assert.equal(m32Probe(roleRun), false, '真实实现：两组证据同空必须拒批');
+    assert.equal(m33Probe(roleRun), false, '真实实现：派发参数与认领不符必须拒');
+    assert.equal(m34Probe(roleHostEvidence), false, '真实实现：点名工具与实装不符必须拒');
+
+    // M35：基线树哈希不看文件内容（只看路径）——出卡后改内容也察觉不到。
+    const m35Probe = (mod) => {
+      const dir = makeTemp('r11i4f-m35-');
+      fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'src', 'a.js'), 'A0\n', 'utf8');
+      const first = mod.readBaselineFiles(dir);
+      if (!first || !first.ok) return false;
+      fs.writeFileSync(path.join(dir, 'src', 'a.js'), 'A1-changed\n', 'utf8');
+      const second = mod.readBaselineFiles(dir);
+      if (!second || !second.ok) return false;
+      return first.treeHash === second.treeHash;
+    };
+    const m35AnchorFrom = '      files.push({ path: rel, sha256: sha256Bytes(fs.readFileSync(path.join(root, rel))) });';
+    const m35AnchorTo = '      files.push({ path: rel, sha256: sha256Bytes(Buffer.from(rel)) }); // 变异点：只认路径不认内容';
+
+    // 静态守卫：宿主提案缓存键必须含基线树哈希（否则出卡后改内容还会命中旧证据）。
+    const runSource = fs.readFileSync(path.join(__dirname, '..', 'project', 'run.js'), 'utf8');
+    assert.ok(runSource.includes('baseline.treeHash'), 'run.js 的提案缓存键必须包含基线树哈希');
+    assert.equal(m35Probe(roleHostEvidence), false, '真实实现：基线内容变了树哈希必须变');
+    mutants.push(['M29（选角规范化丢 toolId）', m29Probe(loadRoleRunMutant([[m29AnchorFrom, m29AnchorTo]], 'role-tests.js'))]);
+    mutants.push(['M30（跳过独立实装指纹比对）', m30Probe(loadRoleRunMutant([[m30AnchorFrom, m30AnchorTo]], 'role-run.js'))]);
+    mutants.push(['M31（请求模型覆盖传输回显）', m31Probe(mutM31)]);
+    mutants.push(['M32（跳过两组必填）', m32Probe(loadRoleRunMutant([[m32AnchorFrom, m32AnchorTo]], 'role-run.js'))]);
+    mutants.push(['M33（派发忽略调用参数）', m33Probe(loadRoleRunMutant([[m33AnchorFrom, m33AnchorTo]], 'role-run.js'))]);
+    mutants.push(['M34（绑定只比家族不比工具）', m34Probe(loadRoleRunMutant([[m34AnchorFrom, m34AnchorTo]], 'role-host-evidence.js'))]);
+    mutants.push(['M35（基线树哈希不算内容）', m35Probe(loadRoleRunMutant([[m35AnchorFrom, m35AnchorTo]], 'role-host-evidence.js'))]);
+
+    for (const [label, caught] of mutants) {
+      assert.equal(caught, true, `${label} 必须被捕获`);
+    }
+    console.log(`  R11-I4 + I4F 变异探针：${mutants.filter(([, caught]) => caught).length}/${mutants.length} 条全部被捕获（M20–M35）`);
   });
 
   // R11-I1：可信提案/适配器证据/实际回显的专项回归（独立文件，经此处注册进 npm test）。

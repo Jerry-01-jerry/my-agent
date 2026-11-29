@@ -1,0 +1,374 @@
+'use strict';
+
+/**
+ * R11-I4：分工执行编排器（宿主侧）。
+ *
+ * 到 I3 为止，波次调度（planExecutionWaves）、冻结后新边复算（checkPostFreezeNewEdges）、
+ * 冻结范围复验（verifyFrozenCandidateScope）、同树发布证据（verifyReleaseEvidence）都只是
+ * 「能单独调用的函数」——没有一条路径把它们按真实顺序串起来，于是「同批互斥」和「派发前复验」
+ * 在运行期从来没有真正跑过。本模块就是那条路径：
+ *
+ *   1) 派发闸门：真实写手启动前先让控制器复验「已批卡 ↔ 认领 ↔ 绑定 ↔ 模式」；
+ *   2) 排波：planExecutionWaves 给出每波可并行任务（互斥任务天然不同波）；
+ *   3) 跑波：每波并发启动写手，波内任一失败即整轮中止并交出失败明细；
+ *   4) 波后冻结复算：同波多任务时跑 checkPostFreezeNewEdges，检出新边就废弃并行差异、
+ *      要求差额卡（DELTA_APPROVAL_REQUIRED），绝不「先跑完再说」；
+ *   5) 冻结范围：verifyFrozenCandidateScope 逐项比对冻结点与候选树；
+ *   6) 发布证据：步数以宿主核定为准（hostExpectedSteps），证据自报的 totalSteps 只能被核对。
+ *
+ * 本模块不做 IO、不自己 spawn 进程：写手/测试员/冻结都靠注入，方便在单测里真的把并发跑起来。
+ */
+
+const {
+  planExecutionWaves,
+  checkPostFreezeNewEdges,
+  verifyFrozenCandidateScope,
+  verifyReleaseEvidence,
+  MAX_CONCURRENT_MODULE_WRITERS,
+} = require('./role-run');
+const { parseTestCommand } = require('./test-runner');
+const hostEvidence = require('./role-host-evidence');
+
+const ROLE_EXECUTION_VERSION = 'r11-i4.1';
+
+function fail(code, detail, extra = {}) {
+  return { ok: false, code, error: code, detail, ...extra };
+}
+
+function isPlainRecord(value) {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
+/**
+ * 宿主核定测试步数。基线命令 + 老板批准的多余步数 → 一个整数。
+ * 命令解析不出来时返回 null：调用方必须据此拒发布（MISSING_TEST_STEP_PLAN），
+ * 而不是把步数留给证据自己填。
+ */
+function hostExpectedSteps({ baselineTestCommand = null, approvedExtraSteps = 0 } = {}) {
+  if (typeof baselineTestCommand !== 'string' || !baselineTestCommand.trim()) return null;
+  const parsed = parseTestCommand(baselineTestCommand);
+  if (!parsed.ok || !Array.isArray(parsed.steps)) return null;
+  const extra = Number.isInteger(approvedExtraSteps) ? Math.max(0, approvedExtraSteps) : 0;
+  return parsed.steps.length + extra;
+}
+
+/**
+ * 宿主传输凭证调用器。适配器 invoke 的返回值里，宿主**自己**看到的元数据（模型/工具/家族/
+ * 适配器 id）才算数；写手正文里自称的 echo 不再作为回显证据。
+ *
+ * invoke(call) → { ok, response, meta } | { ok:false, code, detail }
+ *   response: 适配器返回的正文/结构化结果（不可信数据）
+ *   meta:     宿主从传输层读到的实际模型等（可信）
+ */
+function createExecutionEchoInvoker({ registry, invoke, adapterId = null, requireHostTransport = true } = {}) {
+  if (!registry || typeof registry.get !== 'function' || typeof registry.record !== 'function') {
+    return fail('INVALID_ARGUMENT', 'createExecutionEchoInvoker 需要宿主凭证台账。');
+  }
+  if (typeof invoke !== 'function') {
+    return fail('INVALID_ARGUMENT', 'createExecutionEchoInvoker 需要适配器调用函数。');
+  }
+  return async function invokeWithEcho({ call, phase = 'writer', request = null } = {}) {
+    if (!isPlainRecord(call) || typeof call.callId !== 'string' || !call.callId) {
+      return fail('ECHO_CALL_INVALID', '调用缺少 callId，无法把回显绑到这次调用。', { reason: 'CALL_MISSING' });
+    }
+    const raw = await invoke({ call, phase, request });
+    if (!raw || raw.ok !== true) {
+      return fail(
+        (raw && (raw.code || raw.error)) || 'ADAPTER_INVOKE_FAILED',
+        (raw && raw.detail) || '适配器调用失败。',
+        { callId: call.callId }
+      );
+    }
+    const meta = isPlainRecord(raw.meta) ? raw.meta : null;
+    if (!meta) {
+      // 没有传输元数据就没有回显凭证：严格模式下这条调用不算证据。
+      return fail('UNKNOWN_VENDOR', '适配器没有返回宿主可读的传输元数据，拿不到回显凭证。', {
+        reason: 'ECHO_TRANSPORT_MISSING',
+        callId: call.callId,
+      });
+    }
+    const recorded = registry.record({
+      callId: call.callId,
+      sessionId: meta.sessionId || call.sessionId,
+      stageId: meta.stageId || call.stageId,
+      treeHash: meta.treeHash || call.treeHash,
+      model: meta.model,
+      toolId: meta.toolId || call.toolId || null,
+      family: meta.family || null,
+      adapterId: meta.adapterId || adapterId,
+      recordedAt: meta.recordedAt,
+    });
+    if (!recorded.ok) return recorded;
+    return {
+      ok: true,
+      callId: call.callId,
+      response: raw.response === undefined ? null : raw.response,
+      transport: recorded.transport,
+      transportFingerprint: recorded.transportFingerprint,
+      requireHostTransport,
+    };
+  };
+}
+
+/**
+ * 分工执行主流程。每一步都返回可审计的 stage 结果，失败时带上阶段名，宿主据此决定
+ * 「要不要差额卡 / 要不要重排 / 要不要交老板」。
+ */
+async function runRoleSplitExecution({
+  controller,
+  planId,
+  revision,
+  claimId = null,
+  tasks = [],
+  waves = null,
+  dependencyGraph = null,
+  candidateGraph = null,
+  beforeContracts = [],
+  afterContracts = beforeContracts,
+  maxConcurrent = MAX_CONCURRENT_MODULE_WRITERS,
+  approvedPaths = [],
+  approvedContracts = null,
+  currentPlan = null,
+  remainingCalls = 0,
+  candidateActualPaths = null,
+  candidateExtraCalls = 0,
+  startWriter,
+  freeze = null,
+  release = null,
+  onEvent = () => {},
+} = {}) {
+  const events = [];
+  const emit = (event) => {
+    events.push(event);
+    try {
+      onEvent(event);
+    } catch (_) { /* 观察者异常不影响执行 */ }
+  };
+
+  if (!controller || typeof controller.markPlanDispatched !== 'function') {
+    return fail('INVALID_ARGUMENT', 'runRoleSplitExecution 需要带 markPlanDispatched 的控制器。', { stage: 'dispatch' });
+  }
+  if (typeof startWriter !== 'function') {
+    return fail('INVALID_ARGUMENT', 'runRoleSplitExecution 需要 startWriter 回调。', { stage: 'dispatch', events });
+  }
+
+  // 1) 派发闸门：这一单到底还算不算数，由控制器复验，编排器不许自己拍板。
+  const dispatched = controller.markPlanDispatched({ planId, revision, claimId });
+  if (!dispatched || dispatched.ok !== true) {
+    return {
+      ...(dispatched || fail('STALE_CONTEXT', '派发前复验未通过，拒绝启动写手。')),
+      stage: 'dispatch',
+      started: false,
+      events,
+    };
+  }
+  emit({ type: 'dispatched', planId, revision, claimId: dispatched.claimId });
+
+  // 2) 排波：互斥任务不进同一波，同波只跑互不冲突的任务。
+  let plannedWaves = waves;
+  if (!plannedWaves) {
+    const planned = planExecutionWaves({
+      tasks,
+      dependencyGraph,
+      candidateGraph,
+      beforeContracts,
+      afterContracts,
+      maxConcurrent,
+    });
+    if (!planned.ok) return { ...planned, stage: 'plan', started: true, events };
+    plannedWaves = planned.waves;
+  }
+  if (!Array.isArray(plannedWaves) || plannedWaves.length === 0) {
+    return fail('EMPTY_TASKS', '没有可执行的波次。', { stage: 'plan', started: true, events });
+  }
+
+  // 3) 跑波 + 波后冻结复算
+  const writerResults = [];
+  const blockedWaves = [];
+  for (let waveIndex = 0; waveIndex < plannedWaves.length; waveIndex += 1) {
+    const wave = plannedWaves[waveIndex];
+    const waveTasks = wave.filter((task) => task && task.taskId);
+    if (waveTasks.length === 0) continue;
+    emit({ type: 'wave-start', waveIndex, taskIds: waveTasks.map((t) => t.taskId) });
+
+    const settled = await Promise.all(waveTasks.map(async (task) => {
+      try {
+        const res = await startWriter({ task, waveIndex, stage: 'writer' });
+        if (!res || res.ok !== true) {
+          return {
+            ok: false,
+            taskId: task.taskId,
+            waveIndex,
+            code: (res && (res.code || res.error)) || 'WRITER_FAILED',
+            detail: (res && res.detail) || '写手没有成功完成。',
+          };
+        }
+        return { ok: true, taskId: task.taskId, waveIndex, result: res };
+      } catch (err) {
+        return {
+          ok: false,
+          taskId: task.taskId,
+          waveIndex,
+          code: 'WRITER_THREW',
+          detail: (err && err.message) || String(err),
+        };
+      }
+    }));
+
+    const failed = settled.filter((item) => item.ok !== true);
+    writerResults.push(...settled);
+    if (failed.length > 0) {
+      emit({ type: 'wave-failed', waveIndex, failed: failed.map((f) => f.taskId) });
+      return {
+        ok: false,
+        code: 'WRITER_FAILED',
+        error: 'WRITER_FAILED',
+        detail: `第 ${waveIndex} 波有写手失败，整轮中止（不冻结、不发布）。`,
+        stage: 'writers',
+        started: true,
+        waveIndex,
+        failed,
+        writerResults,
+        events,
+      };
+    }
+
+    // 4) 同波多任务：冻结后按真实生成/修改的文件复算新边。
+    if (waveTasks.length > 1) {
+      const edges = checkPostFreezeNewEdges({
+        waveTasks,
+        baselineGraph: dependencyGraph,
+        candidateGraph,
+        beforeContracts,
+        afterContracts,
+        approvedPaths,
+        approvedContracts: approvedContracts || beforeContracts,
+        currentPlan,
+        remainingCalls,
+        candidateActualPaths,
+        candidateExtraCalls,
+      });
+      if (!edges.ok) {
+        emit({ type: 'freeze-conflict', waveIndex, conflicts: edges.conflicts || [] });
+        blockedWaves.push({ waveIndex, conflicts: edges.conflicts || [] });
+        return {
+          ok: false,
+          code: edges.needsDeltaApproval ? 'DELTA_APPROVAL_REQUIRED' : 'FREEZE_CONFLICT',
+          error: edges.needsDeltaApproval ? 'DELTA_APPROVAL_REQUIRED' : 'FREEZE_CONFLICT',
+          detail: edges.needsDeltaApproval
+            ? '冻结复算检出新边，必须先补差额卡批准再串行重做。'
+            : '冻结复算检出新边，本轮并行差异作废。',
+          stage: 'freeze-conflict',
+          started: true,
+          waveIndex,
+          conflicts: edges.conflicts || [],
+          serialOrder: edges.serialOrder || [],
+          delta: edges.delta || null,
+          discardParallelDiffs: edges.discardParallelDiffs === true,
+          writerResults,
+          events,
+        };
+      }
+    }
+    emit({ type: 'wave-done', waveIndex });
+  }
+
+  // 5) 冻结范围复验（可选：没给冻结材料就只跑到写手结束）
+  let scope = null;
+  if (freeze) {
+    const frozen = await freeze({ waves: plannedWaves, writerResults });
+    if (!frozen || frozen.ok !== true) {
+      return {
+        ...(frozen || fail('FREEZE_FAILED', '冻结失败。')),
+        stage: 'freeze',
+        started: true,
+        writerResults,
+        events,
+      };
+    }
+    scope = verifyFrozenCandidateScope({
+      baselineDir: frozen.baselineDir,
+      candidateDir: frozen.candidateDir,
+      table: frozen.table,
+      stage: frozen.stage || null,
+      protectedPaths: frozen.protectedPaths || [],
+    });
+    if (!scope.ok) {
+      return {
+        ok: false,
+        code: scope.code || 'SCOPE_VIOLATION',
+        error: scope.code || 'SCOPE_VIOLATION',
+        detail: '冻结候选越出批准范围，本轮中止。',
+        stage: 'scope',
+        started: true,
+        scope,
+        writerResults,
+        events,
+      };
+    }
+  }
+
+  // 6) 发布证据：步数一律宿主核定。
+  let releaseEvidence = null;
+  let expectedSteps = null;
+  if (release) {
+    expectedSteps = hostExpectedSteps({
+      baselineTestCommand: release.baselineTestCommand,
+      approvedExtraSteps: release.approvedExtraSteps,
+    });
+    if (!Number.isInteger(expectedSteps)) {
+      return {
+        ok: false,
+        code: 'MISSING_TEST_STEP_PLAN',
+        error: 'MISSING_TEST_STEP_PLAN',
+        detail: '宿主算不出测试步数（基线命令缺失或不可解析），拒绝进入发布判定。',
+        stage: 'release',
+        started: true,
+        writerResults,
+        events,
+      };
+    }
+    releaseEvidence = verifyReleaseEvidence({ ...release, expectedSteps });
+    if (!releaseEvidence.ok) {
+      return {
+        ok: false,
+        code: (releaseEvidence.blockers && releaseEvidence.blockers[0] && releaseEvidence.blockers[0].code)
+          || 'RELEASE_NOT_ALLOWED',
+        error: 'RELEASE_NOT_ALLOWED',
+        detail: '同树发布证据未通过。',
+        stage: 'release',
+        started: true,
+        expectedSteps,
+        releaseEvidence,
+        writerResults,
+        events,
+      };
+    }
+  }
+
+  emit({ type: 'done' });
+  return {
+    ok: true,
+    version: ROLE_EXECUTION_VERSION,
+    claimId: dispatched.claimId,
+    claimKey: dispatched.claimKey || null,
+    waves: plannedWaves.map((wave) => wave.map((task) => task.taskId)),
+    writerResults,
+    scope,
+    expectedSteps,
+    releaseEvidence,
+    events,
+  };
+}
+
+module.exports = {
+  ROLE_EXECUTION_VERSION,
+  hostExpectedSteps,
+  createExecutionEchoInvoker,
+  runRoleSplitExecution,
+  // 透传：调用方不必再分别 require 两个模块
+  planExecutionWaves,
+  checkPostFreezeNewEdges,
+  verifyReleaseEvidence,
+  createHostTransportRegistry: hostEvidence.createHostTransportRegistry,
+};

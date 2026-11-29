@@ -1200,6 +1200,9 @@ function selectRoleVendors({ writers, testers, reviewers, contributors = [], reg
         vendor: vendor.vendor,
         family: vendor.family,
         toolShell: party.toolShell ? String(party.toolShell) : null,
+        // R11-I4F ③：选角规范化必须保留点名的工具。过去这里只留家族，绑定就退化成
+        // 「同一家族里随便哪个工具都算对上」，同家族点名 tool-A、实装选中 tool-B 也过。
+        toolId: typeof party.toolId === 'string' && party.toolId.trim() ? party.toolId.trim() : null,
       });
     }
     return { ok: true };
@@ -1220,7 +1223,13 @@ function selectRoleVendors({ writers, testers, reviewers, contributors = [], reg
     }
     const vendor = resolveVendor(resolvedRegistry, { ...party, roleId });
     if (!vendor.ok) return vendor;
-    resolved.contributors.push({ roleId, vendor: vendor.vendor, family: vendor.family, contributesTo: scope });
+    resolved.contributors.push({
+      roleId,
+      vendor: vendor.vendor,
+      family: vendor.family,
+      contributesTo: scope,
+      toolId: typeof party.toolId === 'string' && party.toolId.trim() ? party.toolId.trim() : null,
+    });
   }
 
   // 判定一律按**实际模型家族**：工具外壳、厂商名、自报家族都不能改变这一层。

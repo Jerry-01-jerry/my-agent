@@ -44,9 +44,11 @@ const {
   diffTestConfigFingerprint,
   runProjectTests,
 } = require('./test-runner');
-const { buildQoderDispatchCapability, createWorkerRegistry, resolveModelVendorPolicy, UNINTEGRATED_WORKERS, WRITE_INTERCEPTION_MODE } = require('../workers');
+const { buildQoderDispatchCapability, collectAdapterCatalogEntries, createWorkerRegistry, resolveModelVendorPolicy, UNINTEGRATED_WORKERS, WRITE_INTERCEPTION_MODE } = require('../workers');
 const { createMemberDispatch, createDispatchQuestions, planRecovery, revisePendingPlan } = require('./member-dispatch');
 const { createRoleSplitController } = require('./role-run');
+const { buildHostProposalEvidence, buildRoleVendorEvidence, readBaselineFiles } = require('./role-host-evidence');
+const { readAdapterRegistry } = require('./role-admission');
 const { actionRoles, canonicalize, openMemberEventStore, parseIJson } = require('./member-events');
 const { autonomyActionRoles, openAutonomyEventStore, readAutonomyEvents, selectRunEventVersion } = require('./autonomy-events');
 const {
@@ -3122,22 +3124,145 @@ function createProjectManager(deps = {}) {
       memberDraft, authorization),
   });
 
+  // R11-I4：宿主可信提案证据源。只在当前绑定的真实目录上现扫现算，
+  // 渲染进程与写手都没有任何字段能影响这里——I1 只验了「证据怎么验」，这里补「证据从哪来」。
+  const hostProposalCache = new Map();
+  const HOST_PROPOSAL_CACHE_LIMIT = 8;
+  function hostProposalFor({ binding, modeState, tasks, goal }) {
+    const taskList = Array.isArray(tasks) ? tasks : [];
+    if (taskList.length === 0) return { ok: true, trusted: null };
+    // R11-I4F ①：缓存键必须含**基线真实内容**（逐文件 SHA-256 的树哈希）。
+    // 过去键里只有代次/模式/任务写集/目标，出卡后改一个字节，批准时读到的还是旧证据，
+    // 指纹两侧一起「没变」，PROPOSAL_EVIDENCE_CHANGED 永远不触发。
+    const baseline = readBaselineFiles(binding && binding.realPath);
+    if (!baseline.ok) return baseline;
+    const cacheKey = JSON.stringify([
+      binding && binding.bindingEpoch, modeState && modeState.modeRevision,
+      taskList.map(task => [task && task.taskId, task && task.writes]), typeof goal === 'string' ? goal : '',
+      baseline.treeHash,
+    ]);
+    const cached = hostProposalCache.get(cacheKey);
+    if (cached) return cached;
+    const built = buildHostProposalEvidence({ binding, tasks: taskList, goal, baseline });
+    if (!built.ok) return built;
+    const result = { ok: true, built };
+    hostProposalCache.set(cacheKey, result);
+    if (hostProposalCache.size > HOST_PROPOSAL_CACHE_LIMIT) {
+      hostProposalCache.delete(hostProposalCache.keys().next().value);
+    }
+    return result;
+  }
+
+  // R11-I4F ②：宿主真采「选角 + 逐成员实装证据」。目录来自 workers 的真实适配器目录，
+  // 已安装集合与已验收注册表来自准入配置（只读、由宿主写入），两者取交集才是「可派给写手
+  // 且确实已准入」的工具；采不齐就如实报缺，绝不交出空证据让控制器当成「两侧都空=一致」。
+  function roleSplitAdmissionConfig() {
+    if (typeof deps.getRoleSplitAdmissionConfig === 'function') {
+      return deps.getRoleSplitAdmissionConfig(memberSpaceId);
+    }
+    if ((process.env.MY_AGENT_TEST_MODE === '1' || Boolean(global.__TEST_MODE__))
+      && typeof global.__TEST_ROLE_SPLIT_ADMISSION__ === 'function') {
+      return global.__TEST_ROLE_SPLIT_ADMISSION__(memberSpaceId);
+    }
+    return null;
+  }
+
+  function hostVendorEvidence() {
+    const cfg = roleSplitAdmissionConfig();
+    if (!cfg || typeof cfg !== 'object') {
+      return {
+        ok: false,
+        code: 'SELECTION_ADAPTER_UNBOUND',
+        detail: '准入配置不可用，宿主无法采集选角与适配器证据，拒绝出卡。',
+        reason: 'ADMISSION_CONFIG_MISSING',
+      };
+    }
+    let registry = cfg.registry && typeof cfg.registry === 'object' ? cfg.registry : null;
+    if (!registry && typeof cfg.registryPath === 'string' && cfg.registryPath) {
+      const loaded = readAdapterRegistry(cfg.registryPath);
+      if (!loaded.ok) return loaded;
+      registry = loaded.registry;
+    }
+    if (!registry) {
+      return {
+        ok: false,
+        code: 'SELECTION_ADAPTER_UNBOUND',
+        detail: '准入注册表不可读，宿主无法采集适配器证据，拒绝出卡。',
+        reason: 'ADAPTER_REGISTRY_MISSING',
+      };
+    }
+    let descriptors = [];
+    try {
+      descriptors = workerRegistry && typeof workerRegistry.listMemberModelDescriptors === 'function'
+        ? workerRegistry.listMemberModelDescriptors({ includeMultiModels: false })
+        : [];
+    } catch (_) {
+      descriptors = [];
+    }
+    return buildRoleVendorEvidence({
+      registry,
+      installedAdapters: cfg.installedAdapters || null,
+      requiredAdapters: Array.isArray(cfg.requiredAdapters) ? cfg.requiredAdapters : [],
+      catalogs: collectAdapterCatalogEntries(),
+      descriptors,
+    });
+  }
+
   const roleSplitController = createRoleSplitController({
     spaceId: memberSpaceId,
     getBinding: currentMemberBinding,
     isAutonomyV2Enabled: () => autonomyEventsV2,
     getMemberMode: () => memberDispatch.getModeState(),
-    getAdmissionConfig: () => {
-      if (typeof deps.getRoleSplitAdmissionConfig === 'function') {
-        return deps.getRoleSplitAdmissionConfig(memberSpaceId);
-      }
-      if ((process.env.MY_AGENT_TEST_MODE === '1' || Boolean(global.__TEST_MODE__))
-        && typeof global.__TEST_ROLE_SPLIT_ADMISSION__ === 'function') {
-        return global.__TEST_ROLE_SPLIT_ADMISSION__(memberSpaceId);
-      }
-      return null;
-    },
+    getAdmissionConfig: () => roleSplitAdmissionConfig(),
     dataDir: autonomyDataDir || deps.memberDataDir || path.join(backupBaseDir, 'role-split'),
+    // R11-I4 ①：可信提案证据源——基线文件/依赖图/适配器/测试指纹全部由宿主现扫现算。
+    getTrustedProposal: ({ binding, modeState, tasks, goal }) => {
+      const host = hostProposalFor({ binding, modeState, tasks, goal });
+      if (!host.ok) throw new Error(host.detail || host.code || '宿主提案证据不可用');
+      if (!host.built) return { evidence: null };
+      const vendor = hostVendorEvidence();
+      if (!vendor.ok) {
+        const err = new Error(vendor.detail || vendor.code || '宿主无法采集选角与适配器证据');
+        err.code = vendor.code;
+        throw err;
+      }
+      return {
+        evidence: host.built.evidence,
+        vendorSelection: vendor.vendorSelection,
+        adapterEvidence: vendor.adapterEvidence,
+        classification: {
+          policyVersion: host.built.classification.policyVersion,
+          tier: host.built.classification.tier,
+          fastTrackKind: host.built.classification.fastTrackKind,
+          dispatchAllowed: host.built.classification.dispatchAllowed === true,
+          needsCompletion: host.built.classification.needsCompletion === true,
+        },
+      };
+    },
+    // R11-I4 ②：派发证据源——批卡时按卡上那份任务清单重算一次分级，
+    // 作用域（spaceId/planId/revision/bindingEpoch/modeRevision）用**当前活状态**填，
+    // 因此批卡后换绑/改模式会直接 EVIDENCE_SCOPE_MISMATCH，而不是拿旧结论混过去。
+    getDispatchEvidence: ({ planId, revision, binding, modeState }) => {
+      const pending = roleSplitController.getState().pendingPlanCard;
+      if (!pending || pending.planId !== planId || pending.revision !== revision) return null;
+      const host = hostProposalFor({ binding, modeState, tasks: pending.tasks, goal: pending.goal });
+      if (!host.ok || !host.built) return null;
+      const cls = host.built.classification;
+      return {
+        spaceId: memberSpaceId,
+        planId,
+        revision,
+        bindingEpoch: binding && binding.bindingEpoch !== undefined ? binding.bindingEpoch : null,
+        modeRevision: modeState && modeState.modeRevision !== undefined ? modeState.modeRevision : null,
+        dispatchAllowed: cls.dispatchAllowed === true,
+        needsCompletion: cls.needsCompletion === true,
+        tier: cls.tier,
+        fastTrackKind: cls.fastTrackKind,
+        policyVersion: cls.policyVersion,
+        baselineCount: host.built.baselineCount,
+        unverifiableIssues: Array.isArray(cls.unverifiableIssues) ? cls.unverifiableIssues.slice(0, 8) : [],
+      };
+    },
     now: questionNow,
     onEvent,
   });

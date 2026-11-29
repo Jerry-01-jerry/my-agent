@@ -209,6 +209,58 @@ function makeAdmissionFixture(dir) {
   };
 }
 
+// R11-I4F ②：批准侧要求「选角 + 逐成员实装证据」两组齐全，控制台夹具各交一份真证据。
+// 三件工具、三种家族，验收指纹由准入模块现算，和 verifySelectedAdapters 同源。
+function adapterEvidenceFixture(dir) {
+  const toolIds = ['codex-cli', 'ds-cli', 'kimi-cli', 'claude-cli'];
+  const adapters = {};
+  const installed = {};
+  for (const toolId of toolIds) {
+    const fp = admission.computeAdapterFingerprint({
+      toolId,
+      toolVersion: '1.0.0',
+      capabilities: [admission.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE],
+      binaryDigest: `bin-${toolId}`,
+    });
+    adapters[toolId] = {
+      toolVersion: '1.0.0',
+      capabilities: [admission.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE],
+      acceptanceFingerprint: fp,
+      enabled: true,
+    };
+    installed[toolId] = {
+      installed: true,
+      toolId,
+      toolVersion: '1.0.0',
+      capabilities: [admission.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE],
+      acceptanceFingerprint: fp,
+    };
+  }
+  return {
+    registry: { schemaVersion: admission.ADMISSION_SCHEMA_VERSION, adapters },
+    installedAdapters: installed,
+    requiredAdapters: toolIds.map((toolId) => ({
+      toolId,
+      requiredCapability: admission.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE,
+    })),
+    catalogs: [
+      { toolId: 'codex-cli', model: 'gpt-5', family: 'openai' },
+      { toolId: 'ds-cli', model: 'deepseek-chat', family: 'deepseek' },
+      { toolId: 'kimi-cli', model: 'kimi-k2', family: 'kimi' },
+      { toolId: 'claude-cli', model: 'claude-opus', family: 'claude' },
+    ],
+    // 与 RAW_SELECTION 逐成员对齐：w1 codex / w2 ds / t1 kimi / r1 claude。
+    modelSelection: {
+      writers: [
+        { roleId: 'w1', toolId: 'codex-cli', model: 'gpt-5', family: 'openai' },
+        { roleId: 'w2', toolId: 'ds-cli', model: 'deepseek-chat', family: 'deepseek' },
+      ],
+      testers: [{ roleId: 't1', toolId: 'kimi-cli', model: 'kimi-k2', family: 'kimi' }],
+      reviewers: [{ roleId: 'r1', toolId: 'claude-cli', model: 'claude-opus', family: 'claude' }],
+    },
+  };
+}
+
 function admissionOptions(dir) {
   const fix = makeAdmissionFixture(dir);
   return {
@@ -246,6 +298,7 @@ function makeController(dir, {
       getTrustedProposal: trustedProposalFactory || (() => ({
         evidence: evidenceRef.value,
         vendorSelection: { selection, registryEntries: REGISTRY_ENTRIES },
+        adapterEvidence: adapterEvidenceFixture(dir),
       })),
     } : {}),
     ...(dispatchEvidenceFactory ? { getDispatchEvidence: dispatchEvidenceFactory } : (withDispatchEvidence ? {
@@ -507,6 +560,7 @@ async function runHostEvidenceTests(test) {
   await test('R11-I1 实际回显：适配器元数据可复验；缺回显/请求模型回填/旧 actualModel/来源不可信/家族自称不符全拒', async () => {
     const approval = frozenSelection();
     const ok = hostEvidence.verifyActualEcho({
+      requireHostTransport: false, // R11-I4F ⑤：这些用例专门验旧「正文回显」分支，显式写兼容
       approval,
       registryEntries: REGISTRY_ENTRIES,
       call: echoCall(),
@@ -518,6 +572,7 @@ async function runHostEvidenceTests(test) {
     assert.match(ok.echoFingerprint, /^[0-9a-f]{64}$/);
 
     const missing = hostEvidence.verifyActualEcho({
+      requireHostTransport: false, // R11-I4F ⑤：这些用例专门验旧「正文回显」分支，显式写兼容
       approval,
       registryEntries: REGISTRY_ENTRIES,
       call: echoCall(),
@@ -527,6 +582,7 @@ async function runHostEvidenceTests(test) {
     assert.equal(missing.reason, 'ECHO_MISSING');
 
     const backfilled = hostEvidence.verifyActualEcho({
+      requireHostTransport: false, // R11-I4F ⑤：这些用例专门验旧「正文回显」分支，显式写兼容
       approval,
       registryEntries: REGISTRY_ENTRIES,
       call: echoCall(),
@@ -536,6 +592,7 @@ async function runHostEvidenceTests(test) {
     assert.equal(backfilled.reason, 'ECHO_BACKFILLED');
 
     const qoderShape = hostEvidence.verifyActualEcho({
+      requireHostTransport: false, // R11-I4F ⑤：这些用例专门验旧「正文回显」分支，显式写兼容
       approval,
       registryEntries: REGISTRY_ENTRIES,
       call: echoCall(),
@@ -545,6 +602,7 @@ async function runHostEvidenceTests(test) {
     assert.equal(qoderShape.reason, 'ECHO_BACKFILLED');
 
     const untrusted = hostEvidence.verifyActualEcho({
+      requireHostTransport: false, // R11-I4F ⑤：这些用例专门验旧「正文回显」分支，显式写兼容
       approval,
       registryEntries: REGISTRY_ENTRIES,
       call: echoCall(),
@@ -554,6 +612,7 @@ async function runHostEvidenceTests(test) {
     assert.equal(untrusted.reason, 'ECHO_UNTRUSTED_SOURCE');
 
     const claimed = hostEvidence.verifyActualEcho({
+      requireHostTransport: false, // R11-I4F ⑤：这些用例专门验旧「正文回显」分支，显式写兼容
       approval,
       registryEntries: REGISTRY_ENTRIES,
       call: echoCall(),
@@ -563,6 +622,7 @@ async function runHostEvidenceTests(test) {
     assert.equal(claimed.code, 'VENDOR_FAMILY_MISMATCH');
 
     const noModel = hostEvidence.verifyActualEcho({
+      requireHostTransport: false, // R11-I4F ⑤：这些用例专门验旧「正文回显」分支，显式写兼容
       approval,
       registryEntries: REGISTRY_ENTRIES,
       call: echoCall(),
@@ -574,7 +634,12 @@ async function runHostEvidenceTests(test) {
 
   await test('R11-I1 回显偏离：换厂/换家族/未登记模型/工具不符/调用登记不全/阶段或树不符/角色未批准全拒', async () => {
     const approval = frozenSelection();
-    const base = { approval, registryEntries: REGISTRY_ENTRIES, expect: { stageId: 'stage-write', treeHash: 'tree-a' } };
+    const base = {
+      requireHostTransport: false, // R11-I4F ⑤：本用例验旧「正文回显」分支的偏离判定，显式写兼容
+      approval,
+      registryEntries: REGISTRY_ENTRIES,
+      expect: { stageId: 'stage-write', treeHash: 'tree-a' },
+    };
 
     const vendorChanged = hostEvidence.verifyActualEcho({
       ...base,
@@ -638,6 +703,7 @@ async function runHostEvidenceTests(test) {
     const approval = frozenSelection();
 
     const empty = hostEvidence.verifyActualEchoBatch({
+      requireHostTransport: false, // R11-I4F ⑤：这些用例专门验旧「正文回显」分支，显式写兼容
       approval,
       registryEntries: REGISTRY_ENTRIES,
       calls: [],
@@ -646,6 +712,7 @@ async function runHostEvidenceTests(test) {
     assert.equal(empty.code, 'ECHO_CALL_INVALID');
 
     const batch = hostEvidence.verifyActualEchoBatch({
+      requireHostTransport: false, // R11-I4F ⑤：这些用例专门验旧「正文回显」分支，显式写兼容
       approval,
       registryEntries: REGISTRY_ENTRIES,
       calls: [
@@ -657,6 +724,7 @@ async function runHostEvidenceTests(test) {
     assert.equal(batch.verified.length, 2);
 
     const badSecond = hostEvidence.verifyActualEchoBatch({
+      requireHostTransport: false, // R11-I4F ⑤：这些用例专门验旧「正文回显」分支，显式写兼容
       approval,
       registryEntries: REGISTRY_ENTRIES,
       calls: [
@@ -674,6 +742,7 @@ async function runHostEvidenceTests(test) {
       ],
     };
     const contrib = hostEvidence.verifyActualEcho({
+      requireHostTransport: false, // R11-I4F ⑤：这些用例专门验旧「正文回显」分支，显式写兼容
       approval: contribApproval,
       registryEntries: REGISTRY_ENTRIES,
       call: echoCall({
@@ -690,6 +759,7 @@ async function runHostEvidenceTests(test) {
     assert.equal(contrib.ok, true, JSON.stringify(contrib));
 
     const wrongScope = hostEvidence.verifyActualEcho({
+      requireHostTransport: false, // R11-I4F ⑤：这些用例专门验旧「正文回显」分支，显式写兼容
       approval: contribApproval,
       registryEntries: REGISTRY_ENTRIES,
       call: echoCall({
@@ -1114,6 +1184,233 @@ async function runHostEvidenceTests(test) {
     assert.equal(autoPolicy.isAuto, true);
   });
 
+  // ── R11-I1G：摘要不许盖过复算 / 深层夹带 / toolId 精确匹配 / 反向矛盾 ──────
+  await test('R11-I1G ① 宿主摘要不得盖过复算：摘要说允许、证据复算说不行，一律 CLASSIFICATION_CONFLICT 不出卡', async () => {
+    const dir = temp('r11-i1g-summary-');
+    const base = makeEvidenceFixture(dir);
+    // 适配器不可列出文件 → 复算 dispatchAllowed=false；摘要却写 true，模拟宿主自报放宽。
+    const relaxedAdapter = Object.assign({}, base.adapter, { supportsFileListing: false });
+    const evidenceRef = {
+      value: {
+        ...base,
+        adapter: relaxedAdapter,
+        baselineFiles: base.baselineFiles,
+        toJSON: base.toJSON,
+      },
+    };
+    const summary = {
+      policyVersion: 'r11-plan-v1',
+      tier: 'architecture',
+      fastTrackKind: null,
+      dispatchAllowed: true,
+      needsCompletion: false,
+      requiresSerialByOpaqueDependency: false,
+    };
+    const { ctrl } = makeController(dir, {
+      evidenceRef,
+      trustedProposalFactory: () => ({ evidence: evidenceRef.value, classification: summary }),
+    });
+    const proposed = ctrl.proposePlan({
+      goal: '摘要放宽',
+      tasks: [{ taskId: 't1', writes: ['src/a/index.js'] }],
+    });
+    assert.equal(proposed.ok, false, JSON.stringify(proposed));
+    assert.equal(proposed.code, 'CLASSIFICATION_CONFLICT');
+    assert.equal(proposed.reason, 'TRUSTED_SUMMARY_CONFLICT');
+    assert.ok(proposed.mismatchedFields.includes('dispatchAllowed'), JSON.stringify(proposed.mismatchedFields));
+    assert.equal(proposed.recomputed.dispatchAllowed, false, '复算结论必须是 false');
+    assert.equal(ctrl.getState().pendingPlanCard, null, '矛盾摘要不许留下待批卡');
+  });
+
+  await test('R11-I1G ② 深层夹带失败即拒：第 7 层对象/数组与文本字段类型都被拦，浅层仍报 FORBIDDEN', async () => {
+    const dir = temp('r11-i1g-depth-');
+    const evidenceRef = { value: makeEvidenceFixture(dir) };
+    const { ctrl } = makeController(dir, { evidenceRef });
+    const deepObject = { leaf: true };
+    for (let i = 0; i < 7; i += 1) deepObject.leaf = { leaf: deepObject.leaf };
+    // 目标字段放在第 7 层容器里，超过 6 层遍历上限。
+    const nested = { a: { b: { c: { d: { e: { f: { vendor: 'openai' } } } } } } };
+    const deep = ctrl.proposePlan({ goal: '深层夹带', tasks: [{ taskId: 't1', title: nested }] });
+    assert.equal(deep.ok, false, JSON.stringify(deep));
+    assert.equal(deep.code, 'FORBIDDEN_PAYLOAD_FIELD');
+    assert.equal(deep.reason, 'TASK_NESTING_LIMIT_EXCEEDED', JSON.stringify(deep));
+    assert.ok(deep.path.startsWith('tasks[0].title'), deep.path);
+
+    const deepArray = ctrl.proposePlan({
+      goal: '深层数组夹带',
+      tasks: [{ taskId: 't1', title: [[[[[[[{ vendor: 'openai' }]]]]]]] }],
+    });
+    assert.equal(deepArray.ok, false, JSON.stringify(deepArray));
+    assert.equal(deepArray.code, 'FORBIDDEN_PAYLOAD_FIELD');
+    assert.equal(deepArray.reason, 'TASK_NESTING_LIMIT_EXCEEDED', JSON.stringify(deepArray));
+
+    const shallow = ctrl.proposePlan({ goal: '浅层夹带', tasks: [{ taskId: 't1', title: { vendor: 'openai' } }] });
+    assert.equal(shallow.ok, false, JSON.stringify(shallow));
+    assert.equal(shallow.code, 'FORBIDDEN_PAYLOAD_FIELD');
+    assert.equal(shallow.field, 'vendor');
+
+    for (const bad of [{ n: 1 }, ['x'], 7, true]) {
+      const res = ctrl.proposePlan({ goal: '文本字段类型', tasks: [{ taskId: 't1', title: bad }] });
+      assert.equal(res.ok, false, JSON.stringify(res));
+      assert.equal(res.code, 'INVALID_TASKS', JSON.stringify(res));
+      assert.equal(res.field, 'title');
+    }
+    assert.equal(ctrl.getState().pendingPlanCard, null);
+  });
+
+  await test('R11-I1G ③ 选中工具按 toolId 精确匹配：不存在的 toolId 不许用已装工具的模型回退', () => {
+    const dir = temp('r11-i1g-toolid-');
+    const opts = admissionOptions(dir);
+    const fixture = {
+      registryPath: opts.registryPath,
+      registry: JSON.parse(fs.readFileSync(opts.registryPath, 'utf8')),
+      installedAdapters: opts.installedAdapters,
+      requiredAdapters: opts.requiredAdapters,
+    };
+    const catalogs = [
+      { toolId: 'codex-cli', model: 'codex-mini', family: 'openai' },
+      { toolId: 'role-test-adapter', model: 'kimi-k2', family: 'kimi' },
+      { toolId: 'host-file-tool', model: 'claude-opus', family: 'claude' },
+    ];
+    const ok = hostEvidence.verifyAdapterEvidence({
+      registry: fixture.registry,
+      installedAdapters: fixture.installedAdapters,
+      requiredAdapters: fixture.requiredAdapters,
+      catalogs,
+      modelSelection: {
+        writers: [{ roleId: 'w1', toolId: 'codex-cli', family: 'openai' }],
+        testers: [{ roleId: 'd1', toolId: 'role-test-adapter', family: 'kimi' }],
+        reviewers: [{ roleId: 'f1', toolId: 'host-file-tool', family: 'claude' }],
+      },
+    });
+    assert.equal(ok.ok, true, JSON.stringify(ok));
+
+    const fallback = hostEvidence.verifyAdapterEvidence({
+      registry: fixture.registry,
+      installedAdapters: fixture.installedAdapters,
+      requiredAdapters: fixture.requiredAdapters,
+      catalogs,
+      modelSelection: {
+        writers: [{ roleId: 'w1', toolId: 'absent-cli', model: 'codex-mini', family: 'openai' }],
+        testers: [{ roleId: 'd1', toolId: 'role-test-adapter', family: 'kimi' }],
+        reviewers: [{ roleId: 'f1', toolId: 'host-file-tool', family: 'claude' }],
+      },
+    });
+    assert.equal(fallback.ok, false, JSON.stringify(fallback));
+    assert.equal(fallback.code, 'ADAPTER_NOT_INSTALLED');
+    assert.equal(fallback.reason, 'ADAPTER_TOOL_NOT_FOUND');
+    assert.equal(fallback.toolId, 'absent-cli');
+  });
+
+  await test('R11-I1G ④ 反向矛盾也报冲突码：复算拒绝派发、派发证据明确允许 → CLASSIFICATION_CONFLICT 且不认领', async () => {
+    const dir = temp('r11-i1g-reverse-');
+    const evidenceRef = { value: makeEvidenceFixture(dir) };
+    // 复算会失败：任务写的是模块归属之外的路径。
+    const { ctrl } = makeController(dir, { evidenceRef });
+    const proposed = ctrl.proposePlan({
+      goal: 'unowned 路径',
+      tasks: [{ taskId: 't1', writes: ['vendor/elsewhere.js'] }],
+    });
+    assert.equal(proposed.ok, true, JSON.stringify(proposed));
+    assert.equal(proposed.card.classification.dispatchAllowed, false, '复算必须拒绝派发');
+    const res = ctrl.approvePlan(
+      { planId: proposed.card.planId, revision: 1, maxCalls: proposed.card.budget.maxCalls },
+      { role: 'owner', id: 'owner' }
+    );
+    assert.equal(res.ok, false, JSON.stringify(res));
+    assert.equal(res.code, 'CLASSIFICATION_CONFLICT', JSON.stringify(res));
+    assert.equal(res.reason, 'DISPATCH_EVIDENCE_CONFLICT');
+    assert.equal(res.trustedDispatchAllowed, false);
+    assert.equal(res.dispatchAllowed, true);
+    assert.ok(res.dispatchClassification, '冲突回执要带派发证据的分级摘要');
+    assert.equal(ctrl.getState().approvedPlanCard, null, '冲突时不许写已批状态');
+    assert.equal(ctrl.getState().planRun, null, '冲突时不许占运行槽');
+  });
+
+  // ── R11-I4F ③/⑤：自有 toolId:undefined 与严格批量的专项回归 ─────────────────
+  await test('R11-I4F ③ 自有 toolId:undefined 按显式无效拒（ADAPTER_TOOL_INVALID），只有键不存在才允许按模型匹配', () => {
+    const fix = adapterEvidenceFixture(temp('r11-i4f-toolid-'));
+    const build = (party) => hostEvidence.verifyAdapterEvidence({
+      registry: fix.registry,
+      installedAdapters: fix.installedAdapters,
+      requiredAdapters: fix.requiredAdapters,
+      catalogs: [{ toolId: 'codex-cli', model: 'gpt-5', family: 'openai' }],
+      modelSelection: { writers: [party] },
+    });
+
+    const absent = build({ roleId: 'w1', model: 'gpt-5', family: 'openai' });
+    assert.equal(absent.ok, true, JSON.stringify(absent));
+
+    const withUndefined = build({ roleId: 'w1', model: 'gpt-5', family: 'openai', toolId: undefined });
+    assert.equal(Object.hasOwn({ toolId: undefined }, 'toolId'), true);
+    assert.equal(withUndefined.ok, false, JSON.stringify(withUndefined));
+    assert.equal(withUndefined.code, 'ADAPTER_NOT_INSTALLED');
+    assert.equal(withUndefined.reason, 'ADAPTER_TOOL_INVALID');
+    assert.equal(withUndefined.toolIdType, 'undefined');
+  });
+
+  await test('R11-I4F ⑤ 批量回显严格默认：正文回显不再顶用，两张单验可过的真凭证放进批量必须过', () => {
+    const approval = frozenSelection();
+    const calls = [
+      { call: echoCall({ callId: 'call-b1' }), response: echoResponse({ model: 'gpt-5' }) },
+      { call: echoCall({ callId: 'call-b2' }), response: echoResponse({ model: 'gpt-5' }) },
+    ];
+    const transports = calls.map((item) => {
+      const made = hostEvidence.createHostEchoTransport({
+        callId: item.call.callId,
+        sessionId: item.call.sessionId,
+        stageId: item.call.stageId,
+        treeHash: item.call.treeHash,
+        model: 'gpt-5',
+      });
+      assert.equal(made.ok, true, JSON.stringify(made));
+      return made.transport;
+    });
+
+    // 严格默认：只给正文自称的回显，批量必须整体拒。
+    const loose = hostEvidence.verifyActualEchoBatch({
+      approval,
+      registryEntries: REGISTRY_ENTRIES,
+      calls,
+    });
+    assert.equal(loose.ok, false, JSON.stringify(loose));
+    assert.equal(loose.reason, 'ECHO_TRANSPORT_MISSING');
+
+    // 每项各带自己的宿主凭证 → 必须过，且逐项指纹不同（不是拿第一张糊弄全批）。
+    const strict = hostEvidence.verifyActualEchoBatch({
+      approval,
+      registryEntries: REGISTRY_ENTRIES,
+      calls: calls.map((item, index) => ({ ...item, transport: transports[index] })),
+    });
+    assert.equal(strict.ok, true, JSON.stringify(strict));
+    assert.equal(strict.verified.length, 2);
+    for (const item of strict.verified) {
+      assert.match(item.echoFingerprint, /^[0-9a-f]{64}$/);
+    }
+    assert.notEqual(strict.verified[0].echoFingerprint, strict.verified[1].echoFingerprint, '两张凭证不能算出同一个指纹');
+
+    // 把两把凭证对调（第二项借第一项的凭证）必须被逐项校验挡住。
+    const swapped = hostEvidence.verifyActualEchoBatch({
+      approval,
+      registryEntries: REGISTRY_ENTRIES,
+      calls: [
+        { ...calls[0], transport: transports[0] },
+        { ...calls[1], transport: transports[0] },
+      ],
+    });
+    assert.equal(swapped.ok, false, JSON.stringify(swapped));
+    assert.equal(swapped.reason, 'TRANSPORT_CALL_MISMATCH');
+
+    // 旧兼容分支必须显式写出来，不能靠默认值。
+    const legacy = hostEvidence.verifyActualEchoBatch({
+      approval,
+      registryEntries: REGISTRY_ENTRIES,
+      requireHostTransport: false,
+      calls,
+    });
+    assert.equal(legacy.ok, true, JSON.stringify(legacy));
+  });
+
   await test('R11-I1 变异：接受渲染端 tier / 请求模型补回显 / compact 读原型 / 只比第一位写手 全部被捕获', async () => {
     const dir = temp('r11-i1-mut-');
     const evidenceRef = { value: makeEvidenceFixture(dir) };
@@ -1138,11 +1435,12 @@ async function runHostEvidenceTests(test) {
 
     // M2：响应没有 echo 时拿 actualModel 补成回显。
     const mutEcho = loadMutant('role-host-evidence.js', [
-      ["  const echo = isPlainRecord(response) && Object.hasOwn(response, 'echo') && isPlainRecord(response.echo)\n    ? response.echo\n    : null;",
-        "  const echo = isPlainRecord(response) && Object.hasOwn(response, 'echo') && isPlainRecord(response.echo)\n    ? response.echo\n    : { source: ECHO_SOURCE_ADAPTER, model: response && response.actualModel }; // 变异点"],
+      ["  const echo = transportCheck.echo || claimedEcho;",
+        "  const echo = transportCheck.echo || claimedEcho || { source: ECHO_SOURCE_ADAPTER, model: response && response.actualModel }; // 变异点"],
     ], 'echo');
     const backfillApproval = frozenSelection();
     const mutEchoRes = mutEcho.verifyActualEcho({
+      requireHostTransport: false,
       approval: backfillApproval,
       registryEntries: REGISTRY_ENTRIES,
       call: echoCall(),
@@ -1150,6 +1448,7 @@ async function runHostEvidenceTests(test) {
     });
     assert.equal(mutEchoRes.ok, true, '变异体应当把请求模型当回显');
     assert.equal(hostEvidence.verifyActualEcho({
+      requireHostTransport: false, // R11-I4F ⑤：这些用例专门验旧「正文回显」分支，显式写兼容
       approval: backfillApproval,
       registryEntries: REGISTRY_ENTRIES,
       call: echoCall(),
@@ -1176,7 +1475,11 @@ async function runHostEvidenceTests(test) {
       getMemberMode: () => ({ mode: 'auto', modeRevision: 0 }),
       getAdmissionConfig: () => admissionOptions(dir),
       dataDir: path.join(dir, 'data-m3'),
-      getTrustedProposal: () => ({ evidence: evidenceRef.value, vendorSelection: { selection: RAW_SELECTION, registryEntries: REGISTRY_ENTRIES } }),
+      getTrustedProposal: () => ({
+        evidence: evidenceRef.value,
+        vendorSelection: { selection: RAW_SELECTION, registryEntries: REGISTRY_ENTRIES },
+        adapterEvidence: adapterEvidenceFixture(dir),
+      }),
       getDispatchEvidence: protoFactory,
     });
     const mutPlan2 = mutRig.proposePlan({ goal: 'm3', tasks: [{ taskId: 't1', writes: ['src/a/f.js'] }] });
@@ -1197,6 +1500,7 @@ async function runHostEvidenceTests(test) {
         'const party = pool[0] || null; // 变异点：只比第一位'],
     ], 'party');
     const deviated = {
+      requireHostTransport: false,
       approval: frozenSelection(),
       registryEntries: REGISTRY_ENTRIES,
       call: echoCall({ callId: 'call-w2', roleId: 'w2', requestedModel: 'deepseek-chat' }),
@@ -1204,6 +1508,110 @@ async function runHostEvidenceTests(test) {
     };
     assert.equal(mutParty.verifyActualEcho(deviated).ok, true, '变异体只比第一位写手，应放过冒名');
     assert.equal(hostEvidence.verifyActualEcho(deviated).ok, false, '真实实现必须发现 w2 被换厂');
+  });
+
+
+  await test('R11-I4 toolId 显式无效值：空串/纯空白/数字/null 一律 ADAPTER_NOT_INSTALLED，只有字段真的不存在才按模型匹配', async () => {
+    const dir = temp('r11i4-toolid-');
+    const fix = makeAdmissionFixture(dir);
+    const catalogs = [
+      { toolId: 'codex-cli', model: 'codex-cli', family: 'openai' },
+      { toolId: 'role-test-adapter', model: 'role-test-adapter', family: 'kimi' },
+    ];
+    const base = {
+      registry: JSON.parse(fs.readFileSync(fix.registryPath, 'utf8')),
+      installedAdapters: fix.installedAdapters,
+      requiredAdapters: fix.requiredAdapters,
+      catalogs,
+    };
+    // 控制组：字段真的不存在 → 按模型匹配到 codex-cli，正常通过。
+    const control = hostEvidence.verifyAdapterEvidence({
+      ...base,
+      modelSelection: { writers: [{ roleId: 'w1', model: 'codex-cli', family: 'openai' }] },
+    });
+    assert.equal(control.ok, true, JSON.stringify(control));
+    assert.deepEqual(control.selected.map((item) => [item.roleId, item.toolId]), [['w1', 'codex-cli']]);
+
+    const invalidValues = [
+      ['空串', ''],
+      ['纯空白', '   '],
+      ['数字', 42],
+      ['null', null],
+    ];
+    for (const [label, value] of invalidValues) {
+      const res = hostEvidence.verifyAdapterEvidence({
+        ...base,
+        modelSelection: { writers: [{ roleId: 'w1', toolId: value, model: 'codex-cli', family: 'openai' }] },
+      });
+      assert.equal(res.ok, false, `${label} 必须拒`);
+      assert.equal(res.code, 'ADAPTER_NOT_INSTALLED', `${label} 应报 ADAPTER_NOT_INSTALLED（实际 ${res.code}）`);
+      assert.equal(res.reason, 'ADAPTER_TOOL_INVALID', `${label} 应带 ADAPTER_TOOL_INVALID（实际 ${res.reason}）`);
+    }
+    // 反向：写了合法 toolId 但目录里没有 → 仍然不许按模型回退（I1G ③ 保持）。
+    const absent = hostEvidence.verifyAdapterEvidence({
+      ...base,
+      modelSelection: { writers: [{ roleId: 'w1', toolId: 'absent-cli', model: 'codex-cli', family: 'openai' }] },
+    });
+    assert.equal(absent.ok, false);
+    assert.equal(absent.code, 'ADAPTER_NOT_INSTALLED');
+    assert.equal(absent.reason, 'ADAPTER_TOOL_NOT_FOUND');
+  });
+
+  await test('R11-I4 选角与实装成对绑定：任一侧缺失即 SELECTION_ADAPTER_UNBOUND，家族不符即 SELECTION_ADAPTER_MISMATCH', async () => {
+    const dir = temp('r11i4-bind-');
+    const fix = makeAdmissionFixture(dir);
+    const catalogs = [
+      { toolId: 'codex-cli', model: 'codex-cli', family: 'openai' },
+      { toolId: 'role-test-adapter', model: 'role-test-adapter', family: 'kimi' },
+    ];
+    const adapterEvidence = hostEvidence.verifyAdapterEvidence({
+      registry: JSON.parse(fs.readFileSync(fix.registryPath, 'utf8')),
+      installedAdapters: fix.installedAdapters,
+      requiredAdapters: fix.requiredAdapters,
+      catalogs,
+      modelSelection: { writers: [{ roleId: 'w1', toolId: 'codex-cli', model: 'codex-cli', family: 'openai' }] },
+    });
+    assert.equal(adapterEvidence.ok, true, JSON.stringify(adapterEvidence));
+
+    // 选角写的是 OpenAI 写手、实装只核了别的工具（这里用没出现在明细里的 roleId 模拟）→ 拒。
+    const unbound = hostEvidence.bindSelectionToAdapterEvidence({
+      selection: { writers: [{ roleId: 'w2', vendor: 'deepseek-chat' }] },
+      adapterEvidence,
+    });
+    assert.equal(unbound.ok, false, JSON.stringify(unbound));
+    assert.equal(unbound.code, 'SELECTION_ADAPTER_UNBOUND');
+    assert.equal(unbound.reason, 'SELECTION_ADAPTER_UNBOUND');
+    assert.ok(unbound.missing.some((item) => item.roleId === 'w2'), JSON.stringify(unbound.missing));
+
+    // 两侧同一批工具 → 绑定成功，指纹稳定。
+    const bound = hostEvidence.bindSelectionToAdapterEvidence({
+      selection: { writers: [{ roleId: 'w1', toolId: 'codex-cli', family: 'openai' }] },
+      adapterEvidence,
+    });
+    assert.equal(bound.ok, true, JSON.stringify(bound));
+    assert.match(bound.bindingFingerprint, /^[0-9a-f]{64}$/);
+    const again = hostEvidence.bindSelectionToAdapterEvidence({
+      selection: { writers: [{ roleId: 'w1', toolId: 'codex-cli', family: 'openai' }] },
+      adapterEvidence,
+    });
+    assert.equal(again.bindingFingerprint, bound.bindingFingerprint, '同一对证据的绑定指纹必须稳定');
+
+    // 家族自称与实装证据不符 → SELECTION_ADAPTER_MISMATCH / SELECTION_FAMILY_MISMATCH。
+    const familyMismatch = hostEvidence.bindSelectionToAdapterEvidence({
+      selection: { writers: [{ roleId: 'w1', toolId: 'codex-cli', family: 'deepseek' }] },
+      adapterEvidence,
+    });
+    assert.equal(familyMismatch.ok, false);
+    assert.equal(familyMismatch.code, 'SELECTION_ADAPTER_MISMATCH');
+    assert.equal(familyMismatch.reason, 'SELECTION_FAMILY_MISMATCH');
+
+    // 缺已实装清单 → 无法绑定，绝不默认放行。
+    const noInventory = hostEvidence.bindSelectionToAdapterEvidence({
+      selection: { writers: [{ roleId: 'w1', toolId: 'codex-cli', family: 'openai' }] },
+      adapterEvidence: { fingerprint: 'x' },
+    });
+    assert.equal(noInventory.ok, false);
+    assert.equal(noInventory.reason, 'ADAPTER_EVIDENCE_INCOMPLETE');
   });
 
   for (const dir of tempDirs) {

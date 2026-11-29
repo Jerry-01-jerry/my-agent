@@ -227,6 +227,24 @@ async function executeProductionPublish({
     if (!projectLock.ok) {
       const lockErr = projectLock.error || 'PROJECT_LOCKED';
       if (lockErr === 'PROJECT_LOCKED') {
+        // R11-I4（I3FR ②）：日志格式不受支持时，本窗既不等待也不回执。
+        // 原来的 journalValid() 把「格式不认」当成「日志不可信 → 跳过 duplicate 判定」，
+        // 结果是返回裸 PROJECT_LOCKED；界面据此只能显示「项目被占用」，看不出真实原因是
+        // 日志版本不认、更不知道不能等。这里必须先于任何等待判定，原样交老板处理。
+        const format = coordinator.journal && typeof coordinator.journal.inspectFormatVersion === 'function'
+          ? coordinator.journal.inspectFormatVersion()
+          : null;
+        if (format && format.valid === false) {
+          return fail(
+            BLOCKER.JOURNAL_VERSION_UNSUPPORTED,
+            '绑定发布日志含不受支持的格式版本，本窗不再等待另一窗回执，请老板核对日志后手工处理（不自动迁移或删除）。',
+            {
+              published: false,
+              waited: false,
+              unsupportedRecords: Array.isArray(format.unsupported) ? format.unsupported.slice(0, 8) : [],
+            }
+          );
+        }
         const journalValid = () => (
           !coordinator.journal
           || typeof coordinator.journal.inspectFormatVersion !== 'function'

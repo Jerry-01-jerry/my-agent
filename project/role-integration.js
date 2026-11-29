@@ -32,6 +32,9 @@ const filesApi = require('./files');
 
 const INTEGRATION_VERSION = 1;
 const JOURNAL_FORMAT_VERSION = 2;
+// R11-I4（I3FR ④）：两窗并发发布的「等它出结果」窗口是**一个**数，不是两处各写一个。
+// 协调器按它等，失败回执按它报「已等多久」——界面文案与真实等待时长同源，改一处就一起改。
+const PUBLISH_WAIT_MS = 5000;
 const HASH_RE = /^[0-9a-f]{64}$/;
 const MAX_COMPOSITE_FILES = 20000;
 
@@ -1780,7 +1783,7 @@ function createPublishCoordinator({
   lockPath,
   now = Date.now,
   sleep = defaultSleep,
-  waitMs = 5000,
+  waitMs = PUBLISH_WAIT_MS,
   waitIntervalMs = 25,
 } = {}) {
   if (!journalPath || !lockPath) throw new TypeError('createPublishCoordinator 需要 journalPath 与 lockPath');
@@ -1878,7 +1881,7 @@ function createPublishCoordinator({
     if (!claim.ok) {
       const done = await waitForCompletion(key);
       if (done) return { ok: true, published: false, duplicate: true, receipt: done.receipt, publishId: done.publishId };
-      return { ok: false, code: 'PUBLISH_IN_PROGRESS', detail: '另一个窗口正在发布，稍后重试。' };
+      return { ok: false, code: 'PUBLISH_IN_PROGRESS', detail: `另一个窗口正在发布，已等 ${waitMs / 1000} 秒未出结果，请稍后重试。`, waitedMs: waitMs };
     }
 
     try {
@@ -2032,6 +2035,7 @@ function createPublishCoordinator({
 module.exports = {
   INTEGRATION_VERSION,
   JOURNAL_FORMAT_VERSION,
+  PUBLISH_WAIT_MS,
   PUBLISH_PHASES,
   BLOCKER,
   planMerge,

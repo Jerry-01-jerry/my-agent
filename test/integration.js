@@ -487,7 +487,9 @@ app.whenReady().then(async () => {
       if (v) return v;
       await new Promise((r) => setTimeout(r, 30));
     }
-    throw new Error('waitUntil 超时' + (label ? ': ' + label : ''));
+    // 诊断用：把调用点的行号写进报错，失败时能直接定位到是哪一处 waitUntil。
+    const at = (new Error().stack || '').split('\n').slice(2, 4).join(' | ');
+    throw new Error('waitUntil 超时' + (label ? ': ' + label : '') + ' @ ' + at);
   }
 
   await test('旧单聊 UI：回复完成后临时「正在分给 …」状态行消失，保留 reply-meta', async () => {
@@ -812,8 +814,10 @@ app.whenReady().then(async () => {
     assert.strictEqual(newInter.length, 1, 'T3 publicWeb 应通过 Gemini Interactions 端点执行');
     assert.deepStrictEqual(newInter[0].tools, [{ type: 'google_search' }]);
 
-    // 核对主窗群聊展示的指派、响应与汇总，以及与负责人窗口汇总正文完全一致
-    const mainUi = await wc.executeJavaScript(`({
+    // 核对主窗群聊展示的指派、响应与汇总，以及与负责人窗口汇总正文完全一致。
+    // R11-I4 修偶发（I1R 移交 ③）：运行刚结束时渲染可能还没落到 3 条指派/3 条回复/1 条汇总，
+    // 单次采样会把「还没画完」误判成「少了」——改成原子轮询，等到整体形状正确再断言。
+    const readMainUi = () => wc.executeJavaScript(`({
       assignments: [...document.querySelectorAll('#group-log .group-assignment')].map((el) => el.textContent),
       taskReplies: [...document.querySelectorAll('#group-log .group-reply[data-kind="reply"][data-task-id]')].map((el) => ({
         taskId: el.dataset.taskId,
@@ -822,6 +826,13 @@ app.whenReady().then(async () => {
       })),
       summaries: [...document.querySelectorAll('#group-log .group-summary .msg')].map((el) => el.textContent),
     })`);
+    const mainUi = await waitUntil(async () => {
+      const ui = await readMainUi();
+      const ready = ui.assignments.length === 3
+        && ['T1', 'T2', 'T3'].every((id) => ui.taskReplies.some((r) => r.taskId === id))
+        && ui.summaries.length === 1;
+      return ready ? ui : false;
+    }, 15000, '主窗群聊结果未落齐（3 指派 / 3 回复 / 1 汇总）');
     const leaderState = await lwc.executeJavaScript(`window.leaderApi.getState()`);
 
     assert.strictEqual(mainUi.assignments.length, 3, '主窗应逐项展示 3 条任务指派');
@@ -4380,6 +4391,15 @@ app.whenReady().then(async () => {
     fs.mkdirSync(projA, { recursive: true });
     fs.mkdirSync(projB, { recursive: true });
 
+    // R11-I4：宿主可信提案证据源只认真实项目树（基线文件 + 依赖图 + 测试指纹现扫现算）。
+    // 这里按真实小项目落盘，让分级走真链路，而不是靠测试桩绕过宿主证据。
+    fs.writeFileSync(path.join(projA, 'package.json'), JSON.stringify({ name: 'g2-proj-a', version: '1.0.0', scripts: { test: 'node test.js' } }, null, 2), 'utf8');
+    fs.writeFileSync(path.join(projA, 'a.js'), 'module.exports = "a";\n', 'utf8');
+    fs.writeFileSync(path.join(projA, 'b.js'), 'module.exports = "b";\n', 'utf8');
+    fs.writeFileSync(path.join(projA, 'test.js'), 'require("./a.js");\nrequire("./b.js");\n', 'utf8');
+    fs.writeFileSync(path.join(projB, 'package.json'), JSON.stringify({ name: 'g2-proj-b', version: '1.0.0', scripts: { test: 'node test.js' } }, null, 2), 'utf8');
+    fs.writeFileSync(path.join(projB, 'a.js'), 'module.exports = "b-a";\n', 'utf8');
+
     const reportPath = path.join(admDir, 'report.md');
     const reportBytes = '# R11-H 合成验收报告\npassed\n';
     fs.writeFileSync(reportPath, reportBytes, 'utf8');
@@ -4400,6 +4420,38 @@ app.whenReady().then(async () => {
       capabilities: [roleAdm.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE],
       binaryDigest: 'bin-210',
     });
+    // R11-I4F ②：宿主现在真的要从「已验收适配器 ∩ 真实适配器目录」里采选角与逐成员
+    // 实装证据，并且写手/测试员/复核员要三个不同家族。这里按 workers 真实目录登记三件
+    // 工具（qoder=alibaba、kiro=anthropic、codebuddy=tencent），让 G2 走真链路而不是被
+    // 夹具饿死；三件都要过 CLI 冻结复算能力。
+    const vendorTools = [
+      { toolId: 'sandbox-writer:qoder', toolVersion: '1.0.0' },
+      { toolId: 'cli-reviewer:kiro', toolVersion: '1.0.0' },
+      { toolId: 'cli-reviewer:codebuddy', toolVersion: '1.0.0' },
+    ];
+    const vendorAdapters = {};
+    const vendorInstalled = {};
+    for (const tool of vendorTools) {
+      const fp = roleAdm.computeAdapterFingerprint({
+        toolId: tool.toolId,
+        toolVersion: tool.toolVersion,
+        capabilities: [roleAdm.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE],
+        binaryDigest: `bin-${tool.toolId}`,
+      });
+      vendorAdapters[tool.toolId] = {
+        toolVersion: tool.toolVersion,
+        capabilities: [roleAdm.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE],
+        acceptanceFingerprint: fp,
+        enabled: true,
+      };
+      vendorInstalled[tool.toolId] = {
+        installed: true,
+        toolId: tool.toolId,
+        toolVersion: tool.toolVersion,
+        capabilities: [roleAdm.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE],
+        acceptanceFingerprint: fp,
+      };
+    }
     const registryPath = path.join(admDir, 'adapter-registry.json');
     fs.writeFileSync(registryPath, JSON.stringify({
       schemaVersion: 1,
@@ -4410,6 +4462,7 @@ app.whenReady().then(async () => {
           acceptanceFingerprint: cliFp,
           enabled: true,
         },
+        ...vendorAdapters,
       },
     }), 'utf8');
 
@@ -4441,8 +4494,15 @@ app.whenReady().then(async () => {
             capabilities: [roleAdm.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE],
             acceptanceFingerprint: cliFp,
           },
+          ...vendorInstalled,
         },
-        requiredAdapters: [{ toolId: 'codex-cli', requiredCapability: roleAdm.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE }],
+        requiredAdapters: [
+          { toolId: 'codex-cli', requiredCapability: roleAdm.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE },
+          ...vendorTools.map((tool) => ({
+            toolId: tool.toolId,
+            requiredCapability: roleAdm.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE,
+          })),
+        ],
       });
       assert.strictEqual(pmA.getRoleSplitState().enabled, true);
 
@@ -4586,6 +4646,42 @@ app.whenReady().then(async () => {
       assert.strictEqual(mMain.receipt.receiptId, 'dual-win-rcpt-1');
       assert.strictEqual(mLeader.receipt.receiptId, 'dual-win-rcpt-1');
 
+      // ⑥ R11-I4（I1R ②）：真实 Electron 双窗的 approvedSensitiveOps 四种输入。
+      // 缺省（undefined）≠ 空数组：与原确认不一致 → SENSITIVE_OP_UNAPPROVED；对象/字符串不是数组 → NON_ARRAY；
+      // 原样数组 → 只回放同一张回执，绝不再跑一次 apply。
+      const opsInputs = [
+        ['missing（缺省）', undefined, 'SENSITIVE_OP_UNAPPROVED', 'MISSING'],
+        ['object（对象）', { id: 'op-1' }, 'SENSITIVE_OP_UNAPPROVED', 'NON_ARRAY'],
+        ['string（字符串）', 'op-1', 'SENSITIVE_OP_UNAPPROVED', 'NON_ARRAY'],
+        ['array（数组）', ['op-1'], null, null],
+      ];
+      for (const [tag, value, expectCode, expectReason] of opsInputs) {
+        const label = tag;
+        const slug = tag.slice(0, tag.indexOf('（'));
+        const payload = {
+          scope: scopeMainA2,
+          mergeCardId: mergeStaged.mergeCard.mergeCardId,
+          mergeCardVersion: mergeStaged.mergeCard.mergeCardVersion,
+          requestId: `g2-ops-${slug}`,
+        };
+        if (value !== undefined) payload.approvedSensitiveOps = value;
+        const mainRes = await wc.executeJavaScript(`window.api.roleSplitApproveMerge(${JSON.stringify(payload)})`);
+        const leaderPayload = { ...payload, scope: scopeLeaderA2, requestId: `g2-ops-leader-${slug}` };
+        const leaderRes = await lwc.executeJavaScript(`window.leaderApi.roleSplitApproveMerge(${JSON.stringify(leaderPayload)})`);
+        for (const res of [mainRes, leaderRes]) {
+          if (expectCode) {
+            assert.strictEqual(res.ok, false, `${label} 必须拒：${JSON.stringify(res)}`);
+            assert.strictEqual(res.code, expectCode, `${label} 拒绝码不对：${JSON.stringify(res)}`);
+            if (expectReason) assert.strictEqual(res.reason, expectReason, `${label} reason 不对：${JSON.stringify(res)}`);
+          } else {
+            assert.strictEqual(res.ok, true, `${label} 必须回放成功：${JSON.stringify(res)}`);
+            assert.strictEqual(res.duplicate, true, `${label} 只能是回放，不许重新发布：${JSON.stringify(res)}`);
+            assert.strictEqual(res.receipt.receiptId, 'dual-win-rcpt-1', `${label} 回放的必须是同一张回执`);
+          }
+        }
+      }
+      assert.strictEqual(applyCalls, 1, '四种 approvedSensitiveOps 输入都不得再触发一次 apply');
+
       // 6b) R11-GF2 P1：批准按钮旁显示宿主复算的任务数/预估调用/调用上限/验收预留，
       //     点按钮批准的调用上限必须就是卡面那个数（1 任务与 64 任务两张卡各验一遍）。
       const budgetCard = async (tasks, expectEstimated, expectMax) => {
@@ -4615,7 +4711,8 @@ app.whenReady().then(async () => {
         return { prop, leaderText, memberText };
       };
 
-      const oneCard = await budgetCard([{ taskId: 'b1' }], 5, 7);
+      // 任务必须带可核实的写集，否则宿主分级为 needsCompletion（unverifiable-write-set）→ DISPATCH_NOT_ALLOWED，批准必然失败。
+      const oneCard = await budgetCard([{ taskId: 'b1', writes: ['a.js'] }], 5, 7);
       const displayedOne = Number((oneCard.leaderText.match(/调用上限 (\d+) 次/) || [])[1]);
       assert.strictEqual(displayedOne, 7, '1 任务卡面上限必须是宿主复算的 7');
       await lwc.executeJavaScript(`document.getElementById('leader-rolesplit-approve-btn').click()`);
@@ -4627,7 +4724,7 @@ app.whenReady().then(async () => {
       assert.strictEqual(oneApproved.budget.maxCalls, displayedOne, '实际批准上限必须等于卡面展示值');
       assert.strictEqual(oneApproved.approvalEcho.maxCalls, displayedOne, '批准回传的上限必须被宿主留档');
 
-      const manyTasks = Array.from({ length: 64 }, (_, i) => ({ taskId: `m${i + 1}` }));
+      const manyTasks = Array.from({ length: 64 }, (_, i) => ({ taskId: `m${i + 1}`, writes: ['a.js'] }));
       const bigCard = await budgetCard(manyTasks, 131, 195);
       const displayedBig = Number((bigCard.leaderText.match(/调用上限 (\d+) 次/) || [])[1]);
       assert.strictEqual(displayedBig, 195, '64 任务卡面上限必须是宿主复算的 195');
@@ -4741,7 +4838,7 @@ app.whenReady().then(async () => {
       const visPlan = await lwc.executeJavaScript(`window.leaderApi.roleSplitPropose(${JSON.stringify({
         scope: scopeLeaderA2,
         goal: 'GF3 卡面可见性',
-        tasks: [{ taskId: 'v1' }, { taskId: 'v2' }],
+        tasks: [{ taskId: 'v1', writes: ['a.js'] }, { taskId: 'v2', writes: ['b.js'] }],
         requestId: 'g3-vis-plan',
       })})`);
       assert.strictEqual(visPlan.ok, true, JSON.stringify(visPlan));
@@ -4788,7 +4885,7 @@ app.whenReady().then(async () => {
       const visPlan2 = await lwc.executeJavaScript(`window.leaderApi.roleSplitPropose(${JSON.stringify({
         scope: scopeLeaderA2,
         goal: 'GF3 成员窗可见性',
-        tasks: [{ taskId: 'w1' }],
+        tasks: [{ taskId: 'w1', writes: ['a.js'] }],
         requestId: 'g3-vis-plan-2',
       })})`);
       assert.strictEqual(visPlan2.ok, true, JSON.stringify(visPlan2));
@@ -4825,7 +4922,7 @@ app.whenReady().then(async () => {
       const replacedPlan = await lwc.executeJavaScript(`window.leaderApi.roleSplitPropose(${JSON.stringify({
         scope: scopeLeaderA2,
         goal: 'GF3 计划替换',
-        tasks: [{ taskId: 'x1' }],
+        tasks: [{ taskId: 'x1', writes: ['a.js'] }],
         requestId: 'g3-plan-replaced',
       })})`);
       assert.strictEqual(replacedPlan.ok, true, JSON.stringify(replacedPlan));
@@ -4870,6 +4967,43 @@ app.whenReady().then(async () => {
       })()`);
       assert.strictEqual(cardDisplayMutation.real, true, '真实实现里父容器必须可见');
       assert.strictEqual(cardDisplayMutation.mutated, false, '「父容器不显示分工卡」变异必须被同一条判据抓到（Electron 计数=1）');
+
+      // 6d) R11-I4F ①：出卡之后基线内容一变，批准必须作废（宿主的提案缓存键含基线树哈希），
+      // 且复核不过时一个认领号都不许发；把字节放回去以后同一张卡才能继续用。
+      const baselinePath = path.join(projA, 'a.js');
+      const baselineBefore = fs.readFileSync(baselinePath, 'utf8');
+      const driftPropose = await lwc.executeJavaScript(`window.leaderApi.roleSplitPropose(${JSON.stringify({
+        scope: scopeLeaderA2,
+        goal: '基线漂移',
+        tasks: [{ taskId: 'd1', writes: ['a.js'] }],
+        requestId: 'g2-baseline-drift',
+      })})`);
+      assert.strictEqual(driftPropose.ok, true, JSON.stringify(driftPropose));
+      const runsBefore = pmA.getRoleSplitState().planRuns.length;
+      fs.writeFileSync(baselinePath, `${baselineBefore}\n// 出卡后改基线\n`, 'utf8');
+      const driftApprove = await lwc.executeJavaScript(`window.leaderApi.roleSplitApprovePlan(${JSON.stringify({
+        scope: scopeLeaderA2,
+        planId: driftPropose.card.planId,
+        revision: driftPropose.card.revision,
+        expectedModeRevision: driftPropose.card.modeRevision,
+        maxCalls: driftPropose.card.budget.maxCalls,
+        requestId: 'g2-baseline-approve',
+      })})`);
+      assert.strictEqual(driftApprove.ok, false, JSON.stringify(driftApprove));
+      assert.strictEqual(driftApprove.reason, 'PROPOSAL_EVIDENCE_CHANGED', JSON.stringify(driftApprove));
+      assert.strictEqual(driftApprove.claimId, undefined, '复核不过不得发认领号');
+      assert.strictEqual(pmA.getRoleSplitState().planRuns.length, runsBefore, '复核不过不得占运行槽');
+      fs.writeFileSync(baselinePath, baselineBefore, 'utf8');
+      const driftRestored = await lwc.executeJavaScript(`window.leaderApi.roleSplitApprovePlan(${JSON.stringify({
+        scope: scopeLeaderA2,
+        planId: driftPropose.card.planId,
+        revision: driftPropose.card.revision,
+        expectedModeRevision: driftPropose.card.modeRevision,
+        maxCalls: driftPropose.card.budget.maxCalls,
+        requestId: 'g2-baseline-restored',
+      })})`);
+      assert.strictEqual(driftRestored.ok, true, `放回原字节后应能批：${JSON.stringify(driftRestored)}`);
+      fs.writeFileSync(baselinePath, baselineBefore, 'utf8');
 
 
       const coordEntry = pmA.getRoleSplitCoordinator();

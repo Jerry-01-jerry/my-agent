@@ -2085,6 +2085,180 @@ async function runRoleIntegrationTests(test) {
     }
   });
 
+  await test('R11-I4 日志版本不认时绝不进等待：项目锁被占仍直接 JOURNAL_VERSION_UNSUPPORTED（waited:false、零等待调用）', async () => {
+    const fx = makeProductionPublishFixture({ 'a.js': 'A0\n' }, { 'a.js': 'A1\n' });
+    // 日志里混进一条不受支持的格式版本记录：不迁移、不删除，只交老板。
+    fs.appendFileSync(
+      fx.paths.journalPath,
+      `${JSON.stringify({ version: 1, revision: 0, updatedAt: Date.now(), key: 'other-entry', phase: 'completed' })}\n`
+    );
+    let waitCalls = 0;
+    const coordinator = Object.create(fx.coordinator);
+    coordinator.waitForCompletion = async () => {
+      waitCalls += 1;
+      return null;
+    };
+    const lockManager = { acquire: () => ({ ok: false, error: 'PROJECT_LOCKED', detail: '项目正在运行' }) };
+
+    const res = await rolePublishHost.executeProductionPublish({
+      binding: fx.binding,
+      coordinator,
+      mergeCard: fx.mergeCard,
+      mergeReceipt: fx.mergeReceipt,
+      frozen: fx.frozen,
+      gateResult: fx.gateResult,
+      backupBaseDir: fx.backupBaseDir,
+      lockManager,
+    });
+    assert.equal(res.ok, false, JSON.stringify(res));
+    assert.equal(res.code, integration.BLOCKER.JOURNAL_VERSION_UNSUPPORTED);
+    assert.equal(res.waited, false, '日志版本不认时本窗一格都不许等');
+    assert.equal(res.published, false);
+    assert.equal(waitCalls, 0, '日志版本不认时绝不许调 waitForCompletion');
+    assert.ok(Array.isArray(res.unsupportedRecords) && res.unsupportedRecords.length >= 1, JSON.stringify(res.unsupportedRecords));
+
+    // 反例：日志健康时同样「项目锁被占」必须还能走等待/回执，守卫不许误伤。
+    const healthy = makeProductionPublishFixture({ 'b.js': 'B0\n' }, { 'b.js': 'B1\n' });
+    const first = await rolePublishHost.executeProductionPublish({
+      binding: healthy.binding,
+      coordinator: healthy.coordinator,
+      mergeCard: healthy.mergeCard,
+      mergeReceipt: healthy.mergeReceipt,
+      frozen: healthy.frozen,
+      gateResult: healthy.gateResult,
+      backupBaseDir: healthy.backupBaseDir,
+    });
+    assert.equal(first.ok, true, JSON.stringify(first));
+    const dup = await rolePublishHost.executeProductionPublish({
+      binding: healthy.binding,
+      coordinator: healthy.coordinator,
+      mergeCard: healthy.mergeCard,
+      mergeReceipt: healthy.mergeReceipt,
+      frozen: healthy.frozen,
+      gateResult: healthy.gateResult,
+      backupBaseDir: healthy.backupBaseDir,
+      lockManager: { acquire: () => ({ ok: false, error: 'PROJECT_LOCKED', detail: '项目正在运行' }) },
+    });
+    assert.equal(dup.ok, true, JSON.stringify(dup));
+    assert.equal(dup.duplicate, true, '日志健康时锁被占仍要能拿回已完成的回执');
+  });
+
+  // R11-I4（I3FR ①）：第二窗回读分支的两条负例——真实 lockManager 被别人占着时，
+  // 同键记录**没做成**（还停在 applying）就只能是 PROJECT_LOCKED；同键「看上去做完了」
+  // 但记录格式不受支持，就更不能把它当回执交出去。
+  await test('R11-I4 第二窗回读负例①：同键停在 applying → PROJECT_LOCKED 且不返回任何回执', async () => {
+    const fx = makeProductionPublishFixture({ 'a.js': 'A0\n' }, { 'a.js': 'A1\n' });
+    const realLockManager = filesApi.createProjectLockManager({ lockDir: tempDir('r11i4-lock-a-') });
+    const coord = roleRun.createBindingPublishCoordinator({
+      dataDir: fx.dataDir, binding: fx.binding, waitMs: 60, waitIntervalMs: 10,
+    }).coordinator;
+    coord.journal.begin({
+      key: fx.mergeCard.publishKey,
+      baselineTreeHash: fx.mergeCard.baselineTreeHash,
+      finalTreeHash: fx.mergeCard.finalTreeHash,
+      ops: fx.mergeCard.ops,
+    });
+    const hold = realLockManager.acquire(fx.binding, { owner: 'other-run', kind: 'run' });
+    assert.equal(hold.ok, true, JSON.stringify(hold));
+    try {
+      const res = await rolePublishHost.executeProductionPublish({
+        binding: fx.binding,
+        coordinator: coord,
+        mergeCard: fx.mergeCard,
+        mergeReceipt: fx.mergeReceipt,
+        frozen: fx.frozen,
+        gateResult: fx.gateResult,
+        backupBaseDir: fx.backupBaseDir,
+        lockManager: realLockManager,
+      });
+      assert.equal(res.ok, false, JSON.stringify(res));
+      assert.equal(res.code, 'PROJECT_LOCKED');
+      assert.equal(res.published, false);
+      assert.equal(res.receipt, undefined, '同键还在 applying 时绝不能把半成品当回执交给第二窗');
+    } finally {
+      hold.release();
+    }
+    assert.equal(readRel(fx.binding.realPath, 'a.js'), 'A0\n', '被拒的第二窗不得写任何字节');
+  });
+
+  await test('R11-I4 第二窗回读负例②：同键伪造 completed 但记录格式是 1 → JOURNAL_VERSION_UNSUPPORTED 且不给那张回执', async () => {
+    const fx = makeProductionPublishFixture({ 'b.js': 'B0\n' }, { 'b.js': 'B1\n' });
+    const realLockManager = filesApi.createProjectLockManager({ lockDir: tempDir('r11i4-lock-b-') });
+    const made = roleRun.createBindingPublishCoordinator({
+      dataDir: fx.dataDir, binding: fx.binding, waitMs: 60, waitIntervalMs: 10,
+    });
+    const coord = made.coordinator;
+    fs.appendFileSync(made.journalPath, `${JSON.stringify({
+      version: 1,
+      journalFormatVersion: 1,
+      revision: 0,
+      updatedAt: Date.now(),
+      key: fx.mergeCard.publishKey,
+      phase: 'completed',
+      receipt: { receiptId: 'forged-rcpt-i4' },
+    })}\n`);
+    const hold = realLockManager.acquire(fx.binding, { owner: 'other-run', kind: 'run' });
+    assert.equal(hold.ok, true, JSON.stringify(hold));
+    try {
+      const res = await rolePublishHost.executeProductionPublish({
+        binding: fx.binding,
+        coordinator: coord,
+        mergeCard: fx.mergeCard,
+        mergeReceipt: fx.mergeReceipt,
+        frozen: fx.frozen,
+        gateResult: fx.gateResult,
+        backupBaseDir: fx.backupBaseDir,
+        lockManager: realLockManager,
+      });
+      assert.equal(res.ok, false, JSON.stringify(res));
+      assert.equal(res.code, integration.BLOCKER.JOURNAL_VERSION_UNSUPPORTED);
+      assert.equal(res.receipt, undefined, '格式不认的 completed 记录绝不是回执');
+      assert.equal(res.published, false);
+    } finally {
+      hold.release();
+    }
+    assert.equal(readRel(fx.binding.realPath, 'b.js'), 'B0\n', '被拒的第二窗不得写任何字节');
+  });
+
+  await test('R11-I4F 第二窗回读负例③：同键已 aborted → 不给回执、不写盘，且要求先把现场收拾干净', async () => {
+    const fx = makeProductionPublishFixture({ 'c.js': 'C0\n' }, { 'c.js': 'C1\n' });
+    const realLockManager = filesApi.createProjectLockManager({ lockDir: tempDir('r11i4-lock-c-') });
+    const made = roleRun.createBindingPublishCoordinator({
+      dataDir: fx.dataDir, binding: fx.binding, waitMs: 60, waitIntervalMs: 10,
+    });
+    const coord = made.coordinator;
+    coord.journal.begin({
+      key: fx.mergeCard.publishKey,
+      baselineTreeHash: fx.mergeCard.baselineTreeHash,
+      finalTreeHash: fx.mergeCard.finalTreeHash,
+      ops: fx.mergeCard.ops,
+    });
+    coord.journal.abort({ key: fx.mergeCard.publishKey, reason: 'EXTERNAL_EDIT_CONFLICT', detail: '外部编辑' });
+    const hold = realLockManager.acquire(fx.binding, { owner: 'other-run', kind: 'run' });
+    assert.equal(hold.ok, true, JSON.stringify(hold));
+    let res = null;
+    try {
+      res = await rolePublishHost.executeProductionPublish({
+        binding: fx.binding,
+        coordinator: coord,
+        mergeCard: fx.mergeCard,
+        mergeReceipt: fx.mergeReceipt,
+        frozen: fx.frozen,
+        gateResult: fx.gateResult,
+        backupBaseDir: fx.backupBaseDir,
+        lockManager: realLockManager,
+      });
+    } finally {
+      hold.release();
+    }
+    assert.equal(res.ok, false, JSON.stringify(res));
+    assert.equal(res.published, false);
+    assert.equal(res.receipt, undefined, 'aborted 的记录绝不能当成回执交给第二窗');
+    assert.notEqual(res.code, 'PUBLISH_IN_PROGRESS', '已经 aborted 不是「还在跑」，不能报成等进行中');
+    assert.equal(res.code, 'PROJECT_LOCKED', '锁还被占着就是 PROJECT_LOCKED，不给一半的结论');
+    assert.equal(readRel(fx.binding.realPath, 'c.js'), 'C0\n', 'aborted 之后第二窗不得写任何字节');
+  });
+
   await test('R11-I3 多绑定启动宿主：RECOVERY_PENDING 写闸门、覆盖非当前与已归档群、物理去重、坏绑定不阻塞健康绑定、孤立 journal 上报', async () => {
     const dataDir = tempDir('r11i3-host-data-');
     const backupBaseDir = tempDir('r11i3-host-backup-');

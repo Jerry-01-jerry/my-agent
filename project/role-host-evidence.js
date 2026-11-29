@@ -16,7 +16,11 @@
  */
 
 const crypto = require('node:crypto');
-const { classifyProjectPlan } = require('./role-plan');
+const fs = require('node:fs');
+const path = require('node:path');
+const roleDeps = require('./role-dependencies');
+const rolePlan = require('./role-plan');
+const { classifyProjectPlan } = rolePlan;
 const {
   makeVendorRegistry,
   resolveVendor,
@@ -24,7 +28,25 @@ const {
 } = require('./role-tests');
 const { verifySelectedAdapters } = require('./role-admission');
 
-const ROLE_HOST_EVIDENCE_VERSION = 'r11-i1.2';
+// R11-I4：toolId 显式无效值不再静默回退、选角必须落到已实装适配器、回显必须来自宿主
+// 自己构造的传输元数据（不再认写手正文里的 response.echo）。
+const ROLE_HOST_EVIDENCE_VERSION = 'r11-i4.1';
+
+// 宿主传输凭证的私有标记：只有本模块 createHostEchoTransport 造出来的对象带它。
+// 写手正文（JSON/IPC 文本）解析出来的普通对象不可能有这个 symbol，冒充不了。
+const HOST_TRANSPORT_TOKEN = Symbol('role-split-host-transport');
+const HOST_TRANSPORT_FIELDS = Object.freeze([
+  'callId',
+  'sessionId',
+  'stageId',
+  'treeHash',
+  'model',
+  'toolId',
+  'family',
+  'adapterId',
+  'recordedAt',
+  'nonce',
+]);
 
 // 宿主证据里不允许出现「结论型」字段：这些只能由宿主分类器/选角器算出来。
 const FORBIDDEN_PROPOSAL_FIELDS = Object.freeze([
@@ -72,7 +94,12 @@ const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 function findForbiddenTaskField(tasks, { maxDepth = 6 } = {}) {
   if (!Array.isArray(tasks)) return null;
   const walk = (node, path, depth) => {
-    if (depth > maxDepth) return null;
+    // R11-I1G ②：到上限还往下有容器，不能当「没有命中」——否则第 7 层可以夹带
+    // 厂商/分级字段穿过入口。超限即报 limitExceeded，由调用方拒出卡。
+    if (depth > maxDepth) {
+      if (Array.isArray(node) || isPlainRecord(node)) return { limitExceeded: true, path };
+      return null;
+    }
     if (Array.isArray(node)) {
       for (let i = 0; i < node.length; i += 1) {
         const hit = walk(node[i], `${path}[${i}]`, depth + 1);
@@ -378,6 +405,198 @@ function normalizeCatalogEntries(catalogs) {
 }
 
 /**
+/**
+ * R11-I4（I1R ①）：toolId 的「缺失」和「显式无效值」不是一件事。
+ * - 字段没有（或 undefined）：允许按模型匹配，这是旧形状（只写 model 的选角）。
+ * - 字段显式写了空串 / 纯空白 / null / 数字 / 对象：这是**给了错的证据**，必须
+ *   INVALID_HOST_EVIDENCE 拒绝。过去统一归一成空值再回退按模型查，等于「写错的工具名
+ *   自动变成另一个已实装工具」，缺口就这样被静默吸收了。
+ */
+function readOptionalToolId(source, { roleId = null, group = null } = {}) {
+  if (!isPlainRecord(source)) {
+    return fail('INVALID_HOST_EVIDENCE', '选角成员必须是对象。', { roleId, group });
+  }
+  // R11-I4F ③：只有**字段真不存在**才算「没写」。自有 toolId:undefined 是显式给了个空值
+  // （JSON 里能出现，渲染端也能拼出来），按显式无效拒，不再静默回退按模型匹配。
+  if (!Object.hasOwn(source, 'toolId')) {
+    return { ok: true, present: false, value: '' };
+  }
+  const raw = source.toolId;
+  if (typeof raw !== 'string' || !raw.trim()) {
+    // R11-I4（I1GR ①）：写了 toolId 字段就必须是「非空字符串工具名」；空串/纯空白/数字/null
+    // 是**显式无效值**，不是「没写」，一律按「点名的工具不存在」拒，绝不回退按模型匹配。
+    return fail(
+      'ADAPTER_NOT_INSTALLED',
+      `选角成员 ${roleId || '(未署名)'} 的 toolId 是显式无效值（${raw === null ? 'null' : typeof raw}），缺字段才允许按模型匹配。`,
+      {
+        reason: 'ADAPTER_TOOL_INVALID',
+        roleId,
+        group,
+        toolIdType: raw === null ? 'null' : typeof raw,
+        toolIdValue: typeof raw === 'string' ? raw : null,
+      }
+    );
+  }
+  return { ok: true, present: true, value: raw.trim() };
+}
+
+/**
+ * R11-I4（I1R ②）：选角与「实装/已准入适配器」必须绑在一起看。
+ * 过去两条证据都在卡上存在，但没人要求它们指同一批工具：选角可以是一套 vendorSelection，
+ * 适配器证据是另一批已装工具，两份「都 ok」拼起来并不证明「被批准的人选跑的正是已准入的工具」。
+ * 这里逐成员对上：优先用 modelSelection 复验过的 selected 明细（roleId+group），
+ * 没有明细时退回「toolId 必须在 admittedToolIds 里」。
+ */
+function bindSelectionToAdapterEvidence({ selection, adapterEvidence } = {}) {
+  if (!isPlainRecord(selection)) {
+    return fail('INVALID_HOST_EVIDENCE', '绑定选角与适配器证据需要选角对象。', { missing: ['selection'] });
+  }
+  if (!isPlainRecord(adapterEvidence)) {
+    return fail('INVALID_HOST_EVIDENCE', '绑定选角与适配器证据需要适配器证据对象。', { missing: ['adapterEvidence'] });
+  }
+  const verified = isPlainRecord(adapterEvidence.verifiedAdapters) ? adapterEvidence.verifiedAdapters : null;
+  if (!verified) {
+    return fail('INVALID_HOST_EVIDENCE', '适配器证据缺少已实装清单，无法与选角绑定。', { reason: 'ADAPTER_EVIDENCE_INCOMPLETE' });
+  }
+  const admitted = new Set(Object.keys(verified));
+  const selected = Array.isArray(adapterEvidence.selected) ? adapterEvidence.selected : [];
+  const bound = [];
+  const missing = [];
+  for (const group of ['writers', 'testers', 'reviewers', 'contributors']) {
+    const parties = Array.isArray(selection[group]) ? selection[group] : [];
+    for (const party of parties) {
+      const roleId = party && typeof party.roleId === 'string' ? party.roleId : null;
+      const family = party && typeof party.family === 'string' ? party.family : null;
+      const detail = selected.find((item) => item && item.roleId === roleId && item.group === group) || null;
+      if (detail) {
+        if (family && detail.family !== family) {
+          return fail(
+            'SELECTION_ADAPTER_MISMATCH',
+            `选角里 ${roleId} 的家族是 ${family}，适配器证据复验的是 ${detail.family}。`,
+            { reason: 'SELECTION_FAMILY_MISMATCH', roleId, group, selectionFamily: family, adapterFamily: detail.family }
+          );
+        }
+        const namedToolId = party && typeof party.toolId === 'string' && party.toolId.trim() ? party.toolId.trim() : null;
+        // R11-I4F ③：同家族不等于同一件工具。选角点名了 tool-A、实装证据复验的是 tool-B，
+        // 过去家族一致就放行；现在点名与实装必须逐字相等。
+        if (namedToolId && namedToolId !== detail.toolId) {
+          return fail(
+            'SELECTION_ADAPTER_MISMATCH',
+            `选角里 ${roleId} 点名的工具是 ${namedToolId}，适配器证据复验的是 ${detail.toolId}。`,
+            { reason: 'SELECTION_TOOL_MISMATCH', roleId, group, selectionToolId: namedToolId, adapterToolId: detail.toolId }
+          );
+        }
+        if (!admitted.has(detail.toolId)) {
+          return fail(
+            'SELECTION_ADAPTER_MISMATCH',
+            `选角里 ${roleId} 对应的工具 ${detail.toolId} 不在已实装清单里。`,
+            { reason: 'SELECTION_TOOL_NOT_ADMITTED', roleId, group, toolId: detail.toolId }
+          );
+        }
+        bound.push({ roleId, group, toolId: detail.toolId, family: detail.family, model: detail.model ?? null });
+        continue;
+      }
+      const toolId = party && typeof party.toolId === 'string' && party.toolId.trim() ? party.toolId.trim() : null;
+      if (!toolId || !admitted.has(toolId)) {
+        missing.push({ roleId, group, toolId });
+        continue;
+      }
+      bound.push({ roleId, group, toolId, family, model: null });
+    }
+  }
+  if (missing.length > 0) {
+    return fail(
+      'SELECTION_ADAPTER_UNBOUND',
+      '选角成员没有对应的已实装/已准入适配器，选角与适配器证据不能分开成立。',
+      { reason: 'SELECTION_ADAPTER_UNBOUND', missing, admittedToolIds: [...admitted].sort() }
+    );
+  }
+  return {
+    ok: true,
+    bound,
+    bindingFingerprint: fingerprintOf(bound.map((item) => [item.group, item.roleId, item.toolId, item.family, item.model])),
+  };
+}
+
+/**
+ * R11-I4（I1R ③）：回显凭证。宿主在真实调用返回后，用**自己**看到的传输元数据造一份
+ * 凭证；复验只认这份带私有 symbol 的凭证，不再认写手正文里自称 adapter-response 的 echo。
+ * 凭证里的调用五元组必须与本次调用记录逐项相等，换一次调用就不能复用。
+ */
+function createHostEchoTransport(meta = {}) {
+  if (!isPlainRecord(meta)) return fail('INVALID_HOST_EVIDENCE', '传输元数据必须是对象。');
+  const out = {};
+  const missing = [];
+  for (const field of ['callId', 'sessionId', 'stageId', 'treeHash', 'model']) {
+    const checked = nonEmptyString(meta[field], field);
+    if (!checked.ok) {
+      missing.push(field);
+      continue;
+    }
+    out[field] = checked.value;
+  }
+  if (missing.length > 0) {
+    return fail('INVALID_HOST_EVIDENCE', `传输元数据缺少 ${missing.join('、')}，无法把回显绑到本次调用。`, {
+      reason: 'TRANSPORT_FIELD_MISSING',
+      missing,
+    });
+  }
+  const optional = (field) => (typeof meta[field] === 'string' && meta[field].trim() ? meta[field].trim() : null);
+  out.toolId = optional('toolId');
+  out.family = optional('family');
+  out.adapterId = optional('adapterId');
+  out.recordedAt = Number.isFinite(meta.recordedAt) ? meta.recordedAt : null;
+  out.nonce = optional('nonce') || crypto.randomBytes(8).toString('hex');
+  Object.defineProperty(out, HOST_TRANSPORT_TOKEN, {
+    value: HOST_TRANSPORT_TOKEN,
+    enumerable: false,
+    writable: false,
+    configurable: false,
+  });
+  Object.freeze(out);
+  return {
+    ok: true,
+    transport: out,
+    transportFingerprint: fingerprintOf(HOST_TRANSPORT_FIELDS.map((field) => [field, out[field] === undefined ? null : out[field]])),
+  };
+}
+
+function isHostEchoTransport(value) {
+  return Boolean(
+    value
+    && typeof value === 'object'
+    && !Array.isArray(value)
+    && value[HOST_TRANSPORT_TOKEN] === HOST_TRANSPORT_TOKEN
+  );
+}
+
+/**
+ * 宿主侧凭证台账：一次真实调用记一条，复验按 callId 取回。
+ * 没有记录的 callId 一律当「没有凭证」，绝不凭 response 自称补一份。
+ */
+function createHostTransportRegistry() {
+  const byCallId = new Map();
+  return {
+    record(meta) {
+      const made = createHostEchoTransport(meta);
+      if (!made.ok) return made;
+      byCallId.set(made.transport.callId, made.transport);
+      return made;
+    },
+    get(callId) {
+      if (typeof callId !== 'string') return null;
+      return byCallId.get(callId) || null;
+    },
+    has(callId) {
+      return typeof callId === 'string' && byCallId.has(callId);
+    },
+    size() {
+      return byCallId.size;
+    },
+  };
+}
+
+/**
  * 适配器证据：准入注册表（版本/能力/验收指纹）+ 目录（模型家族）+ 点名的选角。
  * 目录里没有的选角成员、家族对不上、版本/能力/指纹失配，全部拒绝。
  */
@@ -414,9 +633,25 @@ function verifyAdapterEvidence({
         if (!isPlainRecord(party) || typeof party.roleId !== 'string' || !party.roleId.trim()) {
           return fail('INVALID_HOST_EVIDENCE', '选角成员必须写明 roleId。', { group });
         }
-        const toolId = typeof party.toolId === 'string' ? party.toolId.trim() : '';
+        const toolIdRead = readOptionalToolId(party, { roleId: party.roleId, group });
+        if (!toolIdRead.ok) return toolIdRead;
+        const toolId = toolIdRead.present ? toolIdRead.value : '';
         const model = typeof party.model === 'string' ? party.model.trim() : '';
-        const entry = (toolId && byToolId.get(toolId)) || (model && byModel.get(model)) || null;
+        // R11-I1G ③：写了 toolId 就只按 toolId 精确查。查不到 = 该工具没有实装证据，
+        // 不许拿模型回退命中另一个已装工具（否则 absent-cli + codex 的模型就能冒充）。
+        let entry = null;
+        if (toolId) {
+          entry = byToolId.get(toolId) || null;
+          if (!entry) {
+            return fail(
+              'ADAPTER_NOT_INSTALLED',
+              `选角成员 ${party.roleId} 点名的工具 ${toolId} 没有实装/目录证据，不能用模型回退。`,
+              { roleId: party.roleId, group, toolId, model: model || null, reason: 'ADAPTER_TOOL_NOT_FOUND' }
+            );
+          }
+        } else {
+          entry = (model && byModel.get(model)) || null;
+        }
         if (!entry) {
           return fail(
             'ADAPTER_NOT_INSTALLED',
@@ -461,6 +696,8 @@ function verifyAdapterEvidence({
     ok: true,
     verifiedAdapters: verified.verifiedAdapters,
     checkedAdapters: verified.checkedAdapters,
+    // R11-I4：把「每个选角成员落在哪个工具」的明细一并交出去，供 bindSelectionToAdapterEvidence 逐项比对。
+    selected,
     adapterEvidenceFingerprint,
   };
 }
@@ -517,6 +754,66 @@ function mergeContributors(approved, received) {
  * call 记录绑定角色、会话、调用 ID、阶段与树；选角用批准名单 + 已接收贡献者重算，
  * 实际模型经厂商注册表解析出家族，再与批准人选的家族/厂商逐项比对。
  */
+/**
+ * 把宿主传输凭证解析成本次调用的回显。没有凭证时：
+ * - requireHostTransport=true → 直接拒（宿主已切到严格模式，正文自称不作数）；
+ * - 否则返回 echo:null，交给上层走旧的「正文回显」分支（兼容旧调用点）。
+ * 有凭证时凭证就是唯一事实来源；正文回显只用来发现矛盾。
+ */
+function resolveEchoFromTransport({ transport = null, bound, requireHostTransport = false } = {}) {
+  if (transport === null || transport === undefined) {
+    if (requireHostTransport) {
+      return fail('UNKNOWN_VENDOR', '本次调用没有宿主传输凭证，写手正文自称的回显不能作为实际模型证据。', {
+        reason: 'ECHO_TRANSPORT_MISSING',
+        callId: bound.callId,
+      });
+    }
+    return { ok: true, echo: null, transportFingerprint: null };
+  }
+  if (!isHostEchoTransport(transport)) {
+    return fail('UNKNOWN_VENDOR', '回显凭证不是宿主构造的对象（缺私有标记），不能作为实际模型证据。', {
+      reason: 'ECHO_TRANSPORT_UNTRUSTED',
+      callId: bound.callId,
+    });
+  }
+  for (const field of ['callId', 'sessionId', 'stageId', 'treeHash']) {
+    if (transport[field] !== bound[field]) {
+      return fail('ECHO_CONTEXT_MISMATCH', `回显凭证不属于本次调用（${field} 不符）。`, {
+        reason: 'TRANSPORT_CALL_MISMATCH',
+        field,
+        expected: bound[field] ?? null,
+        actual: transport[field] ?? null,
+      });
+    }
+  }
+  if (bound.toolId !== undefined && bound.toolId !== null
+    && transport.toolId !== null && transport.toolId !== bound.toolId) {
+    return fail('ECHO_CONTEXT_MISMATCH', '回显凭证里的工具与宿主调用记录不一致。', {
+      reason: 'TOOL_MISMATCH', expectedToolId: bound.toolId ?? null, actualToolId: transport.toolId,
+    });
+  }
+  return {
+    ok: true,
+    echo: {
+      source: ECHO_SOURCE_ADAPTER,
+      model: transport.model,
+      toolId: transport.toolId,
+      family: transport.family,
+    },
+    transportFingerprint: fingerprintOf([
+      transport.callId,
+      transport.sessionId,
+      transport.stageId,
+      transport.treeHash,
+      transport.model,
+      transport.toolId,
+      transport.family,
+      transport.adapterId,
+      transport.nonce,
+    ]),
+  };
+}
+
 function verifyActualEcho({
   approval,
   registryEntries,
@@ -524,6 +821,10 @@ function verifyActualEcho({
   response,
   receivedContributors = [],
   expect = null,
+  transport = null,
+  // R11-I4F ⑤：默认严格——正文自称的回显不许当证据。确需兼容旧调用点（还没有宿主传输
+  // 元数据的接线）必须显式写 requireHostTransport:false，不能靠「不传就宽松」蒙过去。
+  requireHostTransport = true,
 } = {}) {
   const callCheck = normalizeCall(call);
   if (!callCheck.ok) return callCheck;
@@ -546,7 +847,7 @@ function verifyActualEcho({
     }
   }
 
-  const echo = isPlainRecord(response) && Object.hasOwn(response, 'echo') && isPlainRecord(response.echo)
+  const claimedEcho = isPlainRecord(response) && Object.hasOwn(response, 'echo') && isPlainRecord(response.echo)
     ? response.echo
     : null;
   // 适配器旧形状（qoder-writer.js parseQoderWriterOutput）：actualModel 直接等于 requestedModel，
@@ -556,6 +857,13 @@ function verifyActualEcho({
     && bound.requestedModel !== undefined
     && response.actualModel === bound.requestedModel
   );
+
+  // R11-I4（I1R ③）：回显只认宿主传输凭证。response 是写手可影响的数据，正文里自称
+  // source:'adapter-response' 的对象过去能直接过验；现在必须先有宿主凭证，凭证再与正文
+  // 逐项对照，有矛盾一律拒（矛盾本身就说明其中一份在编）。
+  const transportCheck = resolveEchoFromTransport({ transport, bound, requireHostTransport });
+  if (!transportCheck.ok) return transportCheck;
+  const echo = transportCheck.echo || claimedEcho;
   if (!echo) {
     if (backfilled) {
       return fail('UNKNOWN_VENDOR', '适配器只回填了请求模型，没有可信回显，不能证明实际模型。', { reason: 'ECHO_BACKFILLED' });
@@ -572,6 +880,27 @@ function verifyActualEcho({
   const model = typeof echo.model === 'string' ? echo.model.trim() : '';
   if (!model) {
     return fail('UNKNOWN_VENDOR', '适配器回显缺少实际模型。', { reason: 'ECHO_MODEL_MISSING' });
+  }
+  // 凭证与正文自称矛盾：两份证据不可能都对，一律拒（不挑一份信的）。
+  if (transportCheck.echo && claimedEcho) {
+    const claimedModel = typeof claimedEcho.model === 'string' ? claimedEcho.model.trim() : '';
+    if (claimedModel && claimedModel !== model) {
+      return fail('ECHO_CONTEXT_MISMATCH', `写手正文自称模型 ${claimedModel}，宿主凭证是 ${model}。`, {
+        reason: 'TRANSPORT_CONFLICT',
+        field: 'model',
+        claimedModel,
+        hostModel: model,
+      });
+    }
+    const claimedToolId = typeof claimedEcho.toolId === 'string' && claimedEcho.toolId.trim() ? claimedEcho.toolId.trim() : null;
+    if (claimedToolId && transportCheck.echo.toolId && claimedToolId !== transportCheck.echo.toolId) {
+      return fail('ECHO_CONTEXT_MISMATCH', '写手正文自称的工具与宿主凭证不一致。', {
+        reason: 'TRANSPORT_CONFLICT',
+        field: 'toolId',
+        claimedToolId,
+        hostToolId: transportCheck.echo.toolId,
+      });
+    }
   }
   const toolId = typeof echo.toolId === 'string' && echo.toolId.trim() ? echo.toolId.trim() : null;
   if (toolId && bound.toolId !== undefined && bound.toolId !== toolId) {
@@ -658,20 +987,308 @@ function verifyActualEchoBatch({ calls = [], ...rest } = {}) {
     if (!isPlainRecord(item)) {
       return fail('ECHO_CALL_INVALID', `第 ${index} 个复验项不是对象。`, { index });
     }
-    const result = verifyActualEcho({ ...rest, call: item.call, response: item.response });
+    // R11-I4F ⑤：批量必须按每项读自己的凭证。过去 rest.transport 只认入口那一个，
+    // 两张单验都能过的真凭证放进来反而报 ECHO_TRANSPORT_MISSING。
+    const itemTransport = Object.hasOwn(item, 'transport') ? item.transport : rest.transport;
+    const result = verifyActualEcho({ ...rest, call: item.call, response: item.response, transport: itemTransport });
     if (!result.ok) return { ...result, index, callId: item.call && item.call.callId ? item.call.callId : null };
     verified.push(result);
   }
   return { ok: true, verified, echoFingerprint: fingerprintOf(verified.map((item) => item.echoFingerprint)) };
 }
 
+// ── R11-I4：宿主可信提案证据的生产构造 ─────────────────────────────────
+// R11-I4：宿主可信提案证据的**生产**构造器。
+//
+// 职责（I1 只做了「证据进来之后怎么验」，这里补「证据从哪来」）：
+// ① 基线文件清单与逐文件 SHA-256 一律从绑定的真实项目目录现扫，不信任何来自渲染进程或写手的清单；
+// ② 依赖图用 C1 的 buildDependencyGraph 在真实根目录上现建，入口取真实源文件；
+// ③ 模块归属用真实的 Node 适配器（顶层目录 + 根级源码）判定，未归属路径如实标成不可验证；
+// ④ 测试指纹只认项目 package.json 里的脚本，项目没登记测试就如实报「不可验证」而不是编一个；
+// ⑤ 分级只调 classifyProjectPlan 用同一批证据现算，宿主不给任何「先放行再补证据」的口子。
+
+const HOST_PROPOSAL_VERSION = 'r11-i4.1';
+// R11-I4：宿主侧「证据从哪来」的构造器（原 project/role-host-proposal.js，按看板文件清单并回本模块）。
+const HOST_PROPOSAL_MAX_FILES = 600;
+const HOST_PROPOSAL_HOST_PROPOSAL_SKIP_DIRS = new Set([
+  '.git', '.hg', '.svn', 'node_modules', '.cache', 'dist', 'build', 'out',
+  'coverage', '.next', '.nuxt', '.turbo', '.venv', 'vendor',
+]);
+const HOST_PROPOSAL_HOST_PROPOSAL_SOURCE_EXTENSIONS = new Set(['.js', '.cjs', '.mjs', '.jsx', '.ts', '.tsx']);
+const HOST_PROPOSAL_SKIP_DIRS = new Set([
+  '.git', '.hg', '.svn', 'node_modules', '.cache', 'dist', 'build', 'out',
+  'coverage', '.next', '.nuxt', '.turbo', '.venv', 'vendor',
+]);
+const HOST_PROPOSAL_SOURCE_EXTENSIONS = new Set(['.js', '.cjs', '.mjs', '.jsx', '.ts', '.tsx']);
+
+function sha256Bytes(buf) {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+// 真实目录扫描：只走普通文件，符号链接不跟（防止拿链接把项目外的文件塞进基线）。
+function walkProjectFiles(root, { maxFiles = HOST_PROPOSAL_MAX_FILES } = {}) {
+  const out = [];
+  const stack = [''];
+  let truncated = false;
+  while (stack.length > 0) {
+    const rel = stack.pop();
+    const abs = rel ? path.join(root, rel) : root;
+    let entries;
+    try {
+      entries = fs.readdirSync(abs, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const entry of entries) {
+      const childRel = rel ? `${rel}/${entry.name}` : entry.name;
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) {
+        if (HOST_PROPOSAL_SKIP_DIRS.has(entry.name)) continue;
+        if (entry.name.startsWith('.') && entry.name !== '.github') continue;
+        stack.push(childRel);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      if (out.length >= maxFiles) {
+        truncated = true;
+        continue;
+      }
+      out.push(childRel);
+    }
+  }
+  out.sort();
+  return { files: out, truncated };
+}
+
+function isSourceFile(relPath) {
+  return HOST_PROPOSAL_SOURCE_EXTENSIONS.has(path.posix.extname(relPath).toLowerCase());
+}
+
+// 模块划分：顶层目录各自一个模块，根级源码归 mod:root。归属规则明确，未归属才算不可验证。
+function buildModules(files) {
+  const dirs = new Set();
+  let hasRootSources = false;
+  for (const rel of files) {
+    if (!isSourceFile(rel)) continue;
+    const idx = rel.indexOf('/');
+    if (idx > 0) dirs.add(rel.slice(0, idx));
+    else hasRootSources = true;
+  }
+  const modules = [...dirs].sort().map((dir) => ({ id: `mod:${dir}`, dir, kind: 'lib', entries: [] }));
+  if (hasRootSources) modules.push({ id: 'mod:root', kind: 'lib', entries: [] });
+  return modules;
+}
+
+function createHostAdapter(files) {
+  const modules = buildModules(files);
+  return rolePlan.createDefaultNodeAdapter({
+    modules,
+    supported: true,
+    supportsFileListing: true,
+    supportsEntryRecognition: true,
+    supportsTestExecution: true,
+    riskVerifiable: true,
+    resolveModule: (relPath) => {
+      const idx = relPath.indexOf('/');
+      if (idx <= 0) return { id: 'mod:root', kind: 'lib', isNewPrivateSubdir: false };
+      const top = relPath.slice(0, idx);
+      return { id: `mod:${top}`, kind: 'lib', isNewPrivateSubdir: false };
+    },
+  });
+}
+
+// 测试指纹：只认项目自己的 package.json scripts。没有就是没有，绝不替项目编一个命令。
+function readTestFingerprint(root) {
+  const pkgPath = path.join(root, 'package.json');
+  let raw;
+  try {
+    raw = fs.readFileSync(pkgPath, 'utf8');
+  } catch {
+    return { supportedCommand: false, command: '', fingerprint: null, source: 'package.json', reason: 'PACKAGE_JSON_MISSING' };
+  }
+  let pkg;
+  try {
+    pkg = JSON.parse(raw);
+  } catch {
+    return { supportedCommand: false, command: '', fingerprint: null, source: 'package.json', reason: 'PACKAGE_JSON_UNPARSABLE' };
+  }
+  const scripts = isPlainRecord(pkg && pkg.scripts) ? pkg.scripts : {};
+  const command = typeof scripts.test === 'string' ? scripts.test.trim() : '';
+  if (!command) {
+    return { supportedCommand: false, command: '', fingerprint: null, source: 'package.json', reason: 'TEST_SCRIPT_MISSING' };
+  }
+  return {
+    supportedCommand: true,
+    command,
+    fingerprint: `sha256-${sha256Bytes(Buffer.from(`package.json#scripts.test\n${command}`, 'utf8'))}`,
+    source: 'package.json',
+  };
+}
+
+/**
+ * 从绑定的真实目录现扫出一份可信提案证据。
+ * 返回 {ok:true, evidence, classification, files} 或 {ok:false, code, detail}。
+ */
+/**
+ * R11-I4F ①：把「真实基线内容」单独抽出来。宿主缓存键必须建立在**当下读到的内容**上，
+ * 否则出卡后改一个字节，批准时读到的还是缓存里那份旧证据（I4R 实证的放行缺口）。
+ * 返回 {ok:true, files:[{path,sha256}], truncated, treeHash} 或 {ok:false, code, detail}。
+ */
+function readBaselineFiles(root) {
+  if (typeof root !== 'string' || !root) {
+    return { ok: false, code: 'INVALID_BINDING', detail: '当前没有可用的项目绑定目录，拒绝生成提案证据。' };
+  }
+  const walked = walkProjectFiles(root);
+  const files = [];
+  for (const rel of walked.files) {
+    try {
+      files.push({ path: rel, sha256: sha256Bytes(fs.readFileSync(path.join(root, rel))) });
+    } catch {
+      return { ok: false, code: 'BASELINE_UNREADABLE', detail: `基线文件读取失败：${rel}` };
+    }
+  }
+  return {
+    ok: true,
+    files,
+    truncated: walked.truncated,
+    treeHash: fingerprintOf(files.map((file) => [file.path, file.sha256])),
+  };
+}
+
+/**
+ * R11-I4F ②：宿主真采「选角 + 逐成员实装证据」。
+ * 只用宿主自己看得到的东西：准入注册表（已验收的适配器）+ 已安装适配器 + 真实适配器目录
+ * + 房间成员的模型描述符。渲染进程、写手、提案正文都影响不到这里。
+ * 采不全（缺注册表/缺三种家族/没有可用工具）就返回 ok:false 的**证据缺失**，
+ * 让控制器在批准侧按 SELECTION_ADAPTER_UNBOUND 拒，而不是编一份空证据糊过去。
+ */
+function buildRoleVendorEvidence({ registry, installedAdapters, requiredAdapters = [], catalogs = [], descriptors = [] } = {}) {
+  const catalog = normalizeCatalogEntries(catalogs);
+  if (!catalog.ok) return catalog;
+  const admittedToolIds = isPlainRecord(installedAdapters) ? Object.keys(installedAdapters) : [];
+  const usable = catalog.entries.filter((entry) => admittedToolIds.includes(entry.toolId));
+  if (usable.length === 0) {
+    return fail('SELECTION_ADAPTER_UNBOUND', '宿主没有可用的已安装适配器目录，无法采选角与实装证据。', {
+      reason: 'SELECTION_ADAPTER_CATALOG_EMPTY',
+      admittedToolIds,
+    });
+  }
+  const byFamily = new Map();
+  for (const entry of usable) if (!byFamily.has(entry.family)) byFamily.set(entry.family, entry);
+  const families = [...byFamily.keys()].sort();
+  if (families.length < 3) {
+    return fail('SELECTION_ADAPTER_UNBOUND', `可选家族只有 ${families.length} 个，凑不齐写手/测试员/复核员的异厂要求。`, {
+      reason: 'SELECTION_ADAPTER_FAMILIES_INSUFFICIENT',
+      families,
+    });
+  }
+  const picks = families.slice(0, 3).map((family) => byFamily.get(family));
+  const registryEntries = picks.map((entry) => ({ id: entry.family, family: entry.family, aliases: [entry.model] }));
+  const member = (roleId, entry, contributesTo = null) => {
+    const party = { roleId, vendor: entry.model, family: entry.family, toolId: entry.toolId, model: entry.model };
+    if (contributesTo) party.contributesTo = contributesTo;
+    return party;
+  };
+  const selection = {
+    writers: [member('role-writer-1', picks[0])],
+    testers: [member('role-tester-1', picks[1])],
+    reviewers: [member('role-reviewer-1', picks[2])],
+    contributors: [],
+  };
+  const modelSelection = {
+    writers: [member('role-writer-1', picks[0])],
+    testers: [member('role-tester-1', picks[1])],
+    reviewers: [member('role-reviewer-1', picks[2])],
+    contributors: [],
+  };
+  return {
+    ok: true,
+    vendorSelection: { selection, registryEntries },
+    adapterEvidence: { registry, installedAdapters, requiredAdapters, catalogs, modelSelection },
+    toolIds: picks.map((entry) => entry.toolId),
+    families,
+    descriptorCount: Array.isArray(descriptors) ? descriptors.length : 0,
+  };
+}
+
+function buildHostProposalEvidence({ binding, tasks, goal = '', acceptanceItems = [], aliases = {}, baseline = null } = {}) {
+  const root = binding && typeof binding.realPath === 'string' ? binding.realPath : '';
+  if (!root) return { ok: false, code: 'INVALID_BINDING', detail: '当前没有可用的项目绑定目录，拒绝生成提案证据。' };
+  let stat;
+  try {
+    stat = fs.statSync(root);
+  } catch {
+    return { ok: false, code: 'INVALID_BINDING', detail: `项目目录不可读：${root}` };
+  }
+  if (!stat.isDirectory()) {
+    return { ok: false, code: 'INVALID_BINDING', detail: `项目根不是目录：${root}` };
+  }
+
+  // 调用方（run.js 的缓存键）可能已经读过同一批内容，直接复用，避免同一秒内读两遍。
+  const read = baseline && baseline.ok === true && Array.isArray(baseline.files) ? baseline : readBaselineFiles(root);
+  if (!read.ok) return read;
+  const { files: baselineFiles, truncated } = read;
+
+  const sources = baselineFiles.map((f) => f.path).filter(isSourceFile);
+  const graph = roleDeps.buildDependencyGraph({ root, entries: sources });
+  const adapter = createHostAdapter(baselineFiles.map((f) => f.path));
+  const testFingerprint = readTestFingerprint(root);
+
+  const evidence = {
+    baselineFiles,
+    dependencyGraph: graph,
+    adapter,
+    testFingerprint,
+    acceptanceItems: Array.isArray(acceptanceItems) ? acceptanceItems : [],
+    aliases: isPlainRecord(aliases) ? aliases : {},
+  };
+
+  const classification = rolePlan.classifyProjectPlan({
+    draft: { tasks: Array.isArray(tasks) ? tasks : [], acceptanceItems: evidence.acceptanceItems },
+    baselineFiles: evidence.baselineFiles,
+    dependencyGraph: graph,
+    adapter,
+    testFingerprint,
+    aliases: evidence.aliases,
+  });
+
+  return {
+    ok: true,
+    version: HOST_PROPOSAL_VERSION,
+    root,
+    goal: typeof goal === 'string' ? goal : '',
+    baselineCount: baselineFiles.length,
+    baselineTruncated: truncated,
+    sourceCount: sources.length,
+    evidence,
+    classification,
+  };
+}
+
 module.exports = {
+  HOST_PROPOSAL_VERSION,
+  buildHostProposalEvidence,
+  readBaselineFiles,
+  buildRoleVendorEvidence,
+  readTestFingerprint,
+  walkProjectFiles,
+  buildModules,
+  createHostAdapter,
   ROLE_HOST_EVIDENCE_VERSION,
   FORBIDDEN_PROPOSAL_FIELDS,
   FORBIDDEN_TASK_FIELDS,
   findForbiddenTaskField,
   ECHO_SOURCE_ADAPTER,
+  HOST_TRANSPORT_FIELDS,
+  HOST_TRANSPORT_TOKEN,
   fingerprintOf,
+  readOptionalToolId,
+  bindSelectionToAdapterEvidence,
+  createHostEchoTransport,
+  createHostTransportRegistry,
+  isHostEchoTransport,
+  resolveEchoFromTransport,
   summarizeClassification,
   fingerprintProposalEvidence,
   buildTrustedProposal,
