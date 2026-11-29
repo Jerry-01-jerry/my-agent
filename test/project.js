@@ -460,9 +460,15 @@ async function runProjectTestsSuite(test) {
       assert.strictEqual(ro.invoke('create', { path: 'x.txt', content: '1' }).error, 'TOOL_FORBIDDEN');
       const r1 = ro.invoke('read', { path: 'a.txt' });
       assert.strictEqual(r1.ok, true);
-      const rw = createFileToolHandler(binding, { mode: 'workspace-write', maxCalls: 5 });
+      // R11-C2：写模式必须显式给出精确写授权，不再回落为项目全根
+      const rwNoScope = createFileToolHandler(binding, { mode: 'workspace-write', maxCalls: 1 });
+      assert.strictEqual(rwNoScope.invoke('create', { path: 'x.txt', content: '1' }).error, 'WRITE_SCOPE_REQUIRED');
+      assert.strictEqual(fs.existsSync(path.join(proj, 'x.txt')), false, '无写授权时零副作用');
+      const rw = createFileToolHandler(binding, { mode: 'workspace-write', maxCalls: 5, allowedPaths: ['a.txt'] });
       assert.strictEqual(rw.invoke('replace', { path: 'a.txt', expectedSha256: 'wrong', content: '2' }).error, 'HASH_MISMATCH');
       assert.strictEqual(rw.invoke('replace', { path: 'a.txt', expectedSha256: r1.sha256, content: 'v2' }).ok, true);
+      assert.strictEqual(rw.invoke('create', { path: 'b.txt', content: '3' }).error, 'PATH_NOT_IN_SCOPE');
+      assert.strictEqual(fs.existsSync(path.join(proj, 'b.txt')), false, '越界写零副作用');
       const reqAct = rw.invoke('requestAction', { actionType: 'delete', path: 'a.txt', reason: '清理' });
       assert.strictEqual(reqAct.ok, true);
       assert.strictEqual(fs.existsSync(path.join(proj, 'a.txt')), true, 'requestAction 零副作用');

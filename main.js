@@ -2185,14 +2185,7 @@ ipcMain.handle('leader:propose', async (event, payload = {}) => {
     return { ok: false, error: 'BINDING_CHANGED', detail: meta.bindingWarning || '绑定的项目目录已移动或替换，请重新选择目录确认。' };
   }
   const rt = spacesManager.getRuntime(chk.spaceId);
-  const sanitizedPayload = payload && typeof payload === 'object' && !Array.isArray(payload)
-    ? { ...payload }
-    : {};
-  delete sanitizedPayload.draftingAuth;
-  delete sanitizedPayload.paidGrants;
-  delete sanitizedPayload.approvedDraftingCard;
-  delete sanitizedPayload.draftingLedger;
-  delete sanitizedPayload.draftingReceipt;
+  const sanitizedPayload = sanitizeLeaderIpcPayload(payload);
   const res = await rt.leader.propose(sanitizedPayload);
   if (res && res.ok && res.draft) {
     const provIds = res.draft.plan && res.draft.plan.tasks
@@ -2215,17 +2208,7 @@ ipcMain.handle('leader:message', async (event, payload = {}) => {
     return { ok: false, error: 'BINDING_CHANGED', detail: meta.bindingWarning || '绑定的项目目录已移动或替换，请重新选择目录确认。' };
   }
   const rt = spacesManager.getRuntime(chk.spaceId);
-  const sanitizedPayload = payload && typeof payload === 'object' && !Array.isArray(payload)
-    ? { ...payload }
-    : {};
-  delete sanitizedPayload.draftingAuth;
-  delete sanitizedPayload.paidGrants;
-  delete sanitizedPayload.approvedDraftingCard;
-  delete sanitizedPayload.draftingLedger;
-  delete sanitizedPayload.draftingReceipt;
-  delete sanitizedPayload.actor;
-  delete sanitizedPayload.ownerWho;
-  delete sanitizedPayload.discussionMaxCalls;
+  const sanitizedPayload = sanitizeLeaderIpcPayload(payload);
   const res = await rt.leader.handleOwnerMessage(sanitizedPayload);
   if (res && res.ok && res.draft) {
     const provIds = res.draft.plan && res.draft.plan.tasks
@@ -2235,6 +2218,25 @@ ipcMain.handle('leader:message', async (event, payload = {}) => {
   }
   return res;
 });
+
+function sanitizeLeaderIpcPayload(payload) {
+  const sanitizedPayload = payload && typeof payload === 'object' && !Array.isArray(payload)
+    ? { ...payload }
+    : {};
+  for (const key of [
+    'draftingAuth',
+    'paidGrants',
+    'approvedDraftingCard',
+    'draftingLedger',
+    'draftingReceipt',
+    'actor',
+    'ownerWho',
+    'discussionMaxCalls',
+  ]) {
+    delete sanitizedPayload[key];
+  }
+  return sanitizedPayload;
+}
 
 ipcMain.handle('leader:dispatch', async (event, payload = {}) => {
   if (!isLeaderWindowSender(event)) return { ok: false, error: 'INVALID_SENDER' };

@@ -15,5 +15,8 @@
   "type": "commonjs",
   "devDependencies": {
     "electron": "^45.3.2"
+  },
+  "dependencies": {
+    "acorn": "8.18.0"
   }
 }
