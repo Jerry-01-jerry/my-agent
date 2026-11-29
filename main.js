@@ -1468,7 +1468,9 @@ function createProjectMemberIpcBridge(deps) {
       ctx.rt.leader.projectManager.proposeRoleSplit({
         goal: typeof payload.goal === 'string' ? payload.goal : '',
         tier: typeof payload.tier === 'string' ? payload.tier : 'role_split',
-        tasks: Array.isArray(payload.tasks) ? payload.tasks : [],
+        // R11-GF2 P2-4：这里是转发口，不是清洗口。非数组 tasks 原样交给控制器去拒
+        // （INVALID_TASKS），否则字符串/对象会被悄悄变成空清单，出一张「0 任务」的卡。
+        tasks: payload.tasks,
         classificationInput: payload.classificationInput && typeof payload.classificationInput === 'object' ? payload.classificationInput : undefined,
         vendorSelectionInput: payload.vendorSelectionInput && typeof payload.vendorSelectionInput === 'object' ? payload.vendorSelectionInput : undefined,
       })
@@ -1487,6 +1489,8 @@ function createProjectMemberIpcBridge(deps) {
           planId: payload.planId,
           revision: payload.revision,
           expectedModeRevision: payload.expectedModeRevision,
+          // R11-GF2 P1：把卡面展示的调用上限带回宿主比对，不许渲染进程自己定预算。
+          maxCalls: payload.maxCalls,
         },
         ROLE_SPLIT_HOST_OWNER
       )

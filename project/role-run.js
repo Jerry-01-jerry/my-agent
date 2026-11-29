@@ -84,7 +84,9 @@ const ROLE_SPLIT_IPC_ENVELOPE_FIELDS = Object.freeze(['scope', 'requestId', 'ses
 
 const ROLE_SPLIT_IPC_OPERATION_FIELDS = Object.freeze({
   propose: Object.freeze(['goal', 'tier', 'tasks', 'classificationInput', 'vendorSelectionInput']),
-  approvePlan: Object.freeze(['planId', 'revision', 'expectedModeRevision']),
+  // R11-GF2 P1：批准必须回传卡面展示的调用上限（宿主比对不一致即 BUDGET_MISMATCH），
+  // 这不是「让渲染进程定预算」，而是让卡面数字与批准动作绑定，改一个字就批不了。
+  approvePlan: Object.freeze(['planId', 'revision', 'expectedModeRevision', 'maxCalls']),
   approveDelta: Object.freeze(['deltaId', 'revision']),
   approveMerge: Object.freeze(['mergeCardId', 'mergeCardVersion', 'approvedSensitiveOps']),
   unlockPublish: Object.freeze(['reason']),
@@ -211,8 +213,9 @@ function createBindingPublishCoordinator({
   return { ...paths, coordinator };
 }
 
-// 启动时刻探针统一走 role-proc-time：强制 LC_ALL=C + 严格形状校验，形状不认识返回 null。
+// 启动时刻探针统一走 role-proc-time：强制 TZ=UTC + LC_ALL=C + 严格形状校验，形状不认识返回 null。
 const {
+  PROC_START_TIME_ZONE,
   normalizeRecordedStartTime,
   parseProcStartTime,
   readProcessStartTime,
@@ -238,31 +241,37 @@ function defaultProbeLockOwner(lockInfo) {
       reason: (err && err.code) || 'KILL_PROBE_FAILED',
     };
   }
-  // 进程号还在：只有「记录的启动时刻」与「OS 现读的启动时刻」都能解析成同一套格式并明确不同，
-  // 才可断定原进程已退出、PID 被复用。任一解析不出来（格式漂移/垃圾输出/ps 不可用）→ uncertain。
+  // 进程号还在：只有「记录的启动时刻」与「OS 现读的启动时刻」都是带同一时区标记的可比记录、
+  // 且明确不同，才可断定原进程已退出、PID 被复用。
+  // R11-GF2 P2-1：没有时区标记的旧锁（裸数字 / 旧文本）无法判定它是 UTC 还是本地时区，
+  // 一旦猜错就会把活锁判死 —— 一律 uncertain 保留锁。
   const recordedRaw = lockInfo.procStartTime;
   if (recordedRaw !== undefined && recordedRaw !== null) {
     const recorded = normalizeRecordedStartTime(recordedRaw);
     if (recorded === null) {
-      return { status: 'uncertain', reason: 'RECORDED_START_TIME_MALFORMED', pid };
+      return { status: 'uncertain', reason: 'RECORDED_START_TIME_UNZONED', pid };
     }
     const currentStart = readProcessStartTime(pid);
-    if (!currentStart) {
+    if (!currentStart || !Number.isSafeInteger(currentStart.epochMs)) {
       return { status: 'uncertain', reason: 'PROC_START_TIME_UNVERIFIABLE', pid };
     }
-    if (currentStart !== recorded) {
+    if (currentStart.zone !== PROC_START_TIME_ZONE) {
+      return { status: 'uncertain', reason: 'PROC_START_TIME_ZONE_UNKNOWN', pid };
+    }
+    if (currentStart.epochMs !== recorded) {
       return {
         status: 'dead',
         evidence: {
           pid,
           reason: 'PID_REUSED',
+          zone: PROC_START_TIME_ZONE,
           recordedStartTime: recorded,
-          currentStartTime: currentStart,
+          currentStartTime: currentStart.epochMs,
           lockAt: lockInfo.at ?? null,
         },
       };
     }
-    return { status: 'alive', pid };
+    return { status: 'alive', pid, zone: PROC_START_TIME_ZONE };
   }
   return { status: 'uncertain', reason: 'PID_ALIVE_OR_REUSE_UNVERIFIED', pid };
 }
@@ -927,16 +936,26 @@ function verifyReleaseEvidence({
     }
   }
 
-  const evidence = evaluateTestEvidence(tests, {
+  // R11-GF2 P2-3：步数以 **宿主核定** 为准，证据自带的 totalSteps 只是被核对的对象，绝不允许覆盖宿主口径。
+  // 旧实现只在证据没写 totalSteps 时才补 plannedSteps，于是「证据写 totalSteps: 1」就能把
+  // 宿主核定的 2 步测试盖掉，TESTS_PARTIAL 永远触发不了。
+  const hostSteps = Number.isInteger(computedExpectedSteps) ? computedExpectedSteps : null;
+  const evidenceClaimedSteps = tests && typeof tests === 'object' && Number.isInteger(tests.totalSteps)
+    ? tests.totalSteps
+    : null;
+  const evidenceStepsMismatch = hostSteps !== null && evidenceClaimedSteps !== null && evidenceClaimedSteps !== hostSteps;
+  const authoritativeTests = hostSteps !== null && tests && typeof tests === 'object'
+    ? { ...tests, totalSteps: hostSteps }
+    : tests;
+
+  const evidence = evaluateTestEvidence(authoritativeTests, {
     expectedTreeHash,
     requiredCases,
     executedCases,
-    expectedSteps: Number.isInteger(computedExpectedSteps) ? computedExpectedSteps : null,
+    expectedSteps: hostSteps,
   });
 
-  const gateTests = tests && typeof tests === 'object' && Number.isInteger(computedExpectedSteps) && !Number.isInteger(tests.totalSteps)
-    ? { ...tests, plannedSteps: computedExpectedSteps }
-    : tests;
+  const gateTests = authoritativeTests;
 
   const gate = evaluateReleaseGate({
     expectedTreeHash,
@@ -961,6 +980,12 @@ function verifyReleaseEvidence({
       detail: typeof baselineTestCommand === 'string' && baselineTestCommand.trim()
         ? `基线测试命令解析不出可核对的步数，禁止发布：${baselineTestCommand.trim()}`
         : '缺少基线测试命令或显式 expectedSteps，无法核对测试步数，禁止发布。',
+    });
+  }
+  if (evidenceStepsMismatch) {
+    blockers.push({
+      code: 'TESTS_PARTIAL',
+      detail: `测试证据自报 ${evidenceClaimedSteps} 步，与宿主核定 ${hostSteps} 步不符，按宿主步数核对，禁止发布。`,
     });
   }
   for (const b of [...(evidence.blockers || []), ...(gate.blockers || [])]) {
@@ -1178,11 +1203,26 @@ function normalizeRoleSplitTasks(tasks) {
       }
       task.dependsOn = [...new Set(task.dependsOn.map((d) => d.trim()))];
     }
-    if (task.acceptanceIds !== undefined && !Array.isArray(task.acceptanceIds)) {
-      return fail('INVALID_TASKS', `任务 ${taskId} 的 acceptanceIds 必须是数组。`);
+    // R11-GF2 P2-4：验收号只收非空字符串。数字/布尔/空白串一律拒，避免卡上出现
+    // 「acceptanceIds: [1, true]」这种宿主侧没东西可核对的指纹。
+    if (task.acceptanceIds !== undefined) {
+      if (!Array.isArray(task.acceptanceIds)) {
+        return fail('INVALID_TASKS', `任务 ${taskId} 的 acceptanceIds 必须是数组。`);
+      }
+      const ids = [];
+      for (const item of task.acceptanceIds) {
+        if (typeof item !== 'string' || !item.trim()) {
+          return fail('INVALID_TASKS', `任务 ${taskId} 的 acceptanceIds 只接受非空字符串：${String(item)}`);
+        }
+        ids.push(item.trim());
+      }
+      task.acceptanceIds = [...new Set(ids)];
     }
-    if (task.acceptanceId !== undefined && typeof task.acceptanceId !== 'string') {
-      return fail('INVALID_TASKS', `任务 ${taskId} 的 acceptanceId 必须是字符串。`);
+    if (task.acceptanceId !== undefined) {
+      if (typeof task.acceptanceId !== 'string' || !task.acceptanceId.trim()) {
+        return fail('INVALID_TASKS', `任务 ${taskId} 的 acceptanceId 必须是非空字符串。`);
+      }
+      task.acceptanceId = task.acceptanceId.trim();
     }
     if (task.stageIndex !== undefined && !Number.isSafeInteger(task.stageIndex)) {
       return fail('INVALID_TASKS', `任务 ${taskId} 的 stageIndex 必须是整数。`);
@@ -1233,6 +1273,65 @@ function validateRoleSplitDelta(delta) {
     out.reasons = delta.reasons.map((r) => (isPlainRecord(r) ? { ...r } : r));
   }
   return { ok: true, delta: out };
+}
+
+/**
+ * R11-GF2 P2-4：差额卡的唯一合法来源是宿主 C1 冻结复算。
+ * 这里把 C1 的返回值（checkPostFreezeNewEdges 的结果）归一成可比对的形状；
+ * 调用方塞进来的任何「自己算的差额」都必须与它逐项一致，对不上直接 DELTA_MISMATCH。
+ */
+function normalizeDeltaRecompute(recompute) {
+  if (!isPlainRecord(recompute)) {
+    return fail(
+      'MISSING_DELTA_RECOMPUTE',
+      '暂存差额卡必须携带宿主 C1 冻结复算结果（recompute），不接受渲染进程自算差额。'
+    );
+  }
+  const source = isPlainRecord(recompute.delta) ? recompute.delta : recompute;
+  const paths = [];
+  for (const item of Array.isArray(source.addedPaths) ? source.addedPaths : []) {
+    const rel = normalizeRelTaskPath(item);
+    if (!rel) return fail('INVALID_DELTA', `C1 复算的 addedPaths 含非法路径：${String(item)}`);
+    paths.push(rel);
+  }
+  const contracts = [];
+  for (const item of Array.isArray(source.addedContracts) ? source.addedContracts : []) {
+    if (typeof item !== 'string' || !item.trim()) {
+      return fail('INVALID_DELTA', `C1 复算的 addedContracts 只接受非空字符串：${String(item)}`);
+    }
+    contracts.push(item.trim());
+  }
+  const rawCalls = source.addedCalls === undefined ? 0 : source.addedCalls;
+  if (!Number.isSafeInteger(rawCalls) || rawCalls < 0) {
+    return fail('INVALID_DELTA', 'C1 复算的 addedCalls 必须是非负整数。');
+  }
+  const orderSource = Array.isArray(recompute.serialOrder) ? recompute.serialOrder : null;
+  let taskOrder = null;
+  if (orderSource) {
+    taskOrder = [];
+    for (const item of orderSource) {
+      const taskId = typeof item === 'string'
+        ? item.trim()
+        : (isPlainRecord(item) && typeof item.taskId === 'string' ? item.taskId.trim() : '');
+      if (!taskId) return fail('INVALID_DELTA', 'C1 复算的 serialOrder 含无 taskId 的项。');
+      taskOrder.push(taskId);
+    }
+  }
+  return {
+    ok: true,
+    value: {
+      addedPaths: [...new Set(paths)].sort(),
+      addedContracts: [...new Set(contracts)].sort(),
+      addedCalls: rawCalls,
+      taskOrder,
+    },
+  };
+}
+
+function sameStringList(a, b) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return false;
+  return true;
 }
 
 /**
@@ -1459,9 +1558,26 @@ function createRoleSplitController({
       );
     }
 
+    // R11-GF2 P1：卡面展示的调用上限必须随批准回传，且与宿主复算值逐字相等。
+    // 缺字段、非整数、数字对不上 —— 都说明「老板点的按钮」和「卡上写的上限」不是同一个数，
+    // 一律 BUDGET_MISMATCH 拒批，不允许宿主静默按自己的数批准。
+    const echoedMaxCalls = payload.maxCalls;
+    if (!Number.isSafeInteger(echoedMaxCalls) || echoedMaxCalls !== hostBudget.maxCalls) {
+      return fail(
+        'BUDGET_MISMATCH',
+        `批准回传的调用上限（${Number.isSafeInteger(echoedMaxCalls) ? echoedMaxCalls : 'missing'}）与卡面/宿主复算上限 ${hostBudget.maxCalls} 不一致，拒绝批准，请刷新确认卡后重试。`,
+        {
+          approvedMaxCalls: Number.isSafeInteger(echoedMaxCalls) ? echoedMaxCalls : null,
+          cardMaxCalls: cardNumbers.maxCalls,
+          hostMaxCalls: hostBudget.maxCalls,
+        }
+      );
+    }
+
     approvedPlanCard = {
       ...structuredClone(pendingPlanCard),
       budget: hostBudget,
+      approvalEcho: { maxCalls: echoedMaxCalls },
       approvedAt: now(),
       approvedBy: actor.id || 'owner',
     };
@@ -1470,7 +1586,7 @@ function createRoleSplitController({
     return { ok: true, card: structuredClone(approvedPlanCard) };
   }
 
-  function stageDeltaCard({ delta, serialOrder, reason } = {}) {
+  function stageDeltaCard({ delta, serialOrder, reason, recompute } = {}) {
     const binding = getBinding();
     const modeState = currentModeState();
     if (!approvedPlanCard || !binding) {
@@ -1483,15 +1599,52 @@ function createRoleSplitController({
       return fail('INVALID_DELTA', 'serialOrder 必须是数组。');
     }
     const orderTasks = [];
+    const orderSeen = new Set();
     for (const item of Array.isArray(serialOrder) ? serialOrder : []) {
       if (!isPlainRecord(item) || typeof item.taskId !== 'string' || !item.taskId.trim()) {
         return fail('INVALID_DELTA', 'serialOrder 里的任务必须是带 taskId 的对象。');
       }
-      if (!knownTaskIds.has(item.taskId.trim())) {
-        return fail('INVALID_DELTA', `serialOrder 含未在已批准计划中的任务：${item.taskId}`);
+      const taskId = item.taskId.trim();
+      if (!knownTaskIds.has(taskId)) {
+        return fail('INVALID_DELTA', `serialOrder 含未在已批准计划中的任务：${taskId}`);
       }
-      orderTasks.push({ ...item, taskId: item.taskId.trim() });
+      // 同一任务在串行序列里出现两次 = 排序表本身不可执行，直接拒。
+      if (orderSeen.has(taskId)) {
+        return fail('INVALID_DELTA', `serialOrder 重复排列同一任务：${taskId}`, { taskId });
+      }
+      orderSeen.add(taskId);
+      orderTasks.push({ ...item, taskId });
     }
+
+    // R11-GF2 P2-4：差额必须是宿主 C1 复算的产物，逐项对上才允许暂存。
+    const recomputeCheck = normalizeDeltaRecompute(recompute);
+    if (!recomputeCheck.ok) return recomputeCheck;
+    const host = recomputeCheck.value;
+    const stagedPaths = [...new Set(deltaCheck.delta.addedPaths || [])].sort();
+    const stagedContracts = [...new Set(deltaCheck.delta.addedContracts || [])].sort();
+    const stagedCalls = deltaCheck.delta.addedCalls === undefined ? 0 : deltaCheck.delta.addedCalls;
+    if (
+      !sameStringList(stagedPaths, host.addedPaths)
+      || !sameStringList(stagedContracts, host.addedContracts)
+      || stagedCalls !== host.addedCalls
+    ) {
+      return fail(
+        'DELTA_MISMATCH',
+        '差额卡与宿主 C1 冻结复算不一致（按复算值逐项核对：路径/契约/新增调用），拒绝暂存。',
+        {
+          staged: { addedPaths: stagedPaths, addedContracts: stagedContracts, addedCalls: stagedCalls },
+          host,
+        }
+      );
+    }
+    if (host.taskOrder && !sameStringList(orderTasks.map((t) => t.taskId), host.taskOrder)) {
+      return fail(
+        'DELTA_MISMATCH',
+        '差额卡的串行排序与宿主 C1 复算的排序不一致，拒绝暂存。',
+        { stagedOrder: orderTasks.map((t) => t.taskId), hostOrder: host.taskOrder }
+      );
+    }
+
     pendingDeltaCard = {
       deltaId: `rsdelta-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`,
       revision: 1,
@@ -1503,6 +1656,7 @@ function createRoleSplitController({
       reason: String(reason || 'C1 冻结复算检出新边扩权'),
       delta: deltaCheck.delta,
       serialOrder: orderTasks,
+      hostRecompute: host,
       createdAt: now(),
     };
     emitUpdate();
@@ -1526,6 +1680,20 @@ function createRoleSplitController({
     }
     if (pendingDeltaCard.bindingEpoch !== (binding.bindingEpoch ?? 0) || pendingDeltaCard.modeRevision !== modeState.modeRevision) {
       return fail('STALE_REVISION', '绑定或协作模式已变化，差额卡已失效。');
+    }
+    // 暂存时已与 C1 复算对齐；批准前再核一次卡内数字，卡被改写就批不了。
+    const cardHost = pendingDeltaCard.hostRecompute || null;
+    const cardDelta = pendingDeltaCard.delta || {};
+    const cardPaths = [...new Set(cardDelta.addedPaths || [])].sort();
+    const cardContracts = [...new Set(cardDelta.addedContracts || [])].sort();
+    const cardCalls = cardDelta.addedCalls === undefined ? 0 : cardDelta.addedCalls;
+    if (
+      !cardHost
+      || !sameStringList(cardPaths, cardHost.addedPaths || [])
+      || !sameStringList(cardContracts, cardHost.addedContracts || [])
+      || cardCalls !== (cardHost.addedCalls || 0)
+    ) {
+      return fail('DELTA_MISMATCH', '差额卡与宿主 C1 复算不再一致（卡面被改写），拒绝批准。');
     }
 
     const approved = {

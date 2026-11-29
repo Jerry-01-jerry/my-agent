@@ -1032,7 +1032,23 @@ async function runRoleRunTests(test) {
     assert.equal(badApprove.field, 'requiredAdapters');
 
     // 正常批准：卡上预算与宿主口径一致 → 通过
-    const okApprove = ctrl.approvePlan({ planId: good.card.planId, revision: 1 }, { role: 'owner', id: 'owner' });
+    const missingEcho = ctrl.approvePlan({ planId: good.card.planId, revision: 1 }, { role: 'owner', id: 'owner' });
+    assert.equal(missingEcho.ok, false, '不回传卡面上限不允许批准');
+    assert.equal(missingEcho.code, 'BUDGET_MISMATCH');
+    assert.equal(missingEcho.approvedMaxCalls, null);
+
+    const wrongEcho = ctrl.approvePlan(
+      { planId: good.card.planId, revision: 1, maxCalls: hostBudget.maxCalls + 1 },
+      { role: 'owner', id: 'owner' }
+    );
+    assert.equal(wrongEcho.ok, false, '回传上限与宿主口径不一致必须拒批');
+    assert.equal(wrongEcho.code, 'BUDGET_MISMATCH');
+    assert.equal(wrongEcho.hostMaxCalls, hostBudget.maxCalls);
+
+    const okApprove = ctrl.approvePlan(
+      { planId: good.card.planId, revision: 1, maxCalls: good.card.budget.maxCalls },
+      { role: 'owner', id: 'owner' }
+    );
     assert.equal(okApprove.ok, true, JSON.stringify(okApprove));
     assert.equal(okApprove.card.budget.acceptanceReserve.calls, 2);
 
@@ -1110,7 +1126,7 @@ async function runRoleRunTests(test) {
     assert.deepEqual(okRes.card.admissionSummary.verifiedAdapterIds, ['codex-cli', 'host-file-tool', 'role-test-adapter']);
   });
 
-  await test('P1-3 锁探活按 LC_ALL=C 解析成数值：垃圾/中文/en_GB/空输出/ps 报错一律 uncertain 不回收，真死进程才回收', async () => {
+  await test('P1-3/P2-1 锁探活按 TZ=UTC + LC_ALL=C 解析成带时区记录：切 TZ 不判死、垃圾/中文/en_GB/空输出/ps 报错一律 uncertain 不回收，真死进程才回收', async () => {
     function withFakePs(body) {
       const bin = makeTemp('r11gf-bin-');
       const psPath = path.join(bin, 'ps');
@@ -1121,14 +1137,45 @@ async function runRoleRunTests(test) {
     }
 
     const realStart = roleProcTime.readProcessStartTime(process.pid);
-    assert.equal(typeof realStart, 'number', '真实 ps 的启动时刻必须解析成数值');
+    assert.equal(typeof realStart, 'object', '真实 ps 的启动时刻必须是带时区标记的记录');
+    assert.equal(realStart.zone, 'UTC', '启动时刻记录必须标明时区');
+    assert.equal(Number.isSafeInteger(realStart.epochMs), true, '启动时刻必须解析成 epoch 毫秒');
 
     const live = { pid: process.pid, procStartTime: realStart, at: Date.now() };
     assert.equal(roleRun.defaultProbeLockOwner(live).status, 'alive');
 
-    const reused = roleRun.defaultProbeLockOwner({ pid: process.pid, procStartTime: realStart - 3_600_000, at: Date.now() });
+    const reused = roleRun.defaultProbeLockOwner({
+      pid: process.pid,
+      procStartTime: { zone: 'UTC', epochMs: realStart.epochMs - 3_600_000 },
+      at: Date.now(),
+    });
     assert.equal(reused.status, 'dead');
     assert.equal(reused.evidence.reason, 'PID_REUSED');
+
+    // P2-1：切时区不回收活锁 —— 写入与探活都在 TZ=UTC 口径下，进程没换、pid 没被复用就必须判 alive。
+    const prevTz = process.env.TZ;
+    for (const tz of ['America/New_York', 'Asia/Shanghai', 'Europe/Berlin']) {
+      process.env.TZ = tz;
+      try {
+        const again = roleProcTime.readProcessStartTime(process.pid);
+        assert.equal(again.epochMs, realStart.epochMs, `切到 ${tz} 后现读的启动时刻必须不变`);
+        assert.equal(again.zone, 'UTC', `切到 ${tz} 后仍然标 UTC`);
+        const probed = roleRun.defaultProbeLockOwner(live);
+        assert.equal(probed.status, 'alive', `切到 ${tz} 后活锁不允许被判死`);
+      } finally {
+        if (prevTz === undefined) delete process.env.TZ; else process.env.TZ = prevTz;
+      }
+    }
+    // ps 调用环境不受宿主 TZ 影响
+    assert.equal(roleProcTime.psExecEnv({ TZ: 'Asia/Shanghai' }).TZ, 'UTC');
+    assert.equal(roleProcTime.psExecEnv({}).LC_ALL, 'C');
+
+    // 旧锁没标时区（裸数字 / 旧文本）→ 不可比，保留锁走 uncertain
+    for (const legacy of [realStart.epochMs, 'Sun Nov 29 17:51:01 2026', { epochMs: realStart.epochMs }]) {
+      const legacyProbe = roleRun.defaultProbeLockOwner({ pid: process.pid, procStartTime: legacy, at: Date.now() });
+      assert.equal(legacyProbe.status, 'uncertain', `未标时区的记录不允许判死：${JSON.stringify(legacy)}`);
+      assert.equal(legacyProbe.reason, 'RECORDED_START_TIME_UNZONED');
+    }
 
     for (const [label, body] of [
       ['垃圾输出', 'echo "ps: no such info"'],
@@ -1175,7 +1222,7 @@ async function runRoleRunTests(test) {
     }
 
     // 记录值与现读值明确不同 → 认定 pid 复用，回收
-    fs.writeFileSync(entry.lockPath, JSON.stringify({ pid: process.pid, at: Date.now(), procStartTime: realStart - 3_600_000 }));
+    fs.writeFileSync(entry.lockPath, JSON.stringify({ pid: process.pid, at: Date.now(), procStartTime: { zone: 'UTC', epochMs: realStart.epochMs - 3_600_000 } }));
     const reclaimed = await roleRun.recoverStalePublishLock({
       binding,
       coordinator: entry.coordinator,
@@ -1252,7 +1299,10 @@ async function runRoleRunTests(test) {
     const { ctrl } = makeRoleSplitController(dir);
     const prop = ctrl.proposePlan({ goal: '合并前', tasks: [{ taskId: 't1', writes: ['src/a.js'] }] });
     assert.equal(prop.ok, true, JSON.stringify(prop));
-    const appr = ctrl.approvePlan({ planId: prop.card.planId, revision: 1 }, { role: 'owner', id: 'owner' });
+    const appr = ctrl.approvePlan(
+      { planId: prop.card.planId, revision: 1, maxCalls: prop.card.budget.maxCalls },
+      { role: 'owner', id: 'owner' }
+    );
     assert.equal(appr.ok, true, JSON.stringify(appr));
     const staged = ctrl.stageMergeCard({
       mergeCardId: 'mc-gf-1',
@@ -1290,7 +1340,10 @@ async function runRoleRunTests(test) {
 
     const prop = ctrl.proposePlan({ goal: '有效', tasks: [{ taskId: 't1', writes: ['src/a.js'] }] });
     assert.equal(prop.ok, true, JSON.stringify(prop));
-    const appr = ctrl.approvePlan({ planId: prop.card.planId, revision: 1 }, { role: 'owner', id: 'owner' });
+    const appr = ctrl.approvePlan(
+      { planId: prop.card.planId, revision: 1, maxCalls: prop.card.budget.maxCalls },
+      { role: 'owner', id: 'owner' }
+    );
     assert.equal(appr.ok, true, JSON.stringify(appr));
 
     assert.equal(ctrl.stageDeltaCard({ delta: { addedPaths: ['src/b.js'], evil: 1 } }).code, 'INVALID_DELTA');
@@ -1299,11 +1352,175 @@ async function runRoleRunTests(test) {
     assert.equal(ctrl.stageDeltaCard({ delta: { addedPaths: ['src/b.js'] }, serialOrder: 't1' }).code, 'INVALID_DELTA');
     assert.equal(ctrl.stageDeltaCard({ delta: { addedPaths: ['src/b.js'] }, serialOrder: [{ taskId: 'tUnknown' }] }).code, 'INVALID_DELTA');
 
-    const okDelta = ctrl.stageDeltaCard({ delta: { addedPaths: ['src/b.js'], addedCalls: 1 }, serialOrder: [{ taskId: 't1' }], reason: '冻结后新增依赖' });
+    // P2-4：没有宿主 C1 复算结果 → 不收
+    assert.equal(ctrl.stageDeltaCard({ delta: { addedPaths: ['src/b.js'] } }).code, 'MISSING_DELTA_RECOMPUTE');
+    // P2-4：与 C1 复算逐项对不上 → DELTA_MISMATCH
+    const recompute = {
+      ok: false,
+      hasConflict: true,
+      delta: { addedPaths: ['src/b.js'], addedContracts: [], addedCalls: 1 },
+      serialOrder: [{ taskId: 't1' }],
+    };
+    const tampered = ctrl.stageDeltaCard({
+      delta: { addedPaths: ['src/b.js'], addedCalls: 2 },
+      serialOrder: [{ taskId: 't1' }],
+      recompute,
+    });
+    assert.equal(tampered.ok, false);
+    assert.equal(tampered.code, 'DELTA_MISMATCH');
+    const dupOrder = ctrl.stageDeltaCard({
+      delta: { addedPaths: ['src/b.js'], addedCalls: 1 },
+      serialOrder: [{ taskId: 't1' }, { taskId: 't1' }],
+      recompute,
+    });
+    assert.equal(dupOrder.ok, false);
+    assert.equal(dupOrder.code, 'INVALID_DELTA');
+
+    const okDelta = ctrl.stageDeltaCard({
+      delta: { addedPaths: ['src/b.js'], addedCalls: 1 },
+      serialOrder: [{ taskId: 't1' }],
+      reason: '冻结后新增依赖',
+      recompute,
+    });
     assert.equal(okDelta.ok, true, JSON.stringify(okDelta));
     assert.deepEqual(okDelta.deltaCard.delta.addedPaths, ['src/b.js']);
     const apprDelta = ctrl.approveDelta({ deltaId: okDelta.deltaCard.deltaId, revision: 1 }, { role: 'owner', id: 'owner' });
     assert.equal(apprDelta.ok, true, JSON.stringify(apprDelta));
+  });
+
+  await test('GF2 P1 分工卡预算按任务数实算并被批准回传绑定：1 任务→预估 5/上限 7，64 任务→预估 131/上限 195', () => {
+    const dir = makeTemp('r11gf2-p1-');
+    const { ctrl } = makeRoleSplitController(dir);
+
+    const one = ctrl.proposePlan({ goal: '单任务', tasks: [{ taskId: 't1' }] });
+    assert.equal(one.ok, true, JSON.stringify(one));
+    assert.equal(one.card.tasks.length, 1);
+    assert.equal(one.card.budget.estimatedCalls, 5, '1 任务：1 基线 + 2×1 起草 + 2 验收 = 5');
+    assert.equal(one.card.budget.maxCalls, 7, '1 任务上限 = 5 + max(2,1) = 7');
+    assert.equal(one.card.budget.acceptanceReserve.calls, 2);
+
+    const echoed = ctrl.approvePlan(
+      { planId: one.card.planId, revision: 1, maxCalls: one.card.budget.maxCalls },
+      { role: 'owner', id: 'owner' }
+    );
+    assert.equal(echoed.ok, true, JSON.stringify(echoed));
+    assert.equal(echoed.card.approvalEcho.maxCalls, 7, '批准记录里必须留着回传的上限');
+
+    const tasks64 = Array.from({ length: 64 }, (_, i) => ({ taskId: `t${i + 1}` }));
+    const big = ctrl.proposePlan({ goal: '64 任务', tasks: tasks64 });
+    assert.equal(big.ok, true, JSON.stringify(big));
+    assert.equal(big.card.tasks.length, 64);
+    assert.equal(big.card.budget.estimatedCalls, 131, '64 任务：1 + 128 + 2 = 131');
+    assert.equal(big.card.budget.maxCalls, 195, '64 任务上限 = 131 + 64 = 195');
+    assert.equal(big.card.budget.acceptanceReserve.calls, 2, '任务再多验收预留也不能被挪用');
+
+    const bigApprove = ctrl.approvePlan(
+      { planId: big.card.planId, revision: 1, maxCalls: big.card.budget.maxCalls },
+      { role: 'owner', id: 'owner' }
+    );
+    assert.equal(bigApprove.ok, true, JSON.stringify(bigApprove));
+    assert.equal(bigApprove.card.budget.maxCalls, 195);
+  });
+
+  await test('GF2 P2-2 适配器校验范围=注册表已启用∪实装∪点名：注册有实装无整轮关，禁用项不追验', () => {
+    const dir = makeTemp('r11gf2-p22-');
+    const fix = makeValidAdmissionFixture(dir, {
+      registryAdapters: {
+        'ghost-adapter': {
+          toolVersion: '1.0.0',
+          capabilities: [admission.ADAPTER_CAPABILITIES.FILE_TOOL_PREWRITE_GATE],
+          acceptanceFingerprint: 'a'.repeat(64),
+          enabled: true,
+        },
+      },
+    });
+    const res = admission.verifySelectedAdapters({
+      registryPath: fix.registryPath,
+      installedAdapters: fix.installedAdapters,
+      requiredAdapters: [{ toolId: 'codex-cli', requiredCapability: admission.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE }],
+    });
+    assert.equal(res.ok, false, '注册表已启用但没实装的适配器不允许被跳过');
+    assert.equal(res.code, admission.ADMISSION_ERRORS.ADAPTER_NOT_INSTALLED);
+    assert.equal(res.toolId, 'ghost-adapter');
+
+    // 禁用项不参与「已启用」并集，也不因为没实装就拦
+    const fix2 = makeValidAdmissionFixture(dir, {
+      registryAdapters: {
+        'ghost-adapter': {
+          toolVersion: '1.0.0',
+          capabilities: [admission.ADAPTER_CAPABILITIES.FILE_TOOL_PREWRITE_GATE],
+          acceptanceFingerprint: 'a'.repeat(64),
+          enabled: false,
+        },
+      },
+    });
+    const res2 = admission.verifySelectedAdapters({
+      registryPath: fix2.registryPath,
+      installedAdapters: fix2.installedAdapters,
+      requiredAdapters: [{ toolId: 'codex-cli', requiredCapability: admission.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE }],
+    });
+    assert.equal(res2.ok, true, JSON.stringify(res2));
+    assert.deepEqual(res2.checkedAdapters, ['codex-cli', 'host-file-tool', 'role-test-adapter']);
+  });
+
+  await test('GF2 P2-3 证据自报步数不得覆盖宿主核定：自报 1 步/多报 5 步都按宿主步数判 TESTS_PARTIAL', () => {
+    const treeHash = roleIntegration.sha256Text('tree-gf2');
+    const review = { verdict: 'approved', treeHash, reportBytes: 'ok', digest: roleIntegration.sha256Text('ok') };
+    const base = {
+      expectedTreeHash: treeHash,
+      mergedTreeHash: treeHash,
+      review,
+      candidates: [{ taskId: 't1' }],
+      receipts: [{ taskId: 't1', receiptId: 'rcpt-gf2' }],
+    };
+    const tests = (steps, totalSteps) => ({
+      ok: true,
+      ran: true,
+      passed: true,
+      exitCode: 0,
+      treeHash,
+      postTreeHash: treeHash,
+      steps: Array.from({ length: steps }, () => ({ passed: true, exitCode: 0 })),
+      ...(totalSteps === undefined ? {} : { totalSteps }),
+    });
+
+    const selfReportShort = roleRun.verifyReleaseEvidence({ ...base, expectedSteps: 2, tests: tests(1, 1) });
+    assert.equal(selfReportShort.releaseEligible, false, '自报 1 步盖掉宿主 2 步必须被拦');
+    assert.ok(selfReportShort.blockers.some((b) => b.code === 'TESTS_PARTIAL'), JSON.stringify(selfReportShort.blockers));
+
+    const selfReportLong = roleRun.verifyReleaseEvidence({ ...base, expectedSteps: 2, tests: tests(2, 5) });
+    assert.equal(selfReportLong.releaseEligible, false, '自报步数与宿主不符同样拦');
+    assert.ok(selfReportLong.blockers.some((b) => b.code === 'TESTS_PARTIAL'));
+
+    const hostShort = roleRun.verifyReleaseEvidence({ ...base, expectedSteps: 1, tests: tests(2, 2) });
+    assert.equal(hostShort.releaseEligible, false, '跑多了也算证据与宿主口径不符');
+
+    const okEvidence = roleRun.verifyReleaseEvidence({ ...base, expectedSteps: 2, tests: tests(2, 2) });
+    assert.equal(okEvidence.releaseEligible, true, JSON.stringify(okEvidence));
+    assert.equal(okEvidence.expectedSteps, 2);
+  });
+
+  await test('GF2 P2-4 验收号只收非空字符串、数字/空白/重复一律归一或拒', () => {
+    const dir = makeTemp('r11gf2-p24-');
+    const { ctrl } = makeRoleSplitController(dir);
+
+    const numeric = ctrl.proposePlan({ goal: 'x', tasks: [{ taskId: 't1', acceptanceIds: [1] }] });
+    assert.equal(numeric.ok, false);
+    assert.equal(numeric.code, 'INVALID_TASKS');
+    const blank = ctrl.proposePlan({ goal: 'x', tasks: [{ taskId: 't1', acceptanceId: '   ' }] });
+    assert.equal(blank.ok, false);
+    assert.equal(blank.code, 'INVALID_TASKS');
+    const boolId = ctrl.proposePlan({ goal: 'x', tasks: [{ taskId: 't1', acceptanceIds: [true] }] });
+    assert.equal(boolId.ok, false);
+    assert.equal(boolId.code, 'INVALID_TASKS');
+
+    const trimmed = ctrl.proposePlan({
+      goal: 'x',
+      tasks: [{ taskId: 't1', acceptanceId: ' A-1 ', acceptanceIds: ['A-1', ' A-1 ', 'A-2'] }],
+    });
+    assert.equal(trimmed.ok, true, JSON.stringify(trimmed));
+    assert.equal(trimmed.card.tasks[0].acceptanceId, 'A-1');
+    assert.deepEqual(trimmed.card.tasks[0].acceptanceIds, ['A-1', 'A-2']);
   });
 
   await test('P3-1 同波两候选写同一模块：同波只放一个，其余推到下一波', () => {
@@ -1332,7 +1549,13 @@ async function runRoleRunTests(test) {
     const { ctrl } = makeRoleSplitController(dir);
     const prop = ctrl.proposePlan({ goal: '锁错误刷新', tasks: [{ taskId: 't1', writes: ['src/a.js'] }] });
     assert.equal(prop.ok, true, JSON.stringify(prop));
-    assert.equal(ctrl.approvePlan({ planId: prop.card.planId, revision: 1 }, { role: 'owner', id: 'owner' }).ok, true);
+    assert.equal(
+      ctrl.approvePlan(
+        { planId: prop.card.planId, revision: 1, maxCalls: prop.card.budget.maxCalls },
+        { role: 'owner', id: 'owner' }
+      ).ok,
+      true
+    );
 
     const entry = ctrl.getCoordinatorEntry();
     const realStart = roleProcTime.readProcessStartTime(process.pid);
@@ -1493,6 +1716,105 @@ async function runRoleRunTests(test) {
     return Boolean(res && res.ok === true);
   };
 
+  // M9: 只扫实装清单（R11-GF2 P2-2）—— 注册表已启用但没实装的适配器会被整轮跳过
+  const m9Probe = (admissionMod) => {
+    const dir = makeTemp('r11gf2-m9-');
+    const fix = makeValidAdmissionFixture(dir, {
+      registryAdapters: {
+        'ghost-adapter': {
+          toolVersion: '1.0.0',
+          capabilities: [admission.ADAPTER_CAPABILITIES.FILE_TOOL_PREWRITE_GATE],
+          acceptanceFingerprint: 'a'.repeat(64),
+          enabled: true,
+        },
+      },
+    });
+    const res = admissionMod.verifySelectedAdapters({
+      registryPath: fix.registryPath,
+      installedAdapters: fix.installedAdapters,
+      requiredAdapters: [{ toolId: 'codex-cli', requiredCapability: admission.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE }],
+    });
+    return Boolean(res && res.ok === true);
+  };
+
+  // M10: 证据自报步数覆盖宿主核定（R11-GF2 P2-3）
+  const m10Probe = (mod) => {
+    const treeHash = roleIntegration.sha256Text('tree-m10');
+    const res = mod.verifyReleaseEvidence({
+      expectedTreeHash: treeHash,
+      mergedTreeHash: treeHash,
+      expectedSteps: 2,
+      tests: {
+        ok: true,
+        ran: true,
+        passed: true,
+        exitCode: 0,
+        treeHash,
+        postTreeHash: treeHash,
+        totalSteps: 1,
+        steps: [{ passed: true, exitCode: 0 }],
+      },
+      review: { verdict: 'approved', treeHash, reportBytes: 'ok', digest: roleIntegration.sha256Text('ok') },
+      candidates: [{ taskId: 't1' }],
+      receipts: [{ taskId: 't1', receiptId: 'rcpt-m10' }],
+    });
+    return Boolean(res && res.releaseEligible === true);
+  };
+
+  // M11: 差额卡不要求 C1 复算（R11-GF2 P2-4）
+  const m11Probe = (mod) => {
+    const dir = makeTemp('r11gf2-m11-');
+    const fix = makeValidAdmissionFixture(dir);
+    const ctrl = mod.createRoleSplitController({
+      spaceId: 'sp-m11',
+      getBinding: () => ({ spaceId: 'sp-m11', folderId: 'fld-m11', bindingEpoch: 1, realPath: dir }),
+      isAutonomyV2Enabled: () => true,
+      getMemberMode: () => ({ mode: 'auto', modeRevision: 0 }),
+      getAdmissionConfig: () => ({
+        recordPath: fix.recordPath,
+        registryPath: fix.registryPath,
+        acceptanceManifest: fix.acceptanceManifest,
+        installedAdapters: fix.installedAdapters,
+        requiredAdapters: fix.requiredAdapters,
+      }),
+      dataDir: path.join(dir, 'data'),
+    });
+    const prop = ctrl.proposePlan({ goal: 'm11', tasks: [{ taskId: 't1' }, { taskId: 't2' }] });
+    if (!prop.ok) return false;
+    const appr = ctrl.approvePlan(
+      { planId: prop.card.planId, revision: 1, maxCalls: prop.card.budget.maxCalls },
+      { role: 'owner', id: 'owner' }
+    );
+    if (!appr.ok) return false;
+    const staged = ctrl.stageDeltaCard({
+      delta: { addedPaths: ['src/evil.js'], addedCalls: 9 },
+      serialOrder: [{ taskId: 't1' }],
+      reason: '自算差额',
+      recompute: { delta: { addedPaths: [], addedContracts: [], addedCalls: 0 }, serialOrder: [{ taskId: 't1' }] },
+    });
+    return Boolean(staged && staged.ok === true);
+  };
+
+  // M12: ps 不强制 TZ=UTC（R11-GF2 P2-1）
+  const m12Probe = (procTimeMod) => {
+    const prev = process.env.TZ;
+    process.env.TZ = 'Etc/GMT-14';
+    try {
+      const env = procTimeMod.psExecEnv({ TZ: 'Etc/GMT-14' });
+      if (!env || env.TZ !== 'UTC') return true;
+      // 再看真实 ps 路径：宿主时区改成 UTC+14 后，读出的值必须仍是 UTC 口径
+      let captured = null;
+      procTimeMod.readProcessStartTime(process.pid, {
+        exec: (cmd, args, opts) => { captured = opts && opts.env; return 'Sun Nov 29 17:51:01 2026'; },
+      });
+      if (!captured || captured.TZ !== 'UTC') return true;
+      const rec = procTimeMod.readProcessStartTime(process.pid);
+      return !rec || rec.zone !== 'UTC' || !Number.isSafeInteger(rec.epochMs);
+    } finally {
+      if (prev === undefined) delete process.env.TZ; else process.env.TZ = prev;
+    }
+  };
+
   // M7: 解析失败判死（R11-GF P1-3）
   const m7Probe = (mod) => {
     const bin = makeTemp('r11gf-m7-bin-');
@@ -1500,7 +1822,11 @@ async function runRoleRunTests(test) {
     const prev = process.env.PATH;
     process.env.PATH = `${bin}:${prev}`;
     try {
-      const probe = mod.defaultProbeLockOwner({ pid: process.pid, procStartTime: 1, at: Date.now() });
+      const probe = mod.defaultProbeLockOwner({
+        pid: process.pid,
+        procStartTime: { zone: 'UTC', epochMs: 1 },
+        at: Date.now(),
+      });
       return probe.status === 'dead';
     } finally {
       process.env.PATH = prev;
@@ -1531,7 +1857,7 @@ async function runRoleRunTests(test) {
     return res.releaseEligible === true;
   };
 
-  await test('架构必抓变异（五条 + R11-GF 新增三条）全部被捕获，且真实实现自检全拦截', async () => {
+  await test('架构必抓变异（五条 + R11-GF 三条 + R11-GF2 四条：卡面不显示上限/切 TZ 判死/只验实装/证据步数覆盖/差额无复算）全部被捕获，且真实实现自检全拦截', async () => {
     // 真实实现自检
     assert.equal(m1Probe(roleRun), false);
     assert.equal(m2Probe(roleRun), false);
@@ -1541,6 +1867,10 @@ async function runRoleRunTests(test) {
     assert.equal(m6Probe(admission), false);
     assert.equal(m7Probe(roleRun), false);
     assert.equal(m8Probe(roleRun), false);
+    assert.equal(m9Probe(admission), false);
+    assert.equal(m10Probe(roleRun), false);
+    assert.equal(m11Probe(roleRun), false);
+    assert.equal(m12Probe(roleProcTime), false);
 
     // M1
     const mut1 = loadRoleRunMutant([
@@ -1579,15 +1909,47 @@ async function runRoleRunTests(test) {
 
     // M6：只验点名适配器
     const mut6 = loadRoleRunMutant([
-      ['for (const toolId of Object.keys(installedMap).sort()) {',
+      ['for (const toolId of [...checkedScope].sort()) {',
        'for (const toolId of []) { // 变异点：只验点名适配器'],
     ], 'role-admission.js');
     assert.equal(m6Probe(mut6), true, 'M6（只验点名适配器）必须被捕获');
 
+    // M9：只扫实装清单（注册表已启用的漏验）
+    const mut9 = loadRoleRunMutant([
+      ['...Object.keys(reg.adapters).filter((id) => isPlainRecord(reg.adapters[id]) && reg.adapters[id].enabled !== false),',
+       '...(false ? Object.keys(reg.adapters) : []), // 变异点：只扫实装清单'],
+    ], 'role-admission.js');
+    assert.equal(m9Probe(mut9), true, 'M9（只扫实装清单）必须被捕获');
+
+    // M10：证据自报步数覆盖宿主
+    const mut10 = loadRoleRunMutant([
+      ['const evidenceStepsMismatch = hostSteps !== null && evidenceClaimedSteps !== null && evidenceClaimedSteps !== hostSteps;',
+       'const evidenceStepsMismatch = false; // 变异点：不核对证据自报步数'],
+      ["const authoritativeTests = hostSteps !== null && tests && typeof tests === 'object'",
+       "const authoritativeTests = hostSteps !== null && tests && typeof tests === 'object' && !Number.isInteger(tests.totalSteps) // 变异点：证据自报步数优先"],
+    ]);
+    assert.equal(m10Probe(mut10), true, 'M10（证据步数覆盖宿主）必须被捕获');
+
+    // M11：差额卡不要求 C1 复算
+    const mut11 = loadRoleRunMutant([
+      ['    if (\n      !sameStringList(stagedPaths, host.addedPaths)',
+       '    if (false && (\n      !sameStringList(stagedPaths, host.addedPaths)'],
+      ['      || stagedCalls !== host.addedCalls\n    ) {',
+       '      || stagedCalls !== host.addedCalls\n    )) { // 变异点：差额与复算不一致也收'],
+    ]);
+    assert.equal(m11Probe(mut11), true, 'M11（差额卡无复算也收）必须被捕获');
+
+    // M12：ps 不强制 TZ=UTC
+    const mut12 = loadRoleRunMutant([
+      ['TZ: PROC_START_TIME_ZONE, LC_ALL: \'C\'',
+       'LC_ALL: \'C\''],
+    ], 'role-proc-time.js');
+    assert.equal(m12Probe(mut12), true, 'M12（ps 不强制 TZ=UTC）必须被捕获');
+
     // M7：解析失败判死
     const mut7 = loadRoleRunMutant([
-      ["    if (!currentStart) {\n      return { status: 'uncertain', reason: 'PROC_START_TIME_UNVERIFIABLE', pid };\n    }",
-       "    if (false) { // 变异点：读不到启动时刻也判死\n      return { status: 'uncertain', reason: 'PROC_START_TIME_UNVERIFIABLE', pid };\n    }"],
+      ["    if (!currentStart || !Number.isSafeInteger(currentStart.epochMs)) {\n      return { status: 'uncertain', reason: 'PROC_START_TIME_UNVERIFIABLE', pid };",
+       "    if (!currentStart || !Number.isSafeInteger(currentStart.epochMs)) {\n      return { status: 'dead', evidence: { pid, reason: 'PID_REUSED' } }; // 变异点：读不到启动时刻也判死"],
     ]);
     assert.equal(m7Probe(mut7), true, 'M7（解析失败判死）必须被捕获');
 

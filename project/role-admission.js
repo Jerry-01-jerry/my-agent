@@ -353,14 +353,21 @@ function verifySelectedAdapters({
     };
   }
 
-  // R11-GF P1-2：准入范围不能由调用方「点名多少就验多少」决定。
-  // 凡是已安装的适配器都要过同一套校验（登记、启用、版本、能力不越权、验收指纹），
-  // 否则少报一项就能把失配适配器挡在校验之外，卡上 verifiedAdapters 只剩一个子集。
-  for (const toolId of Object.keys(installedMap).sort()) {
+  // R11-GF P1-2 / R11-GF2 P2-2：准入范围不能由调用方「点名多少就验多少」决定。
+  // 第二遍的覆盖范围是三方并集：注册表里 **已启用** 的 ∪ 实装清单里的 ∪ 点名要求的。
+  // 只扫实装清单仍有缺口 ——「注册表已启用、但本机实装表里没有」的适配器会被整轮跳过，
+  // 卡上 verifiedAdapters 于是显示成一份看起来齐全的子集。现在这种「注册有、实装无」
+  // 一律 ADAPTER_NOT_INSTALLED 整轮关，而不是悄悄漏验。
+  const checkedScope = new Set([
+    ...Object.keys(reg.adapters).filter((id) => isPlainRecord(reg.adapters[id]) && reg.adapters[id].enabled !== false),
+    ...Object.keys(installedMap),
+    ...requiredToolIds,
+  ]);
+  for (const toolId of [...checkedScope].sort()) {
     if (Object.hasOwn(verifiedAdapters, toolId)) continue;
     const installed = installedMap[toolId];
     if (!isPlainRecord(installed) || installed.installed === false) {
-      return fail(ADMISSION_ERRORS.ADAPTER_NOT_INSTALLED, `已安装适配器记录无效：${toolId}`, { toolId });
+      return fail(ADMISSION_ERRORS.ADAPTER_NOT_INSTALLED, `注册表已启用但当前宿主未实装适配器：${toolId}`, { toolId });
     }
     const regEntry = reg.adapters[toolId];
     if (!isPlainRecord(regEntry) || regEntry.enabled === false) {
@@ -410,7 +417,7 @@ function verifySelectedAdapters({
   return {
     ok: true,
     verifiedAdapters,
-    checkedAdapters: [...new Set([...requiredToolIds, ...Object.keys(installedMap)])].sort(),
+    checkedAdapters: [...checkedScope].sort(),
   };
 }
 

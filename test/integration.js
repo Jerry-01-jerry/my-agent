@@ -4525,6 +4525,7 @@ app.whenReady().then(async () => {
         planId: proposed2.card.planId,
         revision: proposed2.card.revision,
         expectedModeRevision: 1,
+        maxCalls: proposed2.card.budget.maxCalls,
         requestId: 'g2-app-plan',
       })})`);
       assert.strictEqual(appPlan.ok, true, JSON.stringify(appPlan));
@@ -4533,6 +4534,11 @@ app.whenReady().then(async () => {
         reason: 'C1 冻结复算检出新边扩权',
         delta: { addedPaths: ['c.js'], addedCalls: 1 },
         serialOrder: [{ taskId: 't1' }, { taskId: 't2' }],
+        // R11-GF2 P2-4：差额来源是宿主 C1 复算，暂存入口只接受与复算逐项一致的输入
+        recompute: {
+          delta: { addedPaths: ['c.js'], addedContracts: [], addedCalls: 1 },
+          serialOrder: [{ taskId: 't1' }, { taskId: 't2' }],
+        },
       });
       assert.strictEqual(deltaStaged.ok, true);
       const appDelta = await lwc.executeJavaScript(`window.leaderApi.roleSplitApproveDelta(${JSON.stringify({
@@ -4579,6 +4585,61 @@ app.whenReady().then(async () => {
       assert.strictEqual(mMain.ok && mLeader.ok, true);
       assert.strictEqual(mMain.receipt.receiptId, 'dual-win-rcpt-1');
       assert.strictEqual(mLeader.receipt.receiptId, 'dual-win-rcpt-1');
+
+      // 6b) R11-GF2 P1：批准按钮旁显示宿主复算的任务数/预估调用/调用上限/验收预留，
+      //     点按钮批准的调用上限必须就是卡面那个数（1 任务与 64 任务两张卡各验一遍）。
+      const budgetCard = async (tasks, expectEstimated, expectMax) => {
+        const prop = await lwc.executeJavaScript(`window.leaderApi.roleSplitPropose(${JSON.stringify({
+          scope: scopeLeaderA2,
+          goal: '卡面预算核对',
+          tasks,
+          requestId: `g2-budget-${tasks.length}`,
+        })})`);
+        assert.strictEqual(prop.ok, true, JSON.stringify(prop));
+        await Promise.all([
+          lwc.executeJavaScript(`loadSnapshot(false); loadLeaderMemberView();`),
+          wc.executeJavaScript(`loadMemberCollabView()`),
+        ]);
+        await waitUntil(() => lwc.executeJavaScript(`getComputedStyle(document.getElementById('leader-rolesplit-budget')).display !== 'none'`));
+        await waitUntil(() => wc.executeJavaScript(`getComputedStyle(document.getElementById('member-rolesplit-budget')).display !== 'none'`));
+        const [leaderText, memberText] = await Promise.all([
+          lwc.executeJavaScript(`document.getElementById('leader-rolesplit-budget').textContent`),
+          wc.executeJavaScript(`document.getElementById('member-rolesplit-budget').textContent`),
+        ]);
+        for (const text of [leaderText, memberText]) {
+          assert.ok(text.includes(`任务数 ${tasks.length}`), `卡面必须显示任务数：${text}`);
+          assert.ok(text.includes(`预估调用 ${expectEstimated} 次`), `卡面必须显示预估调用：${text}`);
+          assert.ok(text.includes(`调用上限 ${expectMax} 次`), `卡面必须显示调用上限：${text}`);
+          assert.ok(text.includes('必需验收预留 2 次'), `卡面必须显示验收预留：${text}`);
+        }
+        return { prop, leaderText, memberText };
+      };
+
+      const oneCard = await budgetCard([{ taskId: 'b1' }], 5, 7);
+      const displayedOne = Number((oneCard.leaderText.match(/调用上限 (\d+) 次/) || [])[1]);
+      assert.strictEqual(displayedOne, 7, '1 任务卡面上限必须是宿主复算的 7');
+      await lwc.executeJavaScript(`document.getElementById('leader-rolesplit-approve-btn').click()`);
+      await waitUntil(() => {
+        const approved = pmA.getRoleSplitState().approvedPlanCard;
+        return Boolean(approved && approved.planId === oneCard.prop.card.planId);
+      });
+      const oneApproved = pmA.getRoleSplitState().approvedPlanCard;
+      assert.strictEqual(oneApproved.budget.maxCalls, displayedOne, '实际批准上限必须等于卡面展示值');
+      assert.strictEqual(oneApproved.approvalEcho.maxCalls, displayedOne, '批准回传的上限必须被宿主留档');
+
+      const manyTasks = Array.from({ length: 64 }, (_, i) => ({ taskId: `m${i + 1}` }));
+      const bigCard = await budgetCard(manyTasks, 131, 195);
+      const displayedBig = Number((bigCard.leaderText.match(/调用上限 (\d+) 次/) || [])[1]);
+      assert.strictEqual(displayedBig, 195, '64 任务卡面上限必须是宿主复算的 195');
+      await lwc.executeJavaScript(`document.getElementById('leader-rolesplit-approve-btn').click()`);
+      await waitUntil(() => {
+        const approved = pmA.getRoleSplitState().approvedPlanCard;
+        return Boolean(approved && approved.planId === bigCard.prop.card.planId);
+      });
+      const bigApproved = pmA.getRoleSplitState().approvedPlanCard;
+      assert.strictEqual(bigApproved.budget.maxCalls, displayedBig, '64 任务实际批准上限必须等于卡面展示值');
+      assert.strictEqual(bigApproved.tasks.length, 64);
+      assert.strictEqual(bigApproved.approvalEcho.maxCalls, displayedBig);
 
       // 7) 锁定码处理：BINDING_LOCKED / LEGACY_LOCK_NEEDS_MIGRATION / JOURNAL_VERSION_UNSUPPORTED 交老板不重试
       const coordEntry = pmA.getRoleSplitCoordinator();

@@ -326,6 +326,7 @@
           <div id="leader-rolesplit-title" style="font-weight:600;color:#e7ecf5;"></div>
           <div id="leader-rolesplit-meta" class="task-sub" style="white-space:pre-wrap;"></div>
           <div class="proj-row">
+            <div id="leader-rolesplit-budget" class="task-sub" style="display:none;margin-right:auto;text-align:left;white-space:pre-wrap;"></div>
             <button type="button" id="leader-rolesplit-approve-btn" class="primary-btn" style="display:none;height:30px;font-size:12px;">批准分工计划</button>
             <button type="button" id="leader-rolesplit-delta-approve-btn" class="primary-btn" style="display:none;height:30px;font-size:12px;">批准扩权差额卡</button>
             <button type="button" id="leader-rolesplit-merge-approve-btn" class="primary-btn" style="display:none;height:30px;font-size:12px;">批准合并并发布</button>
@@ -604,6 +605,7 @@
   const leaderRoleSplitCard = document.getElementById('leader-rolesplit-card');
   const leaderRoleSplitTitle = document.getElementById('leader-rolesplit-title');
   const leaderRoleSplitMeta = document.getElementById('leader-rolesplit-meta');
+  const leaderRoleSplitBudget = document.getElementById('leader-rolesplit-budget');
   const leaderRoleSplitApproveBtn = document.getElementById('leader-rolesplit-approve-btn');
   const leaderRoleSplitDeltaApproveBtn = document.getElementById('leader-rolesplit-delta-approve-btn');
   const leaderRoleSplitMergeApproveBtn = document.getElementById('leader-rolesplit-merge-approve-btn');
@@ -2944,6 +2946,18 @@
         leaderRoleSplitApproveBtn.style.display = pPlan ? 'inline-block' : 'none';
         leaderRoleSplitDeltaApproveBtn.style.display = pDelta ? 'inline-block' : 'none';
         leaderRoleSplitMergeApproveBtn.style.display = pMerge ? 'inline-block' : 'none';
+        // R11-GF2 P1：批准按钮旁显示宿主复算的任务数 / 预估调用 / 调用上限 / 验收预留。
+        if (leaderRoleSplitBudget) {
+          if (pPlan) {
+            const nTasks = Array.isArray(pPlan.tasks) ? pPlan.tasks.length : 0;
+            const budget = pPlan.budget || {};
+            leaderRoleSplitBudget.textContent = `宿主复算：任务数 ${nTasks} ｜ 预估调用 ${budget.estimatedCalls ?? '-'} 次 ｜ 调用上限 ${budget.maxCalls ?? '-'} 次 ｜ 必需验收预留 ${budget.acceptanceReserve?.calls ?? '-'} 次`;
+            leaderRoleSplitBudget.style.display = 'block';
+          } else {
+            leaderRoleSplitBudget.textContent = '';
+            leaderRoleSplitBudget.style.display = 'none';
+          }
+        }
         if (pMerge) {
           leaderRoleSplitTitle.textContent = `R11 合并发布确认卡（${pMerge.mergeCardId} · v${pMerge.mergeCardVersion}）`;
           leaderRoleSplitMeta.textContent = `基线散列：${pMerge.baselineTreeHash || '-'}\n冻结散列：${pMerge.finalTreeHash || '-'}\n变更数：${(pMerge.ops || []).length} ｜ 敏感操作：${(pMerge.sensitiveOps || []).length}`;
@@ -2956,6 +2970,10 @@
         }
       } else {
         leaderRoleSplitCard.style.display = 'none';
+        if (leaderRoleSplitBudget) {
+          leaderRoleSplitBudget.textContent = '';
+          leaderRoleSplitBudget.style.display = 'none';
+        }
       }
     }
     if (leaderPublishLockBox) {
@@ -3127,6 +3145,7 @@
         planId: pPlan.planId,
         revision: pPlan.revision,
         expectedModeRevision: modeRev,
+        maxCalls: pPlan.budget?.maxCalls,
         requestId: 'lrsplan-' + Date.now().toString(36),
       });
       if (!res || !res.ok) statusHint.textContent = (res && (res.detail || res.error || res.code)) || '批准分工计划失败。';
