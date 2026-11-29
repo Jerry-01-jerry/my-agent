@@ -25,6 +25,7 @@ const { createLeaseLedger } = require('../project/role-scope');
 const qoderWriter = require('../workers/qoder-writer');
 const rolePublishHost = require('../project/role-publish-host');
 const roleRun = require('../project/role-run');
+const filesApi = require('../project/files');
 
 const tempDirs = [];
 function tempDir(prefix) {
@@ -2148,6 +2149,236 @@ async function runRoleIntegrationTests(test) {
     assert.equal(host.assertBindingReadyForWrite(b2).ok, true);
     assert.equal(host.assertBindingReadyForWrite(b3).ok, false);
     assert.equal(fs.existsSync(path.join(orphanDir, 'journal.jsonl')), true, '孤立 journal 绝不自动删除');
+  });
+
+  // ================================================================ ⑧h R11-I3F 补网回归与 P2/P3 修复
+  await test('R11-I3F P2：真实 createProjectLockManager 下两窗并发，第二窗等待并回读同一张回执且 applyCalls=1', async () => {
+    const fx = makeProductionPublishFixture(
+      { 'a.js': 'A0\n', 'b.js': 'B0\n' },
+      { 'a.js': 'A1\n', 'b.js': 'B0\n', 'new.js': 'N1\n' }
+    );
+    const realLockManager = filesApi.createProjectLockManager({ lockDir: tempDir('r11i3f-reallock-') });
+
+    let applyCalls = 0;
+    const origPublishOnce = fx.coordinator.publishOnce;
+    const wrappedCoordinator = {
+      ...fx.coordinator,
+      publishOnce: (opts) => origPublishOnce({
+        ...opts,
+        apply: async (...args) => {
+          applyCalls += 1;
+          return opts.apply(...args);
+        },
+      }),
+    };
+
+    let acquireCalls = 0;
+    let lockedHits = 0;
+    const spyLockManager = {
+      acquire: (binding, opts) => {
+        acquireCalls += 1;
+        const res = realLockManager.acquire(binding, opts);
+        if (!res.ok && res.error === 'PROJECT_LOCKED') lockedHits += 1;
+        return res;
+      },
+      release: (lockId) => realLockManager.release(lockId),
+      isLocked: (binding) => realLockManager.isLocked(binding),
+    };
+
+    const [resA, resB] = await Promise.all([
+      rolePublishHost.executeProductionPublish({
+        binding: fx.binding,
+        coordinator: wrappedCoordinator,
+        mergeCard: fx.mergeCard,
+        mergeReceipt: fx.mergeReceipt,
+        frozen: fx.frozen,
+        gateResult: fx.gateResult,
+        releaseEvidence: { releaseEligible: true },
+        backupBaseDir: fx.backupBaseDir,
+        lockManager: spyLockManager,
+        admissionCheck: async () => {
+          await new Promise((r) => setTimeout(r, 40));
+          return { ok: true };
+        },
+      }),
+      rolePublishHost.executeProductionPublish({
+        binding: fx.binding,
+        coordinator: wrappedCoordinator,
+        mergeCard: fx.mergeCard,
+        mergeReceipt: fx.mergeReceipt,
+        frozen: fx.frozen,
+        gateResult: fx.gateResult,
+        releaseEvidence: { releaseEligible: true },
+        backupBaseDir: fx.backupBaseDir,
+        lockManager: spyLockManager,
+      }),
+    ]);
+
+    assert.equal(acquireCalls, 2, '两窗必须都走真实 lockManager.acquire');
+    assert.equal(lockedHits, 1, '第二窗必须真实命中 PROJECT_LOCKED 后再等待回读');
+    assert.equal(applyCalls, 1, '两窗并发只能真正执行一次 apply');
+    assert.equal(resA.ok, true, JSON.stringify(resA));
+    assert.equal(resB.ok, true, JSON.stringify(resB));
+    const sameReceipt = Boolean(resA.receipt && resB.receipt && resA.receipt.receiptId === resB.receipt.receiptId);
+    assert.equal(sameReceipt, true, '两窗必须拿到同一张回执');
+    assert.deepEqual([resA.published, resB.published].sort(), [false, true]);
+    assert.deepEqual([resA.duplicate, resB.duplicate].sort(), [false, true]);
+    assert.equal(realLockManager.isLocked(fx.binding), false, '发布结束后真实项目锁必须已释放');
+
+    // 无关任务占着真实项目锁（不同发布键，不会写本 publishKey 完成回执）→ 仍应返回 PROJECT_LOCKED
+    const fxBusy = makeProductionPublishFixture({ 'k.js': 'K0\n' }, { 'k.js': 'K1\n' });
+    const shortCoord = roleRun.createBindingPublishCoordinator({
+      dataDir: fxBusy.dataDir,
+      binding: fxBusy.binding,
+      waitMs: 50,
+      waitIntervalMs: 10,
+    }).coordinator;
+    const unrelatedHold = realLockManager.acquire(fxBusy.binding, { owner: 'other-run', kind: 'run' });
+    assert.equal(unrelatedHold.ok, true);
+    try {
+      const busyRes = await rolePublishHost.executeProductionPublish({
+        binding: fxBusy.binding,
+        coordinator: shortCoord,
+        mergeCard: fxBusy.mergeCard,
+        mergeReceipt: fxBusy.mergeReceipt,
+        frozen: fxBusy.frozen,
+        gateResult: fxBusy.gateResult,
+        backupBaseDir: fxBusy.backupBaseDir,
+        lockManager: realLockManager,
+      });
+      assert.equal(busyRes.ok, false);
+      assert.equal(busyRes.code, 'PROJECT_LOCKED');
+      assert.equal(busyRes.published, false);
+    } finally {
+      unrelatedHold.release();
+    }
+  });
+
+  await test('R11-I3F 缺网回归（M09）：写后真实目录被外部改 → RESUME_REQUIRED 且保持 applying', async () => {
+    const fx = makeProductionPublishFixture({ 'a.js': 'A0\n' }, { 'a.js': 'A1\n' });
+    const res = await rolePublishHost.executeProductionPublish({
+      binding: fx.binding,
+      coordinator: fx.coordinator,
+      mergeCard: fx.mergeCard,
+      mergeReceipt: fx.mergeReceipt,
+      frozen: fx.frozen,
+      gateResult: fx.gateResult,
+      releaseEvidence: { releaseEligible: true },
+      backupBaseDir: fx.backupBaseDir,
+      onAfterOp: () => {
+        writeFiles(fx.projectDir, { 'a.js': 'EXTERNAL_DRIFT\n' });
+      },
+    });
+    assert.equal(res.ok, false, '写后真实目录偏离最终树绝不能当成功结案');
+    assert.equal(res.code, 'RESUME_REQUIRED');
+    assert.equal(res.phase, integration.PUBLISH_PHASES.APPLYING);
+    assert.equal(fx.coordinator.journal.latest(fx.mergeCard.publishKey).phase, integration.PUBLISH_PHASES.APPLYING);
+  });
+
+  await test('R11-I3F 缺网回归（M11）：篡改备份字节并同步改清单 size/sha256（仅留 treeHash 兜底）→ SNAPSHOT_CORRUPT', () => {
+    const projectDir = tempDir('r11i3f-m11-proj-');
+    const backupBaseDir = tempDir('r11i3f-m11-bak-');
+    writeFiles(projectDir, { 'a.js': 'A0\n' });
+    const binding = makeBinding(projectDir, { projectId: 'proj-m11' });
+    const snapRes = snapshotMod.createSnapshot(binding, {
+      backupBaseDir,
+      runId: 'run-m11',
+      round: 1,
+      tag: 'role-publish',
+    });
+    assert.equal(snapRes.ok, true, JSON.stringify(snapRes));
+    const snap = snapRes.snapshot;
+    const tamperedBuf = Buffer.from('TAMPERED_M11_BYTES\n', 'utf8');
+    fs.writeFileSync(path.join(snap.snapDir, 'files', 'a.js'), tamperedBuf);
+    const manifestPath = path.join(snap.snapDir, 'manifest.json');
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    manifest.entries['a.js'].size = tamperedBuf.length;
+    manifest.entries['a.js'].sha256 = sha256(tamperedBuf);
+    // 故意保持 manifest.treeHash 不变：单文件 size/sha256 全对得上，只靠 computeTreeHash(entries) 兜底
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), { mode: 0o600 });
+
+    const directCheck = snapshotMod.verifySnapshotIntegrity(binding, { ...manifest, snapDir: snap.snapDir });
+    assert.equal(directCheck.ok, false, '清单 treeHash 必须抓出同步篡改');
+    assert.equal(directCheck.error, 'SNAPSHOT_CORRUPT');
+
+    const loaded = snapshotMod.loadVerifiedSnapshot(binding, {
+      snapshotId: snap.snapshotId,
+      runId: snap.runId,
+      round: snap.round,
+      projectId: snap.projectId,
+      snapshotTreeHash: snap.treeHash,
+    }, { backupBaseDir });
+    assert.equal(loaded.ok, false);
+    assert.equal(loaded.error, 'SNAPSHOT_CORRUPT');
+  });
+
+  await test('R11-I3F 缺网回归（M12）：onBeforeApply 后目标被外部改 → CONCURRENT_WORKSPACE_EDIT 且外部内容一字不丢', () => {
+    // 1) modify 场景：expectedSha256 兜底
+    const fxMod = makeProductionPublishFixture({ 'a.js': 'A0\n' }, { 'a.js': 'A1\n' });
+    const snapMod = snapshotMod.createSnapshot(fxMod.binding, {
+      backupBaseDir: fxMod.backupBaseDir,
+      runId: 'm12-mod',
+      round: 1,
+      tag: 'role-publish',
+    });
+    assert.equal(snapMod.ok, true);
+    const modRes = qoderWriter.publishFrozenToBinding({
+      binding: fxMod.binding,
+      baselineSnapshot: snapMod.snapshot,
+      frozen: fxMod.frozen,
+      gateResult: fxMod.gateResult,
+      disableAutoRollback: true,
+      onBeforeApply: (step) => {
+        if (step.relPath === 'a.js') writeFiles(fxMod.projectDir, { 'a.js': 'EXTERNAL-EDIT\n' });
+      },
+    });
+    assert.equal(modRes.ok, false, 'onBeforeApply 后外部编辑必须被 expectedSha256 挡住');
+    assert.equal(modRes.error, 'CONCURRENT_WORKSPACE_EDIT');
+    assert.equal(readRel(fxMod.projectDir, 'a.js'), 'EXTERNAL-EDIT\n', '外部编辑内容必须一字不丢');
+
+    // 2) add 场景：mustNotExist 兜底
+    const fxAdd = makeProductionPublishFixture({ 'keep.js': 'K0\n' }, { 'keep.js': 'K0\n', 'new.js': 'N1\n' });
+    const snapAdd = snapshotMod.createSnapshot(fxAdd.binding, {
+      backupBaseDir: fxAdd.backupBaseDir,
+      runId: 'm12-add',
+      round: 1,
+      tag: 'role-publish',
+    });
+    assert.equal(snapAdd.ok, true);
+    const addRes = qoderWriter.publishFrozenToBinding({
+      binding: fxAdd.binding,
+      baselineSnapshot: snapAdd.snapshot,
+      frozen: fxAdd.frozen,
+      gateResult: fxAdd.gateResult,
+      disableAutoRollback: true,
+      onBeforeApply: (step) => {
+        if (step.relPath === 'new.js') writeFiles(fxAdd.projectDir, { 'new.js': 'EXTERNAL-ADD\n' });
+      },
+    });
+    assert.equal(addRes.ok, false, 'onBeforeApply 后外部新建同名文件必须被 mustNotExist 挡住');
+    assert.equal(addRes.error, 'CONCURRENT_WORKSPACE_EDIT');
+    assert.equal(readRel(fxAdd.projectDir, 'new.js'), 'EXTERNAL-ADD\n', '外部新建内容必须一字不丢');
+  });
+
+  await test('R11-I3F P3：recordIntent/recordReceipt 回调传入伪造 key 不得覆盖协调器真 key', async () => {
+    const dir = tempDir('r11i3f-p3-key-');
+    const coordinator = coordinatorAt(dir);
+    const realKey = 'real-publish-key';
+    const res = await coordinator.publishOnce({
+      key: realKey,
+      ops: lockOps,
+      intentTracking: true,
+      apply: async ({ recordIntent, recordReceipt }) => {
+        recordIntent({ key: 'spoofed-key', index: 0, op: 'add', relPath: 'x.txt', beforeHash: null, afterHash: sha256Text('x') });
+        recordReceipt({ key: 'spoofed-key', index: 0, op: 'add', relPath: 'x.txt', writtenSha256: sha256Text('x'), verified: true });
+        return { ok: true, receipt: { receiptId: 'r-p3' } };
+      },
+    });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    const rec = coordinator.journal.latest(realKey);
+    assert.equal(rec.intendedOps.length, 1);
+    assert.equal(rec.appliedReceipts.length, 1);
+    assert.equal(coordinator.journal.latest('spoofed-key'), null, '伪造 key 绝不能写入别的记录');
   });
 
   // ================================================================ ⑨ 变异：每条都必须被断言抓到

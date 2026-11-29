@@ -23,7 +23,14 @@ const {
   ADAPTER_CAPABILITIES,
   createAdmissionGate,
 } = require('./role-admission');
-const { classifyProjectPlan } = require('./role-plan');
+const {
+  buildTrustedProposal,
+  fingerprintProposalEvidence,
+  normalizeTrustedClassification,
+  findForbiddenTaskField,
+  verifyVendorSelection,
+  verifyAdapterEvidence,
+} = require('./role-host-evidence');
 const { detectConflict } = require('./role-dependencies');
 const {
   recomputeCandidateScope,
@@ -35,8 +42,6 @@ const {
   createSubmission,
   attributeTestArtifact,
   reverifyAtFreeze,
-  selectRoleVendors,
-  makeVendorRegistry,
 } = require('./role-tests');
 const {
   verifyHostResolution,
@@ -83,7 +88,9 @@ const ROLE_SPLIT_RETRY_CALLS_MIN = 2;
 const ROLE_SPLIT_IPC_ENVELOPE_FIELDS = Object.freeze(['scope', 'requestId', 'sessionId', 'selectionRevision']);
 
 const ROLE_SPLIT_IPC_OPERATION_FIELDS = Object.freeze({
-  propose: Object.freeze(['goal', 'tier', 'tasks', 'classificationInput', 'vendorSelectionInput']),
+  // R11-I1：提案只收任务意图。分级证据、选角、适配器清单全部由宿主侧证据源提供，
+  // 渲染端传 tier / classificationInput / vendorSelectionInput 一律 FORBIDDEN_PAYLOAD_FIELD。
+  propose: Object.freeze(['goal', 'tasks']),
   // R11-GF2 P1：批准必须回传卡面展示的调用上限（宿主比对不一致即 BUDGET_MISMATCH），
   // 这不是「让渲染进程定预算」，而是让卡面数字与批准动作绑定，改一个字就批不了。
   approvePlan: Object.freeze(['planId', 'revision', 'expectedModeRevision', 'maxCalls']),
@@ -1281,7 +1288,6 @@ const ROLE_SPLIT_TASK_KEYS = Object.freeze([
   'dependsOn',
   'title',
   'moduleId',
-  'vendor',
 ]);
 
 function normalizeRelTaskPath(raw) {
@@ -1305,6 +1311,15 @@ function normalizeRoleSplitTasks(tasks) {
   if (tasks === null) return fail('INVALID_TASKS', 'tasks 显式传 null 不被当作缺省：请省略该字段或传数组。');
   if (!Array.isArray(tasks)) return fail('INVALID_TASKS', 'tasks 必须是数组。');
   if (tasks.length > 64) return fail('INVALID_TASKS', 'tasks 数量超过单卡上限（64）。');
+  // R11-I1F ③：任务里夹带厂商/分级自报字段一律拒。这类字段会跟着 tasks 进入宿主提供者
+  // 与待批卡，等于让渲染端按任务改写厂商证据；任务是执行意图，不承担选角语义。
+  const forged = findForbiddenTaskField(tasks);
+  if (forged) {
+    return fail('FORBIDDEN_PAYLOAD_FIELD', `任务不得携带自报厂商/分级字段：${forged.path}`, {
+      field: forged.field,
+      path: forged.path,
+    });
+  }
   const seen = new Set();
   const out = [];
   for (let i = 0; i < tasks.length; i += 1) {
@@ -1481,6 +1496,9 @@ function createRoleSplitController({
   // R11-I2 ①：宿主分级证据源（I1 接线）。返回 { dispatchAllowed, needsCompletion, spaceId,
   // planId, revision, bindingEpoch, modeRevision }；仍返回同步值，宿主在这里读自己算好的结论。
   getDispatchEvidence = null,
+  // R11-I1：宿主可信提案证据源。返回 { evidence, vendorSelection?, adapterEvidence? }；
+  // 分级由宿主证据重算，渲染端不再有 classificationInput / vendorSelectionInput 入口。
+  getTrustedProposal = null,
   now = Date.now,
   onEvent = () => {},
 } = {}) {
@@ -1521,33 +1539,122 @@ function createRoleSplitController({
       : { mode: 'auto', modeRevision: 0 };
   }
 
+  // R11-I1：宿主可信提案。证据读取/重算/选角/适配器校验任一失败都按不可用拒绝出卡，
+  // 绝不退回渲染端自报的 tier 或选角。
+  function readTrustedProposal({ binding, modeState, tasks, goal }) {
+    const provider = typeof getTrustedProposal === 'function' ? getTrustedProposal : null;
+    if (!provider) return { ok: true, trusted: null };
+    let raw = null;
+    try {
+      raw = provider({ spaceId, binding, modeState, tasks, goal });
+    } catch (err) {
+      return fail(
+        'CLASSIFICATION_INCOMPLETE',
+        `宿主可信提案证据读取失败：${err && err.message ? err.message : String(err)}`,
+        { reason: 'EVIDENCE_UNAVAILABLE' }
+      );
+    }
+    if (!isPlainRecord(raw) || !isPlainRecord(raw.evidence)) {
+      return fail('CLASSIFICATION_INCOMPLETE', '宿主没有给出可用的提案证据，拒绝出卡。', { reason: 'EVIDENCE_UNAVAILABLE' });
+    }
+    // 宿主可以直接交自己算好的分级摘要 + 证据（生产装配由宿主进程计算）；也可以只交证据，
+    // 由控制器调分类器复算。两条路都必须通过同一套证据指纹，摘要字段必须自有且类型正确。
+    let built = null;
+    if (raw.classification !== undefined) {
+      const fp = fingerprintProposalEvidence(raw.evidence);
+      if (!fp.ok) return fp;
+      const summary = normalizeTrustedClassification(raw.classification);
+      if (!summary.ok) return summary;
+      built = { ok: true, classification: summary.classification, evidenceFingerprint: fp.evidenceFingerprint };
+    } else {
+      built = buildTrustedProposal({ evidence: raw.evidence, tasks });
+      if (!built.ok) return built;
+    }
+
+    let selection = null;
+    if (raw.vendorSelection !== undefined) {
+      const payloadSelection = isPlainRecord(raw.vendorSelection) && isPlainRecord(raw.vendorSelection.selection)
+        ? raw.vendorSelection.selection
+        : raw.vendorSelection;
+      const registryEntries = isPlainRecord(raw.vendorSelection) && Object.hasOwn(raw.vendorSelection, 'registryEntries')
+        ? raw.vendorSelection.registryEntries
+        : raw.registryEntries;
+      const picked = verifyVendorSelection({ selection: payloadSelection, registryEntries });
+      if (!picked.ok) return picked;
+      selection = { ...picked.selection, fingerprint: picked.vendorSelectionFingerprint };
+    }
+
+    let adapterEvidence = null;
+    if (raw.adapterEvidence !== undefined) {
+      const checked = verifyAdapterEvidence(raw.adapterEvidence);
+      if (!checked.ok) return checked;
+      adapterEvidence = {
+        fingerprint: checked.adapterEvidenceFingerprint,
+        checkedAdapters: checked.checkedAdapters,
+      };
+    }
+
+    return {
+      ok: true,
+      trusted: {
+        classification: built.classification,
+        evidenceFingerprint: built.evidenceFingerprint,
+        selection,
+        adapterEvidence,
+      },
+    };
+  }
+
   // R11-I2 ①：派发闸门。dispatchAllowed !== true 时禁止写已批状态、禁止占运行槽。
   // 证据源由宿主注入（I1 接线）；未注入时以提案时宿主分类器写在卡上的结论为准；卡上也没有
   // 结论（旧宿主 / 未接分类）保持原行为，接入证据源后该兼容分支自然失效。
-  function resolvePlanDispatchGate(card, binding, modeState) {
-    const compact = (source) => ({
-      policyVersion: source && source.policyVersion ? source.policyVersion : null,
-      tier: source && source.tier ? source.tier : null,
-      fastTrackKind: source && source.fastTrackKind ? source.fastTrackKind : null,
-      dispatchAllowed: source ? source.dispatchAllowed === true : null,
-      needsCompletion: source ? source.needsCompletion === true : null,
-    });
-    const notAllowed = (source, reason) => fail(
+  function resolvePlanDispatchGate(card, binding, modeState, { admissionEnabled = false } = {}) {
+    // R11-I2G / R11-I1：只认自有属性。原型链继承来的字段不算宿主结论；缺省口径固定为
+    // policyVersion/tier/fastTrackKind = null，needsCompletion = false。
+    const compact = (source) => {
+      const own = (field) => isPlainRecord(source) && Object.hasOwn(source, field);
+      return {
+        policyVersion: own('policyVersion') && typeof source.policyVersion === 'string' && source.policyVersion
+          ? source.policyVersion
+          : null,
+        tier: own('tier') && typeof source.tier === 'string' && source.tier ? source.tier : null,
+        fastTrackKind: own('fastTrackKind') && typeof source.fastTrackKind === 'string' && source.fastTrackKind
+          ? source.fastTrackKind
+          : null,
+        dispatchAllowed: own('dispatchAllowed') ? source.dispatchAllowed === true : null,
+        needsCompletion: own('needsCompletion') ? source.needsCompletion === true : false,
+      };
+    };
+    const notAllowed = (source, reason, verdict = 'missing') => fail(
       'CLASSIFICATION_INCOMPLETE',
       '计划分级未允许派发（dispatchAllowed !== true），补齐分类/验收后重新提案。',
       {
         dispatchAllowed: false,
-        needsCompletion: Boolean(source && source.needsCompletion),
+        needsCompletion: isPlainRecord(source) && Object.hasOwn(source, 'needsCompletion')
+          ? source.needsCompletion === true
+          : false,
         reason,
+        dispatchVerdict: verdict,
         classification: compact(source || {}),
       }
     );
 
     const provider = typeof getDispatchEvidence === 'function' ? getDispatchEvidence : null;
+    // R11-I1 移交 ①：准入已开时证据源必须由宿主注入。缺失就拒批，绝不落到卡上自报结论
+    // 或 legacy 放行分支——否则准入一开，伪造卡反而比接入证据源更容易过。
+    if (admissionEnabled && !provider) {
+      return fail(
+        'CLASSIFICATION_INCOMPLETE',
+        '准入已开启但宿主未接入分级证据源，拒绝派发。',
+        { reason: 'EVIDENCE_PROVIDER_MISSING', dispatchAllowed: false }
+      );
+    }
     if (!provider) {
       const cardSide = isPlainRecord(card && card.classification) ? card.classification : null;
       if (cardSide && typeof cardSide.dispatchAllowed === 'boolean') {
-        if (cardSide.dispatchAllowed !== true) return notAllowed(cardSide, 'DISPATCH_NOT_ALLOWED');
+        if (cardSide.dispatchAllowed !== true) {
+          return notAllowed(cardSide, 'DISPATCH_NOT_ALLOWED', cardSide.dispatchAllowed === false ? 'explicit-false' : 'not-true');
+        }
         return { ok: true, classification: compact(cardSide), evidenceSource: 'card' };
       }
       return { ok: true, classification: cardSide ? compact(cardSide) : null, evidenceSource: 'legacy' };
@@ -1614,7 +1721,11 @@ function createRoleSplitController({
     }
     // R11-I2G：结论也必须是自有属性——继承来的 dispatchAllowed:true 不算宿主结论。
     if (!Object.hasOwn(evidence, 'dispatchAllowed') || evidence.dispatchAllowed !== true) {
-      return notAllowed(evidence, 'DISPATCH_NOT_ALLOWED');
+      // R11-I1F ②：只有「证据明确写了 false」才算与可信提案矛盾；缺字段/非 true 仍是证据不完整。
+      const verdict = !Object.hasOwn(evidence, 'dispatchAllowed')
+        ? 'missing'
+        : (evidence.dispatchAllowed === false ? 'explicit-false' : 'not-true');
+      return notAllowed(evidence, 'DISPATCH_NOT_ALLOWED', verdict);
     }
     return { ok: true, classification: compact(evidence), evidenceSource: 'host' };
   }
@@ -1819,28 +1930,23 @@ function createRoleSplitController({
     const admission = checkAdmission(payload);
     if (!admission.ok) return admission;
 
-    // 宿主侧分类（B）与厂商异厂校验（D）
-    let classification = null;
-    if (payload.classificationInput && isPlainRecord(payload.classificationInput)) {
-      classification = classifyProjectPlan(payload.classificationInput);
-    }
-
-    if (payload.vendorSelectionInput && isPlainRecord(payload.vendorSelectionInput)) {
-      const reg = makeVendorRegistry(payload.vendorSelectionInput.registry);
-      if (!reg.ok) return reg;
-      const sel = selectRoleVendors({
-        ...payload.vendorSelectionInput,
-        registry: reg,
-      });
-      if (!sel.ok) return sel;
-    }
-
     const planId = `rsplan-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
     const revision = 1;
     const normalizedTasks = normalizeRoleSplitTasks(payload.tasks);
     if (!normalizedTasks.ok) return normalizedTasks;
     // R11-GF P1-1：预算（含必需验收预留）一律由宿主按任务体量推导，payload 里的数字不参与。
     const hostBudget = deriveRoleSplitBudget(normalizedTasks.tasks);
+
+    // R11-I1：分级 / 选角 / 适配器证据只从宿主证据源重算；payload 里已无可传字段。
+    const trusted = readTrustedProposal({
+      binding,
+      modeState,
+      tasks: normalizedTasks.tasks,
+      goal: typeof payload.goal === 'string' ? payload.goal.trim() : '',
+    });
+    if (!trusted.ok) return trusted;
+    const trustedProposal = trusted.trusted;
+    const classification = trustedProposal ? trustedProposal.classification : null;
 
     pendingPlanCard = {
       planId,
@@ -1850,7 +1956,7 @@ function createRoleSplitController({
       mode: modeState.mode,
       modeRevision: modeState.modeRevision,
       goal: typeof payload.goal === 'string' ? payload.goal.trim() : '',
-      tier: classification ? classification.tier : (payload.tier || 'role_split'),
+      tier: classification ? classification.tier : 'role_split',
       // R11-I2 ①：卡上存宿主分类摘要（含 dispatchAllowed），批准时据此判定能否占运行槽。
       // 这是宿主算出来的结论，不是渲染进程回传的字段。
       classification: classification ? {
@@ -1867,6 +1973,22 @@ function createRoleSplitController({
       acceptanceReportSha256: admission.acceptanceReportSha256,
       verifiedAdapters: admission.verifiedAdapters,
       admissionSummary: admissionSummary(admission),
+      // R11-I1：卡上只存证据指纹与冻结的选角，证据本体留在宿主；批准时按同一指纹复验。
+      proposalEvidenceFingerprint: trustedProposal ? trustedProposal.evidenceFingerprint : null,
+      vendorSelection: trustedProposal && trustedProposal.selection
+        ? {
+          writers: trustedProposal.selection.writers,
+          testers: trustedProposal.selection.testers,
+          reviewers: trustedProposal.selection.reviewers,
+          contributors: trustedProposal.selection.contributors,
+        }
+        : null,
+      vendorSelectionFingerprint: trustedProposal && trustedProposal.selection
+        ? trustedProposal.selection.fingerprint
+        : null,
+      adapterEvidenceFingerprint: trustedProposal && trustedProposal.adapterEvidence
+        ? trustedProposal.adapterEvidence.fingerprint
+        : null,
       createdAt: now(),
     };
     // R11-GF3 ②：新提案等于换计划，旧差额卡必须失效（否则会把旧计划的差额批进新计划）。
@@ -1967,10 +2089,90 @@ function createRoleSplitController({
       );
     }
 
+    // R11-I1F ①：批准必须建立在可信提案之上。准入固定开启，卡上必须同时有提案指纹与
+    // 宿主分类；批准时必须有可信提案证据源复算。只接一个返回 true 的 getDispatchEvidence
+    // 就放行，等于把结论权交回单一布尔源——卡上没有宿主提案证据一律拒批。
+    if (!pendingPlanCard.proposalEvidenceFingerprint || !isPlainRecord(pendingPlanCard.classification)) {
+      return fail('CLASSIFICATION_INCOMPLETE', '计划卡没有宿主可信提案证据（指纹或分级缺失），禁止批准，请让宿主重新提案。', {
+        reason: 'PROPOSAL_EVIDENCE_MISSING',
+      });
+    }
+    if (typeof getTrustedProposal !== 'function') {
+      return fail('CLASSIFICATION_INCOMPLETE', '准入已开启但批准时没有可信提案证据源，拒绝批准。', {
+        reason: 'TRUSTED_PROPOSAL_PROVIDER_MISSING',
+      });
+    }
+    const rechecked = readTrustedProposal({
+      binding,
+      modeState,
+      tasks: pendingPlanCard.tasks,
+      goal: pendingPlanCard.goal,
+    });
+    if (!rechecked.ok) return rechecked;
+    const trustedRecheck = rechecked.trusted;
+    if (!trustedRecheck || !isPlainRecord(trustedRecheck.classification)) {
+      return fail('CLASSIFICATION_INCOMPLETE', '宿主没有复算出可用的可信分级，拒绝批准。', {
+        reason: 'PROPOSAL_EVIDENCE_MISSING',
+      });
+    }
+    if (trustedRecheck.evidenceFingerprint !== pendingPlanCard.proposalEvidenceFingerprint) {
+      return fail('STALE_REVISION', '提案证据已变化，计划卡作废，请重新提案。', {
+        reason: 'PROPOSAL_EVIDENCE_CHANGED',
+      });
+    }
+    if (pendingPlanCard.vendorSelectionFingerprint
+      && (!trustedRecheck.selection || trustedRecheck.selection.fingerprint !== pendingPlanCard.vendorSelectionFingerprint)) {
+      return fail('STALE_REVISION', '选角证据已变化，计划卡作废，请重新提案。', {
+        reason: 'VENDOR_SELECTION_CHANGED',
+      });
+    }
+    if (pendingPlanCard.adapterEvidenceFingerprint
+      && (!trustedRecheck.adapterEvidence
+        || trustedRecheck.adapterEvidence.fingerprint !== pendingPlanCard.adapterEvidenceFingerprint)) {
+      return fail('STALE_REVISION', '适配器证据已变化，计划卡作废，请重新提案。', {
+        reason: 'ADAPTER_EVIDENCE_CHANGED',
+      });
+    }
+    const cardDispatch = pendingPlanCard.classification.dispatchAllowed === true;
+    const freshDispatch = trustedRecheck.classification.dispatchAllowed === true;
+    if (cardDispatch !== freshDispatch) {
+      return fail('STALE_REVISION', '分级结论已变化，计划卡作废，请重新提案。', {
+        reason: 'CLASSIFICATION_CHANGED',
+      });
+    }
+    // R11-I1F ②：重算结论必须为 true。批准证据与提案分级任何一方说「不许派发」都不能过；
+    // 一方 true 一方 false 属于跨源矛盾，用冲突码而不是静默采信任一侧。
+    if (!freshDispatch) {
+      return fail('CLASSIFICATION_INCOMPLETE', '重算的可信分级未允许派发（dispatchAllowed !== true），补齐分类/验收后重新提案。', {
+        reason: 'DISPATCH_NOT_ALLOWED',
+        dispatchAllowed: false,
+        needsCompletion: trustedRecheck.classification.needsCompletion === true,
+        classification: trustedRecheck.classification,
+      });
+    }
+
     // R11-I2 ①：顺序固定为「分级证据 → 原子认领 → 写已批状态」。
     // 证据不足或已被另一窗认领时，既不写已批状态也不占运行槽，待批卡原样留着刷新后可重试。
-    const dispatchGate = resolvePlanDispatchGate(pendingPlanCard, binding, modeState);
-    if (!dispatchGate.ok) return dispatchGate;
+    const dispatchGate = resolvePlanDispatchGate(pendingPlanCard, binding, modeState, { admissionEnabled: true });
+    if (!dispatchGate.ok) {
+      // R11-I1F ②：可信提案说可以派发、派发证据却说不行，不能挑一个信的。
+      if (dispatchGate.reason === 'DISPATCH_NOT_ALLOWED' && dispatchGate.dispatchVerdict === 'explicit-false') {
+        return fail('CLASSIFICATION_CONFLICT', '可信提案与派发证据结论冲突：提案允许派发，派发证据拒绝。', {
+          reason: 'DISPATCH_EVIDENCE_CONFLICT',
+          trustedDispatchAllowed: true,
+          dispatchAllowed: false,
+          dispatchClassification: dispatchGate.classification || null,
+        });
+      }
+      return dispatchGate;
+    }
+    if (dispatchGate.classification && dispatchGate.classification.dispatchAllowed !== true) {
+      return fail('CLASSIFICATION_CONFLICT', '派发证据没有给出明确的允许结论，与已批准的可信提案冲突。', {
+        reason: 'DISPATCH_EVIDENCE_CONFLICT',
+        trustedDispatchAllowed: true,
+        dispatchAllowed: dispatchGate.classification.dispatchAllowed,
+      });
+    }
     const runClaim = claimPlanRun(pendingPlanCard);
     if (!runClaim.ok) return runClaim;
 

@@ -225,7 +225,36 @@ async function executeProductionPublish({
   if (lockManager && holdProjectLock) {
     projectLock = lockManager.acquire(binding, { owner: mergeCard.publishKey, kind: 'run' });
     if (!projectLock.ok) {
-      return fail(projectLock.error || 'PROJECT_LOCKED', projectLock.detail || '无法取得项目运行锁。', {
+      const lockErr = projectLock.error || 'PROJECT_LOCKED';
+      if (lockErr === 'PROJECT_LOCKED') {
+        const journalValid = () => (
+          !coordinator.journal
+          || typeof coordinator.journal.inspectFormatVersion !== 'function'
+          || coordinator.journal.inspectFormatVersion().valid
+        );
+        if (journalValid()) {
+          let done = coordinator.journal && typeof coordinator.journal.latest === 'function'
+            ? coordinator.journal.latest(mergeCard.publishKey)
+            : null;
+          if ((!done || done.phase !== PUBLISH_PHASES.COMPLETED) && typeof coordinator.waitForCompletion === 'function') {
+            done = await coordinator.waitForCompletion(mergeCard.publishKey);
+          }
+          if ((!done || done.phase !== PUBLISH_PHASES.COMPLETED)
+            && coordinator.journal && typeof coordinator.journal.latest === 'function') {
+            done = coordinator.journal.latest(mergeCard.publishKey);
+          }
+          if (done && done.phase === PUBLISH_PHASES.COMPLETED && journalValid()) {
+            return {
+              ok: true,
+              published: false,
+              duplicate: true,
+              receipt: done.receipt,
+              publishId: done.publishId,
+            };
+          }
+        }
+      }
+      return fail(lockErr, projectLock.detail || '无法取得项目运行锁。', {
         published: false,
       });
     }

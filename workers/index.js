@@ -631,6 +631,38 @@ function createWorkerRegistry({
   };
 }
 
+// R11-I1：宿主选角/适配器证据的唯一目录来源。只读快照（数组与能力表都复制），
+// 渲染进程拿不到、也不能改写目录里的家族。toolId 用「kind:id」拼，避免与准入
+// 注册表里的 codex-cli / host-file-tool 等工具 ID 混用。
+function collectAdapterCatalogEntries() {
+  const entries = [];
+  for (const [id, meta] of Object.entries(EXPERIMENTAL_WRITER_CATALOG)) {
+    entries.push({
+      toolId: `sandbox-writer:${id}`,
+      kind: meta.kind,
+      id,
+      label: meta.label,
+      model: meta.model,
+      family: meta.family,
+      capabilities: meta.capabilities.slice(),
+    });
+  }
+  for (const id of CLI_REVIEWER_IDS) {
+    const meta = CLI_REVIEWER_CATALOG[id];
+    if (!meta) continue;
+    entries.push({
+      toolId: `cli-reviewer:${id}`,
+      kind: meta.kind,
+      id,
+      label: meta.label,
+      model: meta.model,
+      family: meta.family,
+      capabilities: meta.capabilities.slice(),
+    });
+  }
+  return entries;
+}
+
 module.exports = {
   UNINTEGRATED_WORKERS,
   WORKER_CATALOG,
@@ -639,6 +671,7 @@ module.exports = {
   CLI_REVIEWER_CATALOG,
   WRITE_INTERCEPTION_MODE,
   buildQoderDispatchCapability,
+  collectAdapterCatalogEntries,
   resolveModelVendorPolicy,
   listMemberModelDescriptors,
   createWorkerRegistry,

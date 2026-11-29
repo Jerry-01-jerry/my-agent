@@ -1940,9 +1940,9 @@ function createPublishCoordinator({
       let intentsRecorded = 0;
       const recordIntent = (opInfo) => {
         intentsRecorded += 1;
-        return journal.recordOpIntent({ key, ...opInfo });
+        return journal.recordOpIntent({ ...opInfo, key });
       };
-      const recordReceipt = (receiptInfo) => journal.recordOpReceipt({ key, ...receiptInfo });
+      const recordReceipt = (receiptInfo) => journal.recordOpReceipt({ ...receiptInfo, key });
 
       try {
         // 交给 apply 的是只读视图：能读状态、做对账，但摸不到 begin/complete/abort/unlock 这些写入口。

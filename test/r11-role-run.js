@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const Module = require('node:module');
 const { spawn } = require('node:child_process');
 const os = require('node:os');
+const crypto = require('node:crypto');
 const path = require('node:path');
 
 const admission = require('../project/role-admission');
@@ -19,6 +20,52 @@ const roleProcTime = require('../project/role-proc-time');
 const { createFolderRegistry } = require('../project/files');
 const { createSnapshot } = require('../project/snapshot');
 const { openBudgetLedger } = require('../project/leader-budget');
+
+
+function defaultTrustedProposal(req = {}) {
+  // R11-I1F ③/④：宿主证据（文件内容哈希 + 图 + 适配器 + 测试指纹）与宿主算好的分级摘要。
+  // 控制器会按证据算指纹并要求批准时复算一致；摘要字段必须自有且类型正确。
+  return {
+    evidence: {
+      baselineFiles: ['src/a.js'],
+      baselineTreeHash: crypto.createHash('sha256').update('r11-i1f-fixture-tree', 'utf8').digest('hex'),
+      dependencyGraph: { modules: {}, edges: [], issues: [] },
+      adapter: {
+        supported: true,
+        supportsFileListing: true,
+        supportsEntryRecognition: true,
+        supportsTestExecution: true,
+        riskVerifiable: true,
+      },
+      testFingerprint: { command: 'node test', sha256: 'f'.repeat(64) },
+      acceptanceItems: [],
+      aliases: {},
+    },
+    classification: {
+      policyVersion: 'r11-plan-v1',
+      tier: 'architecture',
+      fastTrackKind: null,
+      dispatchAllowed: true,
+      needsCompletion: false,
+      requiresSerialByOpaqueDependency: false,
+    },
+  };
+}
+
+function defaultDispatchEvidence(req = {}) {
+  return {
+    spaceId: req.spaceId ?? null,
+    planId: req.planId ?? null,
+    revision: req.revision ?? null,
+    bindingEpoch: req.bindingEpoch ?? null,
+    modeRevision: req.modeRevision ?? null,
+    dispatchAllowed: true,
+    needsCompletion: false,
+    policyVersion: 'r11-i1-test',
+    tier: 'architecture',
+    fastTrackKind: null,
+  };
+}
 
 async function runRoleRunTests(test) {
   const tempDirs = [];
@@ -342,6 +389,8 @@ async function runRoleRunTests(test) {
     const binding = { spaceId: 'sp1', folderId: 'fld-1', bindingEpoch: 1, realPath: dir };
 
     const ctrl = roleRun.createRoleSplitController({
+      getDispatchEvidence: (req) => defaultDispatchEvidence(req),
+      getTrustedProposal: () => defaultTrustedProposal(),
       spaceId: 'sp1',
       getBinding: () => binding,
       isAutonomyV2Enabled: () => true,
@@ -949,6 +998,8 @@ async function runRoleRunTests(test) {
     const fix = makeValidAdmissionFixture(dir);
     const binding = { spaceId: 'sp-lu', folderId: 'fld-lu', bindingEpoch: 1, realPath: dir };
     const ctrl = roleRun.createRoleSplitController({
+      getDispatchEvidence: (req) => defaultDispatchEvidence(req),
+      getTrustedProposal: () => defaultTrustedProposal(),
       spaceId: 'sp-lu',
       getBinding: () => binding,
       isAutonomyV2Enabled: () => true,
@@ -988,6 +1039,8 @@ async function runRoleRunTests(test) {
   function makeRoleSplitController(dir, { fixtureOverrides = {}, mode = 'auto', modeRevision = 0, admissionOverrides = {}, autonomyV2 = true } = {}) {
     const fix = makeValidAdmissionFixture(dir, fixtureOverrides);
     const ctrl = roleRun.createRoleSplitController({
+      getDispatchEvidence: (req) => defaultDispatchEvidence(req),
+      getTrustedProposal: () => defaultTrustedProposal(),
       spaceId: 'sp-gf',
       getBinding: () => ({ spaceId: 'sp-gf', folderId: 'fld-gf', bindingEpoch: 1, realPath: dir }),
       isAutonomyV2Enabled: () => autonomyV2,
@@ -1060,6 +1113,8 @@ async function runRoleRunTests(test) {
     const dir2 = makeTemp('r11gf-p11b-');
     const fix2 = makeValidAdmissionFixture(dir2);
     const ctrl2 = drifted.createRoleSplitController({
+      getDispatchEvidence: (req) => defaultDispatchEvidence(req),
+      getTrustedProposal: () => defaultTrustedProposal(),
       spaceId: 'sp-gf2',
       getBinding: () => ({ spaceId: 'sp-gf2', folderId: 'fld-gf2', bindingEpoch: 1, realPath: dir2 }),
       isAutonomyV2Enabled: () => true,
@@ -1786,6 +1841,8 @@ async function runRoleRunTests(test) {
     const fix = makeValidAdmissionFixture(dir);
     const live = { bindingEpoch: 1, mode: 'auto', modeRevision: 0 };
     const ctrl = roleRun.createRoleSplitController({
+      getDispatchEvidence: (req) => defaultDispatchEvidence(req),
+      getTrustedProposal: () => defaultTrustedProposal(),
       spaceId: 'sp-gf4',
       getBinding: () => ({ spaceId: 'sp-gf4', folderId: 'fld-gf4', bindingEpoch: live.bindingEpoch, realPath: dir }),
       isAutonomyV2Enabled: () => true,
@@ -1992,6 +2049,8 @@ async function runRoleRunTests(test) {
     const dir = makeTemp('r11g2-m1-');
     const fix = makeValidAdmissionFixture(dir);
     const ctrl = mod.createRoleSplitController({
+      getDispatchEvidence: (req) => defaultDispatchEvidence(req),
+      getTrustedProposal: () => defaultTrustedProposal(),
       spaceId: 'sp-m1',
       getBinding: () => ({ spaceId: 'sp-m1', folderId: 'fld-m1', bindingEpoch: 1, realPath: dir }),
       isAutonomyV2Enabled: () => false, // 开关关闭！
@@ -2014,6 +2073,8 @@ async function runRoleRunTests(test) {
     const dir = makeTemp('r11g2-m2-');
     const fix = makeValidAdmissionFixture(dir);
     const ctrl = mod.createRoleSplitController({
+      getDispatchEvidence: (req) => defaultDispatchEvidence(req),
+      getTrustedProposal: () => defaultTrustedProposal(),
       spaceId: 'sp-m2',
       getBinding: () => ({ spaceId: 'sp-m2', folderId: 'fld-m2', bindingEpoch: 1, realPath: dir }),
       isAutonomyV2Enabled: () => true,
@@ -2161,6 +2222,8 @@ async function runRoleRunTests(test) {
     const dir = makeTemp('r11gf2-m11-');
     const fix = makeValidAdmissionFixture(dir);
     const ctrl = mod.createRoleSplitController({
+      getDispatchEvidence: (req) => defaultDispatchEvidence(req),
+      getTrustedProposal: () => defaultTrustedProposal(),
       spaceId: 'sp-m11',
       getBinding: () => ({ spaceId: 'sp-m11', folderId: 'fld-m11', bindingEpoch: 1, realPath: dir }),
       isAutonomyV2Enabled: () => true,
@@ -2267,6 +2330,8 @@ async function runRoleRunTests(test) {
     const dir = makeTemp('r11gf3-m14-');
     const fix = makeValidAdmissionFixture(dir);
     const ctrl = mod.createRoleSplitController({
+      getDispatchEvidence: (req) => defaultDispatchEvidence(req),
+      getTrustedProposal: () => defaultTrustedProposal(),
       spaceId: 'sp-m14',
       getBinding: () => ({ spaceId: 'sp-m14', folderId: 'fld-m14', bindingEpoch: 1, realPath: dir }),
       isAutonomyV2Enabled: () => true,
@@ -2306,6 +2371,8 @@ async function runRoleRunTests(test) {
     const dir = makeTemp('r11gf3-m16-');
     const fix = makeValidAdmissionFixture(dir);
     const ctrl = mod.createRoleSplitController({
+      getDispatchEvidence: (req) => defaultDispatchEvidence(req),
+      getTrustedProposal: () => defaultTrustedProposal(),
       spaceId: 'sp-m16',
       getBinding: () => ({ spaceId: 'sp-m16', folderId: 'fld-m16', bindingEpoch: 1, realPath: dir }),
       isAutonomyV2Enabled: () => true,
@@ -2341,6 +2408,7 @@ async function runRoleRunTests(test) {
         requiredAdapters: fix.requiredAdapters,
       }),
       getDispatchEvidence: () => evidenceRef.value,
+      getTrustedProposal: () => defaultTrustedProposal(),
       dataDir: path.join(dir, 'data'),
     });
     const owner = { role: 'owner', id: 'owner' };
@@ -2495,13 +2563,15 @@ async function runRoleRunTests(test) {
     assert.equal(noEvidence.code, 'CLASSIFICATION_INCOMPLETE');
     assert.equal(noEvidence.reason, 'EVIDENCE_UNAVAILABLE');
 
+    // R11-I1F ②：派发证据明确写 false、而可信提案是 true —— 跨源矛盾按冲突码拒。
+    // 缺字段/非 true 仍按证据不完整（下面 stray 之前那条用例覆盖）。
     evidenceRef.value = { spaceId: 'sp-i2', planId, revision: 1, bindingEpoch: 1, modeRevision: 0, dispatchAllowed: false, needsCompletion: true };
     const blocked = rig.approve();
     assert.equal(blocked.ok, false, JSON.stringify(blocked));
-    assert.equal(blocked.code, 'CLASSIFICATION_INCOMPLETE');
-    assert.equal(blocked.reason, 'DISPATCH_NOT_ALLOWED');
+    assert.equal(blocked.code, 'CLASSIFICATION_CONFLICT');
+    assert.equal(blocked.reason, 'DISPATCH_EVIDENCE_CONFLICT');
     assert.equal(blocked.dispatchAllowed, false);
-    assert.equal(blocked.needsCompletion, true);
+    assert.equal(blocked.trustedDispatchAllowed, true);
 
     evidenceRef.value = { spaceId: 'sp-i2', planId: 'rsplan-other', revision: 1, bindingEpoch: 1, modeRevision: 0, dispatchAllowed: true };
     const stray = rig.approve();
@@ -2715,6 +2785,8 @@ async function runRoleRunTests(test) {
     const dir = makeTemp('r11i2f-m25-');
     const fix = makeValidAdmissionFixture(dir);
     const ctrl = mod.createRoleSplitController({
+      getDispatchEvidence: (req) => defaultDispatchEvidence(req),
+      getTrustedProposal: () => defaultTrustedProposal(),
       spaceId: 'sp-gf4',
       getBinding: () => ({ spaceId: 'sp-gf4', folderId: 'fld-gf4', bindingEpoch: 1, realPath: dir }),
       isAutonomyV2Enabled: () => true,
@@ -2973,8 +3045,10 @@ async function runRoleRunTests(test) {
 
     // M23：未放行也批（dispatchAllowed 闸门被拆）
     const mut23 = loadRoleRunMutant([
-      ["    // R11-I2G：结论也必须是自有属性——继承来的 dispatchAllowed:true 不算宿主结论。\n    if (!Object.hasOwn(evidence, 'dispatchAllowed') || evidence.dispatchAllowed !== true) {\n      return notAllowed(evidence, 'DISPATCH_NOT_ALLOWED');\n    }",
-       "    if (false) return notAllowed(evidence, 'DISPATCH_NOT_ALLOWED'); // 变异点：未放行也批"],
+      ["    if (!Object.hasOwn(evidence, 'dispatchAllowed') || evidence.dispatchAllowed !== true) {\n      // R11-I1F ②：只有「证据明确写了 false」才算与可信提案矛盾；缺字段/非 true 仍是证据不完整。\n      const verdict = !Object.hasOwn(evidence, 'dispatchAllowed')",
+       "    if (false) {\n      const verdict = !Object.hasOwn(evidence, 'dispatchAllowed')"],
+      ["    if (dispatchGate.classification && dispatchGate.classification.dispatchAllowed !== true) {",
+       "    if (false && dispatchGate.classification && dispatchGate.classification.dispatchAllowed !== true) { // 变异点：连冲突检查一起拆"],
     ]);
     assert.equal(await i2m23Probe(mut23), true, 'M23（未放行也批计划）必须被捕获');
   });
@@ -2983,6 +3057,8 @@ async function runRoleRunTests(test) {
     const fix = makeValidAdmissionFixture(dir);
     const live = { bindingEpoch: 1, mode: 'auto', modeRevision: 0 };
     const ctrl = mod.createRoleSplitController({
+      getDispatchEvidence: (req) => defaultDispatchEvidence(req),
+      getTrustedProposal: () => defaultTrustedProposal(),
       spaceId,
       getBinding: () => ({ spaceId, folderId: `fld-${spaceId}`, bindingEpoch: live.bindingEpoch, realPath: dir }),
       isAutonomyV2Enabled: () => true,
@@ -3234,6 +3310,9 @@ async function runRoleRunTests(test) {
     ]);
     assert.equal(await m19Probe(mut19), true, 'M19（结案无条件清待批卡）必须被捕获');
   });
+
+  // R11-I1：可信提案/适配器证据/实际回显的专项回归（独立文件，经此处注册进 npm test）。
+  await require('./r11-role-host-evidence').runHostEvidenceTests(test);
 
   // 清理临时目录
   for (const dir of tempDirs) {

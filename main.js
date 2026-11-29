@@ -1465,14 +1465,13 @@ function createProjectMemberIpcBridge(deps) {
     const { current, res } = await checkedMemberResult(ctx, () =>
       // R11-GF P1-1/P1-2：只透传业务字段。预算、验收预留、准入清单一律由宿主推导，
       // requiredAdapters / testerCalls / estimatedCalls / hostMaxCalls 不再有任何透传入口。
+      // R11-I1：这里只透传任务意图。tier / classificationInput / vendorSelectionInput
+      // 属于宿主托管字段，渲染端一旦提交会在控制器白名单处 FORBIDDEN_PAYLOAD_FIELD。
       ctx.rt.leader.projectManager.proposeRoleSplit({
         goal: typeof payload.goal === 'string' ? payload.goal : '',
-        tier: typeof payload.tier === 'string' ? payload.tier : 'role_split',
         // R11-GF2 P2-4：这里是转发口，不是清洗口。非数组 tasks 原样交给控制器去拒
         // （INVALID_TASKS），否则字符串/对象会被悄悄变成空清单，出一张「0 任务」的卡。
         tasks: payload.tasks,
-        classificationInput: payload.classificationInput && typeof payload.classificationInput === 'object' ? payload.classificationInput : undefined,
-        vendorSelectionInput: payload.vendorSelectionInput && typeof payload.vendorSelectionInput === 'object' ? payload.vendorSelectionInput : undefined,
       })
     );
     if (!current) return staleContext();
@@ -1528,7 +1527,10 @@ function createProjectMemberIpcBridge(deps) {
         {
           mergeCardId: payload.mergeCardId,
           mergeCardVersion: payload.mergeCardVersion,
-          approvedSensitiveOps: Array.isArray(payload.approvedSensitiveOps) ? payload.approvedSensitiveOps : [],
+          // R11-I1 移交 ②：原样转发。undefined（未带该字段）与显式非数组（对象/字符串）
+          // 必须保持区别——控制器用 parseApprovedSensitiveOps 统一拒非数组，这里降级成 []
+          // 会把伪造对象洗成「没有敏感项」。
+          approvedSensitiveOps: payload.approvedSensitiveOps,
         },
         ROLE_SPLIT_HOST_OWNER,
         applyFn
