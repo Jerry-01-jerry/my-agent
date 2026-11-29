@@ -2581,6 +2581,191 @@ async function runRoleRunTests(test) {
     assert.equal(afterInvalidate.code, 'STALE_REVISION');
   });
 
+  await test('R11-I2F ① 证据作用域五项必填：逐项省略×5/全省/错值×5 全拒且不认领，modeRevision:0 合法放行', async () => {
+    const dir = makeTemp('r11i2f-scope-');
+    const evidenceRef = { value: null };
+    const rig = makeI2GateRig(roleRun, 'sp-i2f', dir, evidenceRef);
+    assert.ok(rig, '计划控制器夹具必须可用');
+    const planId = rig.proposed.card.planId;
+    const fullScope = () => ({ spaceId: 'sp-i2f', planId, revision: 1, bindingEpoch: 1, modeRevision: 0, dispatchAllowed: true });
+
+    const expectRejected = (res, label, expectMissing, expectMismatched) => {
+      assert.equal(res.ok, false, `${label} 必须被拒：${JSON.stringify(res)}`);
+      assert.equal(res.code, 'CLASSIFICATION_INCOMPLETE', `${label} 拒绝码不对：${JSON.stringify(res)}`);
+      assert.equal(res.reason, 'EVIDENCE_SCOPE_MISMATCH', `${label} 拒绝原因不对：${JSON.stringify(res)}`);
+      assert.deepEqual(res.missingFields || [], expectMissing, `${label} 缺项清单不对：${JSON.stringify(res)}`);
+      assert.deepEqual(res.mismatchedFields || [], expectMismatched, `${label} 错值清单不对：${JSON.stringify(res)}`);
+      const st = rig.ctrl.getState();
+      assert.equal(st.approvedPlanCard, null, `${label}：不许写已批状态`);
+      assert.deepEqual(st.planRuns, [], `${label}：不许占运行槽`);
+      assert.equal(st.pendingPlanCard.planId, planId, `${label}：待批卡必须原样留着`);
+    };
+
+    // 逐项省略 ×5：缺一项就是「证据证明不了自己属于这张卡」。
+    for (const field of ['spaceId', 'planId', 'revision', 'bindingEpoch', 'modeRevision']) {
+      const evidence = fullScope();
+      delete evidence[field];
+      evidenceRef.value = evidence;
+      expectRejected(rig.approve(), `缺 ${field}`, [field], []);
+    }
+
+    // 五项全省：只给结论，作用域一个都拿不出来。
+    evidenceRef.value = { dispatchAllowed: true };
+    expectRejected(rig.approve(), '五项全省', ['spaceId', 'planId', 'revision', 'bindingEpoch', 'modeRevision'], []);
+
+    // 错值 ×5：字段在但指向别的卡/别的群/别的代次/别的模式版本。
+    const wrongValues = {
+      spaceId: 'sp-other',
+      planId: 'rsplan-other',
+      revision: 2,
+      bindingEpoch: 9,
+      modeRevision: 3,
+    };
+    for (const field of Object.keys(wrongValues)) {
+      const evidence = { ...fullScope(), [field]: wrongValues[field] };
+      evidenceRef.value = evidence;
+      expectRejected(rig.approve(), `错值 ${field}`, [], [field]);
+    }
+
+    // modeRevision:0 是合法值（不是「没填」），五项齐全必须放行并认领一条运行。
+    evidenceRef.value = fullScope();
+    const first = rig.approve();
+    assert.equal(first.ok, true, `modeRevision:0 必须放行：${JSON.stringify(first)}`);
+    assert.equal(first.claimState, 'claimed');
+    const st = rig.ctrl.getState();
+    assert.equal(st.approvedPlanCard.dispatchEvidence.source, 'host');
+    assert.equal(st.planRuns.length, 1, JSON.stringify(st.planRuns));
+    assert.equal(st.planRuns[0].modeRevision, 0);
+  });
+
+  await test('R11-I2F ② 迟到回放只回原回执：解锁错误、结案审计、回放缓存、待批位、计划台账全部不动', async () => {
+    const dir = makeTemp('r11i2f-replay-');
+    const { ctrl } = makeGf4Controller(dir);
+    const { owner, card, finalHash } = prepareGf4Merge(ctrl, { sensitiveOps: [{ id: 'op-1' }] });
+    let applyCalls = 0;
+    const apply = async () => {
+      applyCalls += 1;
+      return { ok: true, receipt: { receiptId: 'rcpt-i2f', treeHash: finalHash } };
+    };
+    const published = await ctrl.approveMerge(
+      { mergeCardId: card.mergeCardId, mergeCardVersion: 1, approvedSensitiveOps: ['op-1'] },
+      owner,
+      apply
+    );
+    assert.equal(published.ok, true, JSON.stringify(published));
+    assert.equal(published.published, true);
+
+    // 显式解锁失败把 NOTHING_TO_UNLOCK 留在 lastLockError：迟到回放不许把它抹掉。
+    const unlock = await ctrl.unlockPublish({ reason: '人工检查' }, owner);
+    assert.equal(unlock.ok, false);
+    assert.equal(unlock.code, 'NOTHING_TO_UNLOCK');
+    const before = ctrl.getState();
+    assert.equal(before.lastLockError.code, 'NOTHING_TO_UNLOCK');
+
+    const replay = await ctrl.approveMerge(
+      { mergeCardId: card.mergeCardId, mergeCardVersion: 1, approvedSensitiveOps: ['op-1'] },
+      owner,
+      () => { throw new Error('回放不许再执行 apply'); }
+    );
+    assert.equal(replay.ok, true, JSON.stringify(replay));
+    assert.equal(replay.duplicate, true);
+    assert.equal(replay.replay, true);
+    assert.equal(replay.receipt.receiptId, 'rcpt-i2f');
+    assert.equal(applyCalls, 1, '回放不许再跑 apply');
+
+    const after = ctrl.getState();
+    assert.equal(after.lastLockError.code, 'NOTHING_TO_UNLOCK', '回放不许改错误状态');
+    assert.deepEqual(after.lastPublishState, before.lastPublishState, '回放不许改结案审计');
+    assert.deepEqual(after.lastMergeCard, before.lastMergeCard, '回放不许改回放缓存');
+    assert.equal(after.pendingMergeCard, before.pendingMergeCard);
+    assert.deepEqual(after.planRun, before.planRun);
+    assert.deepEqual(after.planRuns, before.planRuns);
+
+    // 连回放两次也一样：只要每次都只回原回执，快照就不该有任何变化。
+    const replayAgain = await ctrl.approveMerge(
+      { mergeCardId: card.mergeCardId, mergeCardVersion: 1, approvedSensitiveOps: ['op-1'] },
+      owner,
+      () => { throw new Error('回放不许再执行 apply'); }
+    );
+    assert.equal(replayAgain.ok, true);
+    const finalState = ctrl.getState();
+    assert.equal(finalState.lastLockError.code, 'NOTHING_TO_UNLOCK');
+    assert.deepEqual(finalState.lastPublishState, before.lastPublishState);
+    assert.equal(applyCalls, 1);
+  });
+
+  const i2m24Probe = async (mod) => {
+    const evidenceRef = { value: null };
+    const rig = makeI2GateRig(mod, 'i2m24', makeTemp('r11i2f-m24-'), evidenceRef);
+    if (!rig) return false;
+    // 五项只给四项（省 modeRevision），结论放行。
+    evidenceRef.value = {
+      spaceId: 'i2m24',
+      planId: rig.proposed.card.planId,
+      revision: 1,
+      bindingEpoch: 1,
+      dispatchAllowed: true,
+    };
+    const res = rig.approve();
+    // 变异体：恢复 !== undefined 跳过 → 缺字段的证据照样批准并认领。
+    return Boolean(res && res.ok === true);
+  };
+
+  const i2m25Probe = async (mod) => {
+    const dir = makeTemp('r11i2f-m25-');
+    const fix = makeValidAdmissionFixture(dir);
+    const ctrl = mod.createRoleSplitController({
+      spaceId: 'sp-gf4',
+      getBinding: () => ({ spaceId: 'sp-gf4', folderId: 'fld-gf4', bindingEpoch: 1, realPath: dir }),
+      isAutonomyV2Enabled: () => true,
+      getMemberMode: () => ({ mode: 'auto', modeRevision: 0 }),
+      getAdmissionConfig: () => ({
+        recordPath: fix.recordPath,
+        registryPath: fix.registryPath,
+        acceptanceManifest: fix.acceptanceManifest,
+        installedAdapters: fix.installedAdapters,
+        requiredAdapters: fix.requiredAdapters,
+      }),
+      dataDir: path.join(dir, 'data'),
+    });
+    const { owner, card, finalHash } = prepareGf4Merge(ctrl, {});
+    const published = await ctrl.approveMerge(
+      { mergeCardId: card.mergeCardId, mergeCardVersion: 1, approvedSensitiveOps: [] },
+      owner,
+      async () => ({ ok: true, receipt: { receiptId: 'rcpt-m25', treeHash: finalHash } })
+    );
+    if (!published || !published.published) return false;
+    const unlock = await ctrl.unlockPublish({ reason: '人工检查' }, owner);
+    if (!unlock || unlock.code !== 'NOTHING_TO_UNLOCK') return false;
+    const replay = await ctrl.approveMerge(
+      { mergeCardId: card.mergeCardId, mergeCardVersion: 1, approvedSensitiveOps: [] },
+      owner,
+      () => { throw new Error('回放不许再执行 apply'); }
+    );
+    if (!replay || !replay.ok) return false;
+    const state = ctrl.getState();
+    // 变异体：回放重新清 lastLockError，把 NOTHING_TO_UNLOCK 抹成 null。
+    return state.lastLockError === null;
+  };
+
+  const i2m26Probe = async (mod) => {
+    const evidenceRef = { value: null };
+    const rig = makeI2GateRig(mod, 'i2m26', makeTemp('r11i2g-m26-'), evidenceRef);
+    if (!rig) return false;
+    // 五项全放原型，自有属性只有 dispatchAllowed:true。
+    const inherited = {
+      spaceId: 'i2m26',
+      planId: rig.proposed.card.planId,
+      revision: 1,
+      bindingEpoch: 1,
+      modeRevision: 0,
+    };
+    evidenceRef.value = Object.assign(Object.create(inherited), { dispatchAllowed: true });
+    const res = rig.approve();
+    // 变异体：去掉 hasOwn → 继承来的作用域被当成提供了，照样批准并认领。
+    return Boolean(res && res.ok === true);
+  };
+
   // R11-I2 变异探针：每条探针返回 true = 变异体复现了 bug（即被测断言能抓住它）。
   const i2m20Probe = async (mod) => {
     const rig = makeMutantMergeRig(mod, { spaceId: 'i2m20', dir: makeTemp('r11i2-m20-'), sensitiveOps: [{ id: 'op-1' }] });
@@ -2673,6 +2858,87 @@ async function runRoleRunTests(test) {
     return Boolean(res && res.ok === true);
   };
 
+  await test('R11-I2F 变异：恢复 !== undefined 跳过 / 回放重新清 lastLockError 全部被捕获，真实实现全拦', async () => {
+    assert.equal(await i2m24Probe(roleRun), false, '真实实现：缺字段的证据不许批准');
+    assert.equal(await i2m25Probe(roleRun), false, '真实实现：回放不许清错误状态');
+
+    // M24：作用域检查退回「缺字段就跳过」
+    const mut24 = loadRoleRunMutant([
+      ["    for (const field of ['spaceId', 'planId', 'revision', 'bindingEpoch', 'modeRevision']) {\n      if (!Object.hasOwn(evidence, field) || evidence[field] === undefined) {\n        missingFields.push(field);\n        continue;\n      }\n      if (evidence[field] !== expectedScope[field]) mismatchedFields.push(field);\n    }",
+       "    for (const field of ['spaceId', 'planId', 'revision', 'bindingEpoch', 'modeRevision']) {\n      const value = evidence[field];\n      if (value === undefined) continue; // 变异点：恢复 !== undefined 跳过\n      if (value !== expectedScope[field]) mismatchedFields.push(field);\n    }"],
+    ]);
+    assert.equal(await i2m24Probe(mut24), true, 'M24（恢复 !== undefined 跳过）必须被捕获');
+
+    // M25：回放成功分支重新清 lastLockError
+    const mut25 = loadRoleRunMutant([
+      ['    return {\n      ok: true,\n      duplicate: true,\n      replay: true,',
+       '    lastLockError = null; // 变异点：回放重新清错误状态\n    return {\n      ok: true,\n      duplicate: true,\n      replay: true,'],
+    ]);
+    assert.equal(await i2m25Probe(mut25), true, 'M25（回放重新清 lastLockError）必须被捕获');
+  });
+
+  await test('R11-I2G 自有属性检查：五项各放原型×5 / 全放原型 / dispatchAllowed 放原型 一律拒批，自有齐全仍放行', async () => {
+    const dir = makeTemp('r11i2g-own-');
+    const evidenceRef = { value: null };
+    const rig = makeI2GateRig(roleRun, 'sp-i2g', dir, evidenceRef);
+    assert.ok(rig, '计划控制器夹具必须可用');
+    const planId = rig.proposed.card.planId;
+    const ownScope = () => ({ spaceId: 'sp-i2g', planId, revision: 1, bindingEpoch: 1, modeRevision: 0, dispatchAllowed: true });
+    const expectRejected = (res, label, expectMissing) => {
+      assert.equal(res.ok, false, `${label} 必须被拒：${JSON.stringify(res)}`);
+      assert.equal(res.code, 'CLASSIFICATION_INCOMPLETE', `${label} 拒绝码不对：${JSON.stringify(res)}`);
+      assert.equal(res.reason, 'EVIDENCE_SCOPE_MISMATCH', `${label} 拒绝原因不对：${JSON.stringify(res)}`);
+      assert.deepEqual(res.missingFields || [], expectMissing, `${label} 缺项清单不对：${JSON.stringify(res)}`);
+      const st = rig.ctrl.getState();
+      assert.equal(st.approvedPlanCard, null, `${label}：不许写已批状态`);
+      assert.deepEqual(st.planRuns, [], `${label}：不许占运行槽`);
+      assert.equal(st.pendingPlanCard.planId, planId, `${label}：待批卡必须原样留着`);
+    };
+
+    // 五项各放原型：继承来的值再对也不算提供。
+    for (const field of ['spaceId', 'planId', 'revision', 'bindingEpoch', 'modeRevision']) {
+      const own = ownScope();
+      const inheritedValue = own[field];
+      delete own[field];
+      const prototype = { [field]: inheritedValue };
+      evidenceRef.value = Object.assign(Object.create(prototype), own);
+      assert.equal(Object.hasOwn(evidenceRef.value, field), false, `探针构造失败：${field} 必须在原型上`);
+      expectRejected(rig.approve(), `原型放 ${field}`, [field]);
+    }
+
+    // 五项全放原型，只留自有 dispatchAllowed。
+    const inheritedAll = { spaceId: 'sp-i2g', planId, revision: 1, bindingEpoch: 1, modeRevision: 0 };
+    evidenceRef.value = Object.assign(Object.create(inheritedAll), { dispatchAllowed: true });
+    expectRejected(rig.approve(), '五项全放原型', ['spaceId', 'planId', 'revision', 'bindingEpoch', 'modeRevision']);
+
+    // dispatchAllowed 放原型、五项自有：结论不是自有属性，不算宿主结论。
+    evidenceRef.value = Object.assign(Object.create({ dispatchAllowed: true }), {
+      spaceId: 'sp-i2g', planId, revision: 1, bindingEpoch: 1, modeRevision: 0,
+    });
+    const inheritedConclusion = rig.approve();
+    assert.equal(inheritedConclusion.ok, false, `原型放 dispatchAllowed 必须被拒：${JSON.stringify(inheritedConclusion)}`);
+    assert.equal(inheritedConclusion.code, 'CLASSIFICATION_INCOMPLETE');
+    assert.equal(inheritedConclusion.reason, 'DISPATCH_NOT_ALLOWED');
+    assert.equal(rig.ctrl.getState().approvedPlanCard, null);
+    assert.deepEqual(rig.ctrl.getState().planRuns, []);
+
+    // 自有属性齐全（普通对象）→ 照常放行并认领一次。
+    evidenceRef.value = ownScope();
+    const ok = rig.approve();
+    assert.equal(ok.ok, true, `自有齐全必须放行：${JSON.stringify(ok)}`);
+    assert.equal(rig.ctrl.getState().planRuns.length, 1);
+  });
+
+  await test('R11-I2G 变异：去掉 hasOwn 被捕获，真实实现拦住原型伪造作用域', async () => {
+    assert.equal(await i2m26Probe(roleRun), false, '真实实现：继承来的作用域字段不许当提供');
+
+    const mut26 = loadRoleRunMutant([
+      ["      if (!Object.hasOwn(evidence, field) || evidence[field] === undefined) {",
+       "      if (evidence[field] === undefined) { // 变异点：去掉 hasOwn"],
+    ]);
+    assert.equal(await i2m26Probe(mut26), true, 'M26（去掉 hasOwn）必须被捕获');
+  });
+
   await test('R11-I2 变异：回放把对象转键 / 重复成功覆写审计 / 旧响应清新卡 / 未放行也批计划 全部被捕获，真实实现全部拦住', async () => {
     // 真实实现自检：四条探针都不许复现 bug。
     assert.equal(await i2m20Probe(roleRun), false, '真实实现：回放不许把对象转键');
@@ -2707,7 +2973,7 @@ async function runRoleRunTests(test) {
 
     // M23：未放行也批（dispatchAllowed 闸门被拆）
     const mut23 = loadRoleRunMutant([
-      ["    if (evidence.dispatchAllowed !== true) return notAllowed(evidence, 'DISPATCH_NOT_ALLOWED');",
+      ["    // R11-I2G：结论也必须是自有属性——继承来的 dispatchAllowed:true 不算宿主结论。\n    if (!Object.hasOwn(evidence, 'dispatchAllowed') || evidence.dispatchAllowed !== true) {\n      return notAllowed(evidence, 'DISPATCH_NOT_ALLOWED');\n    }",
        "    if (false) return notAllowed(evidence, 'DISPATCH_NOT_ALLOWED'); // 变异点：未放行也批"],
     ]);
     assert.equal(await i2m23Probe(mut23), true, 'M23（未放行也批计划）必须被捕获');

@@ -1575,6 +1575,8 @@ function createRoleSplitController({
     // R11-I2F ①：证据必须绑定同一张卡与同一作用域——五个自有字段（spaceId/planId/revision/
     // bindingEpoch/modeRevision）**全部必须存在**且与当前作用域精确相等。缺任一项即「证据无法
     // 证明自己属于这张卡」，按作用域不符拒；跳过 undefined 的写法等于给旧证据开口子。
+    // R11-I2G：必须用 Object.hasOwn 确认是**自有属性**——原型链继承来的字段（Object.create({...})
+    // 之类）不算提供，否则外部对象能借自定义原型伪造整份作用域。自有但值是 undefined 仍算缺项。
     // modeRevision 允许 0（合法值），精确相等比较不看真假。
     const expectedScope = {
       spaceId: spaceId ?? null,
@@ -1586,9 +1588,11 @@ function createRoleSplitController({
     const missingFields = [];
     const mismatchedFields = [];
     for (const field of ['spaceId', 'planId', 'revision', 'bindingEpoch', 'modeRevision']) {
-      const value = evidence[field];
-      if (value === undefined) missingFields.push(field);
-      else if (value !== expectedScope[field]) mismatchedFields.push(field);
+      if (!Object.hasOwn(evidence, field) || evidence[field] === undefined) {
+        missingFields.push(field);
+        continue;
+      }
+      if (evidence[field] !== expectedScope[field]) mismatchedFields.push(field);
     }
     if (missingFields.length > 0 || mismatchedFields.length > 0) {
       const parts = [];
@@ -1608,7 +1612,10 @@ function createRoleSplitController({
         },
       });
     }
-    if (evidence.dispatchAllowed !== true) return notAllowed(evidence, 'DISPATCH_NOT_ALLOWED');
+    // R11-I2G：结论也必须是自有属性——继承来的 dispatchAllowed:true 不算宿主结论。
+    if (!Object.hasOwn(evidence, 'dispatchAllowed') || evidence.dispatchAllowed !== true) {
+      return notAllowed(evidence, 'DISPATCH_NOT_ALLOWED');
+    }
     return { ok: true, classification: compact(evidence), evidenceSource: 'host' };
   }
 
