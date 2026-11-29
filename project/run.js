@@ -46,6 +46,7 @@ const {
 } = require('./test-runner');
 const { buildQoderDispatchCapability, createWorkerRegistry, resolveModelVendorPolicy, UNINTEGRATED_WORKERS, WRITE_INTERCEPTION_MODE } = require('../workers');
 const { createMemberDispatch, createDispatchQuestions, planRecovery, revisePendingPlan } = require('./member-dispatch');
+const { createRoleSplitController } = require('./role-run');
 const { actionRoles, canonicalize, openMemberEventStore, parseIJson } = require('./member-events');
 const { autonomyActionRoles, openAutonomyEventStore, readAutonomyEvents, selectRunEventVersion } = require('./autonomy-events');
 const {
@@ -3121,6 +3122,26 @@ function createProjectManager(deps = {}) {
       memberDraft, authorization),
   });
 
+  const roleSplitController = createRoleSplitController({
+    spaceId: memberSpaceId,
+    getBinding: currentMemberBinding,
+    isAutonomyV2Enabled: () => autonomyEventsV2,
+    getMemberMode: () => memberDispatch.getModeState(),
+    getAdmissionConfig: () => {
+      if (typeof deps.getRoleSplitAdmissionConfig === 'function') {
+        return deps.getRoleSplitAdmissionConfig(memberSpaceId);
+      }
+      if ((process.env.MY_AGENT_TEST_MODE === '1' || Boolean(global.__TEST_MODE__))
+        && typeof global.__TEST_ROLE_SPLIT_ADMISSION__ === 'function') {
+        return global.__TEST_ROLE_SPLIT_ADMISSION__(memberSpaceId);
+      }
+      return null;
+    },
+    dataDir: autonomyDataDir || deps.memberDataDir || path.join(backupBaseDir, 'role-split'),
+    now: questionNow,
+    onEvent,
+  });
+
   function memberFactText(text) {
     let safe = String(text || '');
     for (const secret of [...collectHostSecrets(), ...resolveAllHostSecrets()]) {
@@ -4424,6 +4445,7 @@ function createProjectManager(deps = {}) {
       qoderSandbox: lastQoderSandboxStatus
         ? { ...lastQoderSandboxStatus, tun: lastQoderSandboxStatus.tun ? { ...lastQoderSandboxStatus.tun } : null }
         : buildDisabledQoderSandboxStatus(),
+      roleSplit: roleSplitController.getState(),
     };
   }
 
@@ -10308,6 +10330,7 @@ function createProjectManager(deps = {}) {
         if (onCollaborationModeChanged) {
           try { onCollaborationModeChanged({ mode: res.mode, modeRevision: res.modeRevision }); } catch (_) {}
         }
+        roleSplitController.invalidatePendingOnModeChange(res.mode, res.modeRevision);
         onEvent({ type: 'project-mode-changed', mode: res.mode, modeRevision: res.modeRevision });
       }
       return res;
@@ -10352,6 +10375,16 @@ function createProjectManager(deps = {}) {
     deleteOwnerPreference,
     readRoundRawEvidence,
     readLeaderFileSnippet: (relPath, opts = {}) => readLeaderFileSnippet(currentMemberBinding(), relPath, opts),
+    getRoleSplitState: () => roleSplitController.getState(),
+    proposeRoleSplit: (payload) => roleSplitController.proposePlan(payload),
+    approveRoleSplitPlan: (payload, actor = memberOwner) => roleSplitController.approvePlan(payload, actor),
+    stageRoleSplitDeltaCard: (payload) => roleSplitController.stageDeltaCard(payload),
+    approveRoleSplitDelta: (payload, actor = memberOwner) => roleSplitController.approveDelta(payload, actor),
+    stageRoleSplitMergeCard: (payload) => roleSplitController.stageMergeCard(payload),
+    approveRoleSplitMerge: (payload, actor = memberOwner, applyFn = null) => roleSplitController.approveMerge(payload, actor, applyFn),
+    unlockRoleSplitPublish: (payload, actor = memberOwner) => roleSplitController.unlockPublish(payload, actor),
+    recoverRoleSplitOnRestart: (payload) => roleSplitController.recoverOnRestart(payload),
+    getRoleSplitCoordinator: () => roleSplitController.getCoordinatorEntry(),
   };
 }
 

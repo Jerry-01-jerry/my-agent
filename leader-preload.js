@@ -60,6 +60,13 @@ contextBridge.exposeInMainWorld('leaderApi', {
   projectMemberProposeIndependent: (payload) => ipcRenderer.invoke('projectMember:proposeIndependent', payload),
   projectMemberConfirmIndependent: (payload) => ipcRenderer.invoke('projectMember:confirmIndependent', payload),
   projectMemberSelectCandidate: (payload) => ipcRenderer.invoke('projectMember:selectCandidate', payload),
+  roleSplitGetState: (payload) => ipcRenderer.invoke('roleSplit:getState', payload),
+  roleSplitPropose: (payload) => ipcRenderer.invoke('roleSplit:propose', payload),
+  roleSplitApprovePlan: (payload) => ipcRenderer.invoke('roleSplit:approvePlan', payload),
+  roleSplitApproveDelta: (payload) => ipcRenderer.invoke('roleSplit:approveDelta', payload),
+  roleSplitApproveMerge: (payload) => ipcRenderer.invoke('roleSplit:approveMerge', payload),
+  roleSplitUnlockPublish: (payload) => ipcRenderer.invoke('roleSplit:unlockPublish', payload),
+  roleSplitRecover: (payload) => ipcRenderer.invoke('roleSplit:recover', payload),
   onProjectMemberEvent: (cb) => {
     const handler = (_event, ev) => cb(ev);
     ipcRenderer.on('projectMember:event', handler);

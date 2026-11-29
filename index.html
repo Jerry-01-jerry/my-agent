@@ -783,6 +783,22 @@
           <button type="button" id="member-indep-confirm-btn" class="member-mini-btn primary">确认独立并行出多份方案</button>
         </div>
       </div>
+      <div id="member-rolesplit-card" class="member-confirm-card" style="display:none">
+        <div id="member-rolesplit-title" class="member-confirm-title"></div>
+        <div id="member-rolesplit-meta" class="member-confirm-meta"></div>
+        <div class="member-confirm-actions">
+          <button type="button" id="member-rolesplit-approve-btn" class="member-mini-btn primary" style="display:none">批准分工计划</button>
+          <button type="button" id="member-rolesplit-delta-approve-btn" class="member-mini-btn primary" style="display:none">批准扩权差额卡</button>
+          <button type="button" id="member-rolesplit-merge-approve-btn" class="member-mini-btn primary" style="display:none">批准合并并发布</button>
+        </div>
+      </div>
+      <div id="member-publish-lock-box" class="member-confirm-card" style="display:none">
+        <div id="member-publish-lock-text" class="member-confirm-meta"></div>
+        <div class="member-confirm-actions" style="gap:6px;">
+          <input type="text" id="member-publish-unlock-reason" class="member-chat-input" placeholder="输入老板人工核对后的解锁原因（必填）…" />
+          <button type="button" id="member-publish-unlock-btn" class="member-mini-btn danger">老板解锁发布</button>
+        </div>
+      </div>
       <div id="member-confirm-card" class="member-confirm-card">
         <div id="member-confirm-title" class="member-confirm-title"></div>
         <div id="member-confirm-meta" class="member-confirm-meta"></div>
@@ -952,6 +968,16 @@
   const memberIndepDetails = document.getElementById('member-indep-details');
   const memberIndepDetailsText = document.getElementById('member-indep-details-text');
   const memberIndepConfirmBtn = document.getElementById('member-indep-confirm-btn');
+  const memberRoleSplitCard = document.getElementById('member-rolesplit-card');
+  const memberRoleSplitTitle = document.getElementById('member-rolesplit-title');
+  const memberRoleSplitMeta = document.getElementById('member-rolesplit-meta');
+  const memberRoleSplitApproveBtn = document.getElementById('member-rolesplit-approve-btn');
+  const memberRoleSplitDeltaApproveBtn = document.getElementById('member-rolesplit-delta-approve-btn');
+  const memberRoleSplitMergeApproveBtn = document.getElementById('member-rolesplit-merge-approve-btn');
+  const memberPublishLockBox = document.getElementById('member-publish-lock-box');
+  const memberPublishLockText = document.getElementById('member-publish-lock-text');
+  const memberPublishUnlockReason = document.getElementById('member-publish-unlock-reason');
+  const memberPublishUnlockBtn = document.getElementById('member-publish-unlock-btn');
   const memberConfirmCard = document.getElementById('member-confirm-card');
   const memberConfirmTitle = document.getElementById('member-confirm-title');
   const memberConfirmMeta = document.getElementById('member-confirm-meta');
@@ -1053,6 +1079,11 @@
   let memberThreadFilter = null;
   let activeAnswerQuestion = null;
   const memberChatThreadRevisions = new Map();
+  // ── R11-G2 切群/迟到快照单调校验（G1 + G1R P2）──────────────────
+  let memberViewReqSeq = 0;
+  let lastAppliedMemberViewSeq = 0;
+  const appliedLeaderSettingsRevBySpace = (globalThis.__r11LeaderSettingsRevBySpace = new Map());
+  const appliedModeRevBySpace = new Map();
 
   function filterMemberBubblesForMode(bubbles, mode, options = {}) {
     const list = Array.isArray(bubbles) ? bubbles : [];
@@ -2887,19 +2918,37 @@
 
   async function loadSpacesList() {
     if (typeof window.api.spaceList !== 'function') return;
+    const reqSeq = (globalThis.__r11SpacesListReqSeq = (globalThis.__r11SpacesListReqSeq || 0) + 1);
+    const revMap = (globalThis.__r11LeaderSettingsRevBySpace = globalThis.__r11LeaderSettingsRevBySpace || appliedLeaderSettingsRevBySpace);
     try {
       const res = await window.api.spaceList();
-      if (res && Array.isArray(res.spaces)) {
-        spacesData = res.spaces;
-        currentSpaceId = res.selectedSpaceId || 'casual';
-        currentSelectionRevision = res.selectionRevision || 1;
-        renderSpacesList();
-      }
+      if (!res || !Array.isArray(res.spaces)) return;
+      if (reqSeq < (globalThis.__r11LastAppliedSpacesListSeq || 0)) return;
+      if (typeof res.selectionRevision === 'number' && res.selectionRevision < currentSelectionRevision) return;
+      globalThis.__r11LastAppliedSpacesListSeq = reqSeq;
+      const prevById = new Map((spacesData || []).map((s) => [s.spaceId, s]));
+      spacesData = res.spaces.map((sp) => {
+        const prev = prevById.get(sp.spaceId);
+        const wmRev = revMap.get(sp.spaceId);
+        const inRev = typeof sp?.leaderBinding?.settingsRevision === 'number' ? sp.leaderBinding.settingsRevision : -1;
+        const prevRev = typeof prev?.leaderBinding?.settingsRevision === 'number' ? prev.leaderBinding.settingsRevision : -1;
+        if (typeof wmRev === 'number' && inRev >= 0 && inRev < wmRev && prev && prevRev >= wmRev) {
+          return { ...sp, leaderBinding: prev.leaderBinding };
+        }
+        if (inRev >= 0 && (wmRev === undefined || inRev > wmRev)) {
+          revMap.set(sp.spaceId, inRev);
+        }
+        return sp;
+      });
+      currentSpaceId = res.selectedSpaceId || 'casual';
+      currentSelectionRevision = res.selectionRevision || 1;
+      renderSpacesList();
     } catch (_) {}
   }
 
   async function onSwitchSpace({ spaceId, selectionRevision }) {
     if (typeof selectionRevision === 'number' && selectionRevision < currentSelectionRevision) return;
+    const mySwitchSeq = (globalThis.__r11SwitchSpaceSeq = (globalThis.__r11SwitchSpaceSeq || 0) + 1);
     selection = modeBySpace.get(spaceId) || (spaceId === 'casual' ? 'auto' : 'group');
     currentSpaceId = spaceId;
     if (typeof selectionRevision === 'number') currentSelectionRevision = selectionRevision;
@@ -2917,15 +2966,17 @@
     lastGroupEventSeq = 0;
     bufferedGroupEvents.length = 0;
     groupInitialized = false;
+    if (typeof resetMemberCollabOnSwitch === 'function') resetMemberCollabOnSwitch();
 
     await loadSpacesList();
+    if (mySwitchSeq !== globalThis.__r11SwitchSpaceSeq || currentSpaceId !== spaceId) return;
     syncGroupMembersSelection();
-    if (typeof resetMemberCollabOnSwitch === 'function') resetMemberCollabOnSwitch();
     await Promise.all([
       loadSingleStateSnapshot(),
       loadGroupStateSnapshot(),
       ...(typeof loadMemberCollabView === 'function' ? [loadMemberCollabView()] : []),
     ]);
+    if (mySwitchSeq !== globalThis.__r11SwitchSpaceSeq || currentSpaceId !== spaceId) return;
     refreshComposer();
   }
 
@@ -3079,6 +3130,8 @@
     if (memberClarificationCard) memberClarificationCard.style.display = 'none';
     if (memberIndependentCard) memberIndependentCard.style.display = 'none';
     if (memberCandidateSelectBox) memberCandidateSelectBox.style.display = 'none';
+    if (memberRoleSplitCard) memberRoleSplitCard.style.display = 'none';
+    if (memberPublishLockBox) memberPublishLockBox.style.display = 'none';
   }
 
   function resetMemberCollabOnSwitch() {
@@ -3098,13 +3151,46 @@
     return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   }
 
-  function applyMemberViewState(partial) {
+  function applyMemberViewState(partial, meta = null) {
     if (!partial || typeof partial !== 'object') return;
+    const targetSpaceId = meta && typeof meta.spaceId === 'string' ? meta.spaceId : (typeof partial.spaceId === 'string' ? partial.spaceId : currentSpaceId);
+    if (targetSpaceId !== currentSpaceId) return;
+    if (typeof partial.selectionRevision === 'number' && partial.selectionRevision < currentSelectionRevision) return;
+    if (meta && typeof meta.reqSeq === 'number' && meta.reqSeq < lastAppliedMemberViewSeq) return;
+    if (meta && typeof meta.reqSeq === 'number') lastAppliedMemberViewSeq = meta.reqSeq;
+
     if (!memberViewState) memberViewState = {};
     if (typeof partial.bindingEpoch === 'number') currentMemberBindingEpoch = partial.bindingEpoch;
-    if (typeof partial.mode === 'string') memberViewState.mode = partial.mode;
-    if (typeof partial.modeRevision === 'number') memberViewState.modeRevision = partial.modeRevision;
-    if (partial.leaderBinding !== undefined) memberViewState.leaderBinding = partial.leaderBinding;
+
+    const curModeRev = appliedModeRevBySpace.get(targetSpaceId);
+    const sameEpoch = typeof partial.bindingEpoch !== 'number' || currentMemberBindingEpoch === null || partial.bindingEpoch === currentMemberBindingEpoch;
+    if (typeof partial.modeRevision === 'number' && sameEpoch && typeof curModeRev === 'number' && partial.modeRevision < curModeRev) {
+      // 忽略同一群同代次的旧 modeRevision 迟到快照
+    } else {
+      if (typeof partial.mode === 'string') memberViewState.mode = partial.mode;
+      if (typeof partial.modeRevision === 'number') {
+        memberViewState.modeRevision = partial.modeRevision;
+        appliedModeRevBySpace.set(targetSpaceId, partial.modeRevision);
+      }
+    }
+
+    if (partial.leaderBinding !== undefined) {
+      const incomingRev = partial.leaderBinding && typeof partial.leaderBinding.settingsRevision === 'number'
+        ? partial.leaderBinding.settingsRevision
+        : -1;
+      const watermarkRev = appliedLeaderSettingsRevBySpace.get(targetSpaceId);
+      const currentRev = typeof memberViewState?.leaderBinding?.settingsRevision === 'number'
+        ? memberViewState.leaderBinding.settingsRevision
+        : -1;
+      const highestRev = Math.max(typeof watermarkRev === 'number' ? watermarkRev : -1, currentRev);
+      if (incomingRev >= 0 && highestRev >= 0 && incomingRev < highestRev) {
+        // 丢弃同 selectionRevision 下 settingsRevision 更小的迟到负责人快照（R11-G1R P2）
+      } else {
+        memberViewState.leaderBinding = partial.leaderBinding;
+        if (incomingRev >= 0) appliedLeaderSettingsRevBySpace.set(targetSpaceId, incomingRev);
+      }
+    }
+
     if (partial.pendingCard !== undefined) memberViewState.pendingCard = partial.pendingCard;
     if (partial.projectDraftSummary !== undefined) memberViewState.projectDraftSummary = partial.projectDraftSummary;
     if (partial.independentDraft !== undefined) memberViewState.independentDraft = partial.independentDraft;
@@ -3112,6 +3198,7 @@
     if (partial.pendingClarification !== undefined) memberViewState.pendingClarification = partial.pendingClarification;
     if (partial.activeIndependentAction !== undefined) memberViewState.activeIndependentAction = partial.activeIndependentAction;
     if (partial.activeRun !== undefined) memberViewState.activeRun = partial.activeRun;
+    if (partial.roleSplit !== undefined) memberViewState.roleSplit = partial.roleSplit;
     if (partial.task) memberViewState.task = partial.task;
     if (partial.chat) memberViewState.chat = partial.chat;
     if (Array.isArray(partial.openQuestions)) memberViewState.openQuestions = partial.openQuestions;
@@ -3323,6 +3410,41 @@
       memberConfirmCard.style.display = 'none';
     }
 
+    // 5b) R11-G2 分工计划/差额/合并确认卡与发布锁提示（纯 textContent 渲染，默认关闭时隐藏）
+    const rs = memberViewState?.roleSplit || null;
+    if (memberRoleSplitCard) {
+      const pPlan = rs && rs.pendingPlanCard;
+      const pDelta = rs && rs.pendingDeltaCard;
+      const pMerge = rs && rs.pendingMergeCard;
+      if (rs && (pPlan || pDelta || pMerge)) {
+        memberRoleSplitCard.style.display = 'flex';
+        memberRoleSplitApproveBtn.style.display = pPlan ? 'inline-block' : 'none';
+        memberRoleSplitDeltaApproveBtn.style.display = pDelta ? 'inline-block' : 'none';
+        memberRoleSplitMergeApproveBtn.style.display = pMerge ? 'inline-block' : 'none';
+        if (pMerge) {
+          memberRoleSplitTitle.textContent = `R11 合并发布确认卡（${pMerge.mergeCardId} · v${pMerge.mergeCardVersion}）`;
+          memberRoleSplitMeta.textContent = `基线散列：${pMerge.baselineTreeHash || '-'}\n冻结散列：${pMerge.finalTreeHash || '-'}\n变更数：${(pMerge.ops || []).length} ｜ 敏感操作：${(pMerge.sensitiveOps || []).length}`;
+        } else if (pDelta) {
+          memberRoleSplitTitle.textContent = `R11 扩权差额确认卡（${pDelta.deltaId} · rev ${pDelta.revision}）`;
+          memberRoleSplitMeta.textContent = `原因：${pDelta.reason || ''}\n新增路径：${(pDelta.delta?.addedPaths || []).join('、') || '无'} ｜ 追加次数：${pDelta.delta?.addedCalls ?? 0}`;
+        } else if (pPlan) {
+          memberRoleSplitTitle.textContent = `R11 按项目分工确认卡（${pPlan.planId} · rev ${pPlan.revision}）`;
+          memberRoleSplitMeta.textContent = `分级：${pPlan.tier} ｜ 目标：${pPlan.goal || ''}\n模式：${pPlan.mode}（rev ${pPlan.modeRevision}）｜ 必需验收预留：${pPlan.budget?.acceptanceReserve?.calls ?? 1} 次`;
+        }
+      } else {
+        memberRoleSplitCard.style.display = 'none';
+      }
+    }
+    if (memberPublishLockBox) {
+      const lockErr = rs && rs.lastLockError;
+      if (lockErr && lockErr.code) {
+        memberPublishLockBox.style.display = 'flex';
+        memberPublishLockText.textContent = `发布受阻（${lockErr.code}）：${lockErr.detail || ''}${Array.isArray(lockErr.lockedKeys) && lockErr.lockedKeys.length ? ` ｜ 锁定键：${lockErr.lockedKeys.join('、')}` : ''}`;
+      } else {
+        memberPublishLockBox.style.display = 'none';
+      }
+    }
+
     // 5) 各自独立模式唯一候选选定按钮
     const altAct = memberViewState?.activeIndependentAction || null;
     if (memberCandidateSelectBox) {
@@ -3402,6 +3524,9 @@
       return;
     }
     if (typeof window.api.projectMemberReadView !== 'function') return;
+    const targetSpaceId = currentSpaceId;
+    const targetSelRev = currentSelectionRevision;
+    const reqSeq = ++memberViewReqSeq;
     const scope = { ...currentScope('group'), ...(currentMemberBindingEpoch !== null ? { bindingEpoch: currentMemberBindingEpoch } : {}) };
     try {
       const [viewRes, dispRes] = await Promise.all([
@@ -3410,11 +3535,14 @@
           ? window.api.projectMemberListDispatchable(scope)
           : Promise.resolve(null),
       ]);
+      if (targetSpaceId !== currentSpaceId || targetSelRev < currentSelectionRevision || reqSeq < lastAppliedMemberViewSeq) {
+        return;
+      }
       if (dispRes && dispRes.ok) {
         memberDispatchable = Array.isArray(dispRes.members) ? dispRes.members : [];
       }
       if (viewRes && viewRes.ok) {
-        applyMemberViewState(viewRes);
+        applyMemberViewState(viewRes, { reqSeq, spaceId: targetSpaceId });
       } else {
         refreshMemberCollabUi();
       }
@@ -3621,6 +3749,76 @@
     if (res && res.ok) await loadMemberCollabView();
     else if (res && !res.cancelled) memberCollabStatus.textContent = res.detail || res.error;
   });
+
+  if (memberRoleSplitApproveBtn) {
+    memberRoleSplitApproveBtn.addEventListener('click', async () => {
+      const pPlan = memberViewState?.roleSplit?.pendingPlanCard;
+      if (!pPlan || typeof window.api.roleSplitApprovePlan !== 'function') return;
+      const res = await window.api.roleSplitApprovePlan({
+        scope: currentScope('group'),
+        planId: pPlan.planId,
+        revision: pPlan.revision,
+        expectedModeRevision: memberViewState?.modeRevision ?? 0,
+        requestId: newMemberRequestId('rsplan'),
+      });
+      if (!res || !res.ok) memberCollabStatus.textContent = (res && (res.detail || res.error || res.code)) || '批准分工计划失败。';
+      else await loadMemberCollabView();
+    });
+  }
+
+  if (memberRoleSplitDeltaApproveBtn) {
+    memberRoleSplitDeltaApproveBtn.addEventListener('click', async () => {
+      const pDelta = memberViewState?.roleSplit?.pendingDeltaCard;
+      if (!pDelta || typeof window.api.roleSplitApproveDelta !== 'function') return;
+      const res = await window.api.roleSplitApproveDelta({
+        scope: currentScope('group'),
+        deltaId: pDelta.deltaId,
+        revision: pDelta.revision,
+        requestId: newMemberRequestId('rsdelta'),
+      });
+      if (!res || !res.ok) memberCollabStatus.textContent = (res && (res.detail || res.error || res.code)) || '批准差额卡失败。';
+      else await loadMemberCollabView();
+    });
+  }
+
+  if (memberRoleSplitMergeApproveBtn) {
+    memberRoleSplitMergeApproveBtn.addEventListener('click', async () => {
+      const pMerge = memberViewState?.roleSplit?.pendingMergeCard;
+      if (!pMerge || typeof window.api.roleSplitApproveMerge !== 'function') return;
+      const res = await window.api.roleSplitApproveMerge({
+        scope: currentScope('group'),
+        mergeCardId: pMerge.mergeCardId,
+        mergeCardVersion: pMerge.mergeCardVersion,
+        approvedSensitiveOps: (pMerge.sensitiveOps || []).map((s) => (typeof s === 'string' ? s : s.id || s.path)).filter(Boolean),
+        requestId: newMemberRequestId('rsmerge'),
+      });
+      if (!res || !res.ok) memberCollabStatus.textContent = (res && (res.code || res.detail || res.error)) || '合并发布失败。';
+      await loadMemberCollabView();
+    });
+  }
+
+  if (memberPublishUnlockBtn) {
+    memberPublishUnlockBtn.addEventListener('click', async () => {
+      if (typeof window.api.roleSplitUnlockPublish !== 'function') return;
+      const reason = String(memberPublishUnlockReason?.value || '').trim();
+      if (!reason) {
+        memberCollabStatus.textContent = 'UNLOCK_REASON_REQUIRED：解锁发布锁必须填写人工核对原因。';
+        return;
+      }
+      const res = await window.api.roleSplitUnlockPublish({
+        scope: currentScope('group'),
+        reason,
+        requestId: newMemberRequestId('rsunlock'),
+      });
+      if (!res || !res.ok) {
+        memberCollabStatus.textContent = `${res?.code || 'UNLOCK_FAILED'}：${res?.detail || res?.error || '解锁失败'}`;
+      } else {
+        if (memberPublishUnlockReason) memberPublishUnlockReason.value = '';
+        memberCollabStatus.textContent = '老板已解除绑定发布锁。';
+      }
+      await loadMemberCollabView();
+    });
+  }
 
   memberAnswerCancel.addEventListener('click', () => {
     activeAnswerQuestion = null;

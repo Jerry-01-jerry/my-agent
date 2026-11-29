@@ -524,6 +524,53 @@ function buildCardBudget({
   };
 }
 
+/**
+ * R11 分工卡的必需验收预留计算：至少保留最终异厂复核（>=1 次）+ 盲测（testerCalls）+ 可选架构审查（archReviewCalls）。
+ * 必需验收次数不可被写手或讨论借用。
+ */
+function computeRoleSplitAcceptanceReserve({
+  testerCalls = 0,
+  finalReviewCalls = 1,
+  archReviewCalls = 0,
+  acceptanceSpend = [],
+} = {}) {
+  const safeTester = Number.isSafeInteger(testerCalls) && testerCalls >= 0 ? testerCalls : 0;
+  const safeFinal = Number.isSafeInteger(finalReviewCalls) && finalReviewCalls >= 1 ? finalReviewCalls : 1;
+  const safeArch = Number.isSafeInteger(archReviewCalls) && archReviewCalls >= 0 ? archReviewCalls : 0;
+  const calls = safeTester + safeFinal + safeArch;
+  return {
+    calls,
+    spend: normalizeSpendList(acceptanceSpend),
+  };
+}
+
+function buildRoleSplitCardBudget({
+  estimatedCalls = null,
+  estimatedSpend = [],
+  maxCalls = 0,
+  maxSpend = [],
+  testerCalls = 1,
+  finalReviewCalls = 1,
+  archReviewCalls = 0,
+  acceptanceSpend = [],
+  draftingUsed = { calls: 0, spend: [] },
+} = {}) {
+  const acceptanceReserve = computeRoleSplitAcceptanceReserve({
+    testerCalls,
+    finalReviewCalls,
+    archReviewCalls,
+    acceptanceSpend,
+  });
+  return buildCardBudget({
+    estimatedCalls,
+    estimatedSpend,
+    maxCalls,
+    maxSpend,
+    acceptanceReserve,
+    draftingUsed,
+  });
+}
+
 function matchesSpendGrant(grant, { provider, model, family, strength, purpose, unit }) {
   return grant && grant.provider === provider && grant.model === model && grant.family === family
     && grant.strength === strength && grant.purpose === purpose && grant.unit === unit;
@@ -2541,6 +2588,8 @@ module.exports = {
   estimateCallCostBound,
   computeActualSpend,
   buildCardBudget,
+  computeRoleSplitAcceptanceReserve,
+  buildRoleSplitCardBudget,
   checkPaidAuthorization,
   authorizeDraftingCall,
   createDraftingApprovalStore,

@@ -1058,6 +1058,15 @@ async function main() {
   await require('./r10-alternatives').runR10AlternativesTests(test);
   await require('./r10-group').runR10GroupTests(test);
 
+  // R11：角色依赖图 / 计划 / 范围 / 测试归属 / 恢复 / 集成
+  await require('./r11-role-dependencies').runRoleDependencyTests(test);
+  await require('./r11-role-plan').runRolePlanTests(test);
+  await require('./r11-role-scope').runRoleScopeTests(test);
+  await require('./r11-role-tests').runRoleTestsSuite(test);
+  await require('./r11-role-recovery').runRoleRecoveryTests(test);
+  await require('./r11-role-integration').runRoleIntegrationTests(test);
+  await require('./r11-role-run').runRoleRunTests(test);
+
   // 还原环境变量
   for (const [k, v] of Object.entries(savedEnv)) {
     if (v === undefined) delete process.env[k];

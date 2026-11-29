@@ -1089,6 +1089,79 @@ function publishFrozenToBinding({
 }
 
 // ---------------------------------------------------------------------------
+// ③b 发布操作清单（R11-F 集成层用：写发布日志、中断后按哈希对账）
+//
+// 与 publishFrozenToBinding 使用同一份基线快照与冻结清单重算差异，输出将要施加的操作序列
+// （先 added+modified，后 deleted）、每步的旧哈希与新哈希。只读，不写任何文件。
+// ---------------------------------------------------------------------------
+function describePublishOperations({ frozen, baselineSnapshot, gateResult = null } = {}) {
+  const verify = verifyFrozenStaging(frozen);
+  if (!verify.ok) {
+    return { ok: false, error: 'FROZEN_STAGING_TAMPERED', detail: `冻结暂存完整性复验失败：${verify.reason}` };
+  }
+  if (!baselineSnapshot || !baselineSnapshot.entries) {
+    return { ok: false, error: 'PUBLISH_DIFF_MISMATCH', detail: '缺少可信基线文件清单，无法描述发布操作。' };
+  }
+  if (!Array.isArray(frozen.files)) {
+    return { ok: false, error: 'FROZEN_STAGING_TAMPERED', detail: '冻结清单缺少 files。' };
+  }
+  if (frozen.files.some(({ relPath }) => isHostMetadataPath(relPath))) {
+    return { ok: false, error: 'CANDIDATE_TOUCHES_HOST_META', detail: '候选包含宿主元数据路径，拒绝发布。' };
+  }
+  const frozenFilesByRel = new Map(frozen.files.map((f) => [f.relPath, f]));
+  const toDiffEntries = (entries) => new Map(entries
+    .filter(([relPath]) => !isHostMetadataPath(relPath)
+      && !relPath.split('/').slice(0, -1).some((dir) => DEFAULT_IGNORE_DIRS.includes(dir.toLowerCase())))
+    .map(([relPath, entry]) => [relPath, { size: entry.size, hash: entry.sha256 }]));
+  const diff = compareFileEntries(
+    toDiffEntries(Object.entries(baselineSnapshot.entries)),
+    toDiffEntries([...frozenFilesByRel]),
+  );
+  if (gateResult && gateResult.diff) {
+    const matches = ['files', 'added', 'modified', 'deleted', 'unchangedCount'].every(
+      (key) => isDeepStrictEqual(gateResult.diff[key], diff[key])
+    );
+    if (!matches) {
+      return { ok: false, error: 'PUBLISH_DIFF_MISMATCH', detail: '发布操作清单与闸门差异不一致，拒绝发布。' };
+    }
+  }
+
+  const ops = [];
+  const addedSet = new Set(diff.added);
+  for (const relPath of [...diff.added, ...diff.modified]) {
+    if (matchProtectedPath(relPath).hit) {
+      return { ok: false, error: 'PROTECTED_PATH', detail: `拒绝发布受保护路径：${relPath}` };
+    }
+    const meta = frozenFilesByRel.get(relPath);
+    if (!meta || typeof meta.sha256 !== 'string') {
+      return { ok: false, error: 'FROZEN_STAGING_TAMPERED', detail: `冻结清单缺少文件：${relPath}` };
+    }
+    const baselineEntry = baselineSnapshot.entries[relPath];
+    ops.push({
+      op: addedSet.has(relPath) ? 'add' : 'modify',
+      relPath,
+      beforeHash: addedSet.has(relPath) ? null : (baselineEntry ? baselineEntry.sha256 : null),
+      afterHash: meta.sha256,
+      mode: (meta.sourceMode & 0o111) ? 0o755 : 0o644,
+    });
+  }
+  for (const relPath of diff.deleted) {
+    if (matchProtectedPath(relPath).hit) {
+      return { ok: false, error: 'PROTECTED_PATH', detail: `拒绝删除受保护路径：${relPath}` };
+    }
+    const baselineEntry = baselineSnapshot.entries[relPath];
+    ops.push({
+      op: 'delete',
+      relPath,
+      beforeHash: baselineEntry ? baselineEntry.sha256 : null,
+      afterHash: null,
+      mode: null,
+    });
+  }
+  return { ok: true, treeHash: verify.treeHash, diff, ops };
+}
+
+// ---------------------------------------------------------------------------
 // ④ Qoder 写手输出解析（支持 -o stream-json JSONL 与单对象 JSON）
 // ---------------------------------------------------------------------------
 
@@ -2839,6 +2912,7 @@ module.exports = {
   syncQoderSessionDirs,
   buildUnifiedDiffFromFrozen,
   publishFrozenToBinding,
+  describePublishOperations,
   parseQoderWriterOutput,
   buildWriterPrompt,
   createQoderSandboxWriter,

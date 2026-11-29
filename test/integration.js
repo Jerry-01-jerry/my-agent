@@ -4106,16 +4106,51 @@ app.whenReady().then(async () => {
       await waitUntil(() => wc.executeJavaScript(`currentSpaceId === ${JSON.stringify(spA.spaceId)}`));
       await waitUntil(() => lwc.executeJavaScript(`currentSpaceId === ${JSON.stringify(spA.spaceId)}`));
 
+      // per-space 断言的取证快照：偶发过一次「B 读到 deepseek」，必须能直接看出是
+      // 两个群命中了同一条记录（createSpace 去重），还是写入真的串了群。
+      const leaderSnapshot = () =>
+        spacesManager.listSpaces().spaces.map((s) => `${s.spaceId}/${s.name}=${s.leaderBinding.providerId}`);
+      assert.notStrictEqual(
+        spA.spaceId,
+        spB.spaceId,
+        `两个项目群必须是两条独立记录，否则 per-space 负责人断言本身没有意义（A=${spA.spaceId} B=${spB.spaceId}）`,
+      );
+      const beforeSetLeader = leaderSnapshot();
+
       const scopeA = await lwc.executeJavaScript(`currentScope()`);
       const setLeaderA = await lwc.executeJavaScript(`window.leaderApi.spaceSetLeader(${JSON.stringify({
         scope: scopeA, providerId: 'deepseek', expectedRevision: 0, requestId: 'int-g-leader-1',
       })})`);
-      assert.strictEqual(setLeaderA.ok, true, JSON.stringify(setLeaderA));
-      assert.strictEqual(spacesManager.getSpaceMeta(spA.spaceId).leaderBinding.providerId, 'deepseek');
-      assert.strictEqual(spacesManager.getSpaceMeta(spB.spaceId).leaderBinding.providerId, 'auto');
+      assert.strictEqual(
+        setLeaderA.ok,
+        true,
+        `${JSON.stringify(setLeaderA)}｜scope=${JSON.stringify(scopeA)}｜before=${JSON.stringify(beforeSetLeader)}`,
+      );
+      assert.strictEqual(
+        spacesManager.getSpaceMeta(spA.spaceId).leaderBinding.providerId,
+        'deepseek',
+        `A 的写入没落到 A：before=${JSON.stringify(beforeSetLeader)} after=${JSON.stringify(leaderSnapshot())} scope=${JSON.stringify(scopeA)}`,
+      );
+      assert.strictEqual(
+        spacesManager.getSpaceMeta(spB.spaceId).leaderBinding.providerId,
+        'auto',
+        `B 的负责人被 A 的写入带走了：before=${JSON.stringify(beforeSetLeader)} after=${JSON.stringify(leaderSnapshot())} scope=${JSON.stringify(scopeA)}`,
+      );
 
-      // 校验两窗协作模式选择器和负责人选择器位置/状态
-      const layoutCheck = await Promise.all([
+      // 两窗的负责人下拉都是异步刷出来的，写入返回后 DOM 不保证已经跟上：
+      //   · leader.html 要等 space:selected 广播 → loadSnapshot → renderLeaderModelSelect（leader.html:714）；
+      //   · index.html 要等 loadSpacesList / loadMemberCollabView → refreshMemberCollabUi（index.html:3131）；
+      // 而 index.html 的 onSwitchSpace（index.html:2901）在开头就同步改了 currentSpaceId，后面才 await
+      // 一串快照拉取，广播又是「同一 revision 重放」——两次 onSwitchSpace 会重叠，先发的旧响应可能后到，
+      // 把 memberViewState.leaderBinding 盖回旧值。原来这里在广播刚落地那一刻同步读 DOM 就撞这个重叠，
+      // 偶发断言 'auto' !== 'deepseek'（写入其实没串群，A/B 的 meta 断言一直是绿的）。
+      // 修法：显式驱动两窗刷新，并把「读 DOM + 判 equal」放进同一次 waitUntil 里原子完成，
+      // 断言用的就是让条件成立的那一份快照，不再有读与断言之间的缝隙；没有加重试、没有跳过任何用例。
+      await Promise.all([
+        lwc.executeJavaScript(`loadSnapshot(false)`),
+        wc.executeJavaScript(`Promise.all([loadSpacesList(), loadMemberCollabView()])`),
+      ]);
+      const readLayout = () => Promise.all([
         lwc.executeJavaScript(`({
           inComposer: Boolean(document.querySelector('#composer #leader-collab-mode-select')),
           leaderVal: document.getElementById('leader-model-select').value,
@@ -4126,6 +4161,16 @@ app.whenReady().then(async () => {
           spaceLeaderVal: document.getElementById('space-leader-select').value,
         })`),
       ]);
+      const layoutCheck = await waitUntil(async () => {
+        const pair = await readLayout();
+        if (pair[0].leaderVal !== 'deepseek' || pair[1].spaceLeaderVal !== 'deepseek') return null;
+        return pair;
+      }, 10000, '两窗负责人下拉没刷成群绑定 deepseek').catch(async (err) => {
+        const late = await readLayout();
+        throw new Error(`${err.message}｜leader.html=${late[0].leaderVal} index.html=${late[1].spaceLeaderVal}`);
+      });
+
+      // 校验两窗协作模式选择器和负责人选择器位置/状态
       assert.strictEqual(layoutCheck[0].inComposer, true, 'leader.html 协作模式选择器必须位于输入框旁');
       assert.strictEqual(layoutCheck[0].leaderVal, 'deepseek');
       assert.notStrictEqual(layoutCheck[0].discussDisplay, 'none');
@@ -4236,6 +4281,389 @@ app.whenReady().then(async () => {
       await waitUntil(() => wc.executeJavaScript(`currentSpaceId === 'casual'`));
       lWin.close();
       await waitUntil(() => BrowserWindow.getAllWindows().length === 1);
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  await test('R11-G2 / G1R P2：同一 selectionRevision 下迟到低 settingsRevision 快照与切群过期快照均不覆盖负责人展示', async () => {
+    const { spacesManager } = global.__MY_AGENT_TEST_SERVICES__;
+    const tmpRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'my-agent-int-g1rp2-')));
+    const proj1 = path.join(tmpRoot, 'proj1');
+    const proj2 = path.join(tmpRoot, 'proj2');
+    fs.mkdirSync(proj1, { recursive: true });
+    fs.mkdirSync(proj2, { recursive: true });
+
+    let sp1 = null;
+    let sp2 = null;
+    global.__TEST_SPACE_AUTONOMY_V2__ = () => true;
+    try {
+      sp1 = spacesManager.createSpace({ rawDir: proj1, name: 'G1RP2群1' });
+      sp2 = spacesManager.createSpace({ rawDir: proj2, name: 'G1RP2群2' });
+      assert.strictEqual(sp1.ok, true);
+      assert.strictEqual(sp2.ok, true);
+
+      spacesManager.selectSpace(sp1.spaceId);
+      const rt1 = spacesManager.getRuntime(sp1.spaceId);
+      await waitUntil(() => wc.executeJavaScript(`currentSpaceId === ${JSON.stringify(sp1.spaceId)} && groupInitialized === true && currentGroupSessionId === ${JSON.stringify(rt1.groupChat.getState().sessionId)}`));
+
+      // 同群同 selectionRevision 下先通过真实 IPC 将负责人切到 settingsRevision:1 (deepseek)，
+      // 再注入同 selectionRevision 的迟到低 settingsRevision:0 (auto) 快照（分别验证 stale reqSeq 与无 reqSeq 两种路径）
+      const orderResult = await wc.executeJavaScript(`(async () => {
+        const setRes = await window.api.spaceSetLeader({
+          scope: currentScope('group'),
+          providerId: 'deepseek',
+          expectedRevision: 0,
+          requestId: 'g1rp2-set-ds',
+        });
+        await loadMemberCollabView();
+        const selRev = currentSelectionRevision;
+        const staleSnap = {
+          ok: true,
+          spaceId: ${JSON.stringify(sp1.spaceId)},
+          selectionRevision: selRev,
+          bindingEpoch: memberViewState?.bindingEpoch ?? 1,
+          mode: 'auto',
+          modeRevision: memberViewState?.modeRevision ?? 0,
+          leaderBinding: { providerId: 'auto', model: null, settingsRevision: 0, pending: null },
+        };
+        applyMemberViewState(staleSnap, {
+          reqSeq: Math.max(0, lastAppliedMemberViewSeq - 1),
+          spaceId: ${JSON.stringify(sp1.spaceId)},
+        });
+        const afterStaleReqSeq = {
+          selectVal: document.getElementById('space-leader-select').value,
+          storedRev: memberViewState?.leaderBinding?.settingsRevision ?? -1,
+        };
+        applyMemberViewState(staleSnap);
+        return {
+          setResOk: Boolean(setRes && setRes.ok),
+          afterStaleReqSeq,
+          selectVal: document.getElementById('space-leader-select').value,
+          storedRev: memberViewState?.leaderBinding?.settingsRevision ?? -1,
+        };
+      })()`);
+      assert.strictEqual(orderResult.setResOk, true);
+      assert.strictEqual(orderResult.afterStaleReqSeq.selectVal, 'deepseek', 'stale reqSeq 快照不得覆盖 deepseek');
+      assert.strictEqual(orderResult.afterStaleReqSeq.storedRev, 1);
+      assert.strictEqual(orderResult.selectVal, 'deepseek', '无 reqSeq 的迟到低 settingsRevision 快照绝不能覆盖已应用的 deepseek');
+      assert.strictEqual(orderResult.storedRev, 1);
+
+      // 快速切群：sp1 的旧响应迟到不得覆盖 sp2
+      const switchOrder = await wc.executeJavaScript(`(async () => {
+        const selRev = currentSelectionRevision;
+        const pOld = onSwitchSpace({ spaceId: ${JSON.stringify(sp1.spaceId)}, selectionRevision: selRev });
+        const pNew = onSwitchSpace({ spaceId: ${JSON.stringify(sp2.spaceId)}, selectionRevision: selRev + 1 });
+        await Promise.all([pOld, pNew]);
+        return currentSpaceId;
+      })()`);
+      assert.strictEqual(switchOrder, sp2.spaceId);
+    } finally {
+      delete global.__TEST_SPACE_AUTONOMY_V2__;
+      for (const spId of [sp1?.spaceId, sp2?.spaceId].filter(Boolean)) {
+        try { spacesManager.getRuntime(spId)?.leader?.closeMemberStores?.(); } catch (_) {}
+      }
+      spacesManager.selectSpace('casual');
+      await waitUntil(() => wc.executeJavaScript(`currentSpaceId === 'casual'`));
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  await test('R11-G2：按项目分工双窗端到端接线（默认关闭、IPC防伪造、改模式/切群失效、两窗并发只发布一次、锁定码不重试与指纹变更拒派）', async () => {
+    const { spacesManager } = global.__MY_AGENT_TEST_SERVICES__;
+    const roleAdm = require('../project/role-admission');
+    const roleInt = require('../project/role-integration');
+    const tmpRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'my-agent-int-r11g2-')));
+    const admDir = path.join(tmpRoot, 'adm');
+    const projA = path.join(tmpRoot, 'projA');
+    const projB = path.join(tmpRoot, 'projB');
+    fs.mkdirSync(admDir, { recursive: true });
+    fs.mkdirSync(projA, { recursive: true });
+    fs.mkdirSync(projB, { recursive: true });
+
+    const reportPath = path.join(admDir, 'report.md');
+    const reportBytes = '# R11-H 合成验收报告\npassed\n';
+    fs.writeFileSync(reportPath, reportBytes, 'utf8');
+    const reportSha = roleAdm.computeSha256(reportBytes);
+
+    const recordPath = path.join(admDir, 'role-split-enabled.json');
+    fs.writeFileSync(recordPath, JSON.stringify({
+      schemaVersion: 1,
+      enabled: true,
+      implVersion: roleAdm.ROLE_SPLIT_IMPL_VERSION,
+      acceptanceReportSha256: reportSha,
+      acceptanceReportPath: reportPath,
+    }), 'utf8');
+
+    const cliFp = roleAdm.computeAdapterFingerprint({
+      toolId: 'codex-cli',
+      toolVersion: '2.1.0',
+      capabilities: [roleAdm.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE],
+      binaryDigest: 'bin-210',
+    });
+    const registryPath = path.join(admDir, 'adapter-registry.json');
+    fs.writeFileSync(registryPath, JSON.stringify({
+      schemaVersion: 1,
+      adapters: {
+        'codex-cli': {
+          toolVersion: '2.1.0',
+          capabilities: [roleAdm.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE],
+          acceptanceFingerprint: cliFp,
+          enabled: true,
+        },
+      },
+    }), 'utf8');
+
+    let liveCliVersion = '2.1.0';
+    let spA = null;
+    let spB = null;
+    let lWin = null;
+    try {
+      // 1) 生产默认关闭
+      global.__TEST_SPACE_AUTONOMY_V2__ = () => true;
+      spA = spacesManager.createSpace({ rawDir: projA, name: 'G2分工A' });
+      spB = spacesManager.createSpace({ rawDir: projB, name: 'G2分工B' });
+      assert.strictEqual(spA.ok, true);
+      assert.strictEqual(spB.ok, true);
+
+      const pmA = spacesManager.getRuntime(spA.spaceId).leader.projectManager;
+      assert.strictEqual(pmA.getRoleSplitState().enabled, false, '未登记准入资料时必须默认关闭');
+
+      // 2) 注入测试准入资料并打开双窗
+      global.__TEST_ROLE_SPLIT_ADMISSION__ = () => ({
+        recordPath,
+        registryPath,
+        acceptanceManifest: { [roleAdm.ROLE_SPLIT_IMPL_VERSION]: { approvedReportSha256: reportSha } },
+        installedAdapters: {
+          'codex-cli': {
+            installed: true,
+            toolId: 'codex-cli',
+            toolVersion: liveCliVersion,
+            capabilities: [roleAdm.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE],
+            acceptanceFingerprint: cliFp,
+          },
+        },
+        requiredAdapters: [{ toolId: 'codex-cli', requiredCapability: roleAdm.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE }],
+      });
+      assert.strictEqual(pmA.getRoleSplitState().enabled, true);
+
+      spacesManager.selectSpace(spA.spaceId);
+      const rtA = spacesManager.getRuntime(spA.spaceId);
+      await waitUntil(() => wc.executeJavaScript(`currentSpaceId === ${JSON.stringify(spA.spaceId)} && groupInitialized === true && currentGroupSessionId === ${JSON.stringify(rtA.groupChat.getState().sessionId)}`));
+      lWin = await openAndGetLeaderWindow();
+      const lwc = lWin.webContents;
+      await waitUntil(() => lwc.executeJavaScript(`currentSpaceId === ${JSON.stringify(spA.spaceId)} && stateLoaded === true && currentLeaderSessionId === ${JSON.stringify(rtA.leader.getSessionId())}`));
+
+      const scopeMainA = await wc.executeJavaScript(`currentScope('group')`);
+      const scopeLeaderA = await lwc.executeJavaScript(`currentScope()`);
+
+      // 3) IPC 伪造预算/准入字段两窗全拒
+      const [forgedMain, forgedLeader] = await Promise.all([
+        wc.executeJavaScript(`window.api.roleSplitPropose(${JSON.stringify({
+          scope: scopeMainA, goal: 'hack', budget: { maxCalls: 999 }, requestId: 'g2-forged-m',
+        })})`),
+        lwc.executeJavaScript(`window.leaderApi.roleSplitPropose(${JSON.stringify({
+          scope: scopeLeaderA, goal: 'hack', roleSplitEnabled: true, requestId: 'g2-forged-l',
+        })})`),
+      ]);
+      assert.strictEqual(forgedMain.error, 'FORBIDDEN_PAYLOAD_FIELD');
+      assert.strictEqual(forgedLeader.error, 'FORBIDDEN_PAYLOAD_FIELD');
+
+      // 4) 提案分工卡 → 双窗安全渲染（零 <img>）
+      const proposed1 = await lwc.executeJavaScript(`window.leaderApi.roleSplitPropose(${JSON.stringify({
+        scope: scopeLeaderA,
+        goal: '双窗分工 <img src=x onerror=alert(1)>',
+        tasks: [{ taskId: 't1', writes: ['a.js'] }],
+        requestId: 'g2-prop-1',
+      })})`);
+      assert.strictEqual(proposed1.ok, true, JSON.stringify(proposed1));
+
+      await Promise.all([lwc.executeJavaScript(`loadSnapshot(false); loadLeaderMemberView();`), wc.executeJavaScript(`loadMemberCollabView()`)]);
+      await waitUntil(() => wc.executeJavaScript(`getComputedStyle(document.getElementById('member-rolesplit-card')).display !== 'none'`));
+      await waitUntil(() => lwc.executeJavaScript(`getComputedStyle(document.getElementById('leader-rolesplit-card')).display !== 'none'`));
+      const [imgsMain, imgsLeader] = await Promise.all([
+        wc.executeJavaScript(`document.getElementById('member-rolesplit-card').querySelectorAll('img').length`),
+        lwc.executeJavaScript(`document.getElementById('leader-rolesplit-card').querySelectorAll('img').length`),
+      ]);
+      assert.strictEqual(imgsMain, 0);
+      assert.strictEqual(imgsLeader, 0);
+
+      // 5) 改模式使旧分工卡失效（STALE_REVISION）；切群后旧群批准返回 STALE_CONTEXT
+      const modeRes = await wc.executeJavaScript(`window.api.projectMemberSetMode(${JSON.stringify({
+        scope: scopeMainA, mode: 'group', modeRevision: 0, requestId: 'g2-mode-grp',
+      })})`);
+      assert.strictEqual(modeRes.ok, true);
+      const staleApprove = await wc.executeJavaScript(`window.api.roleSplitApprovePlan(${JSON.stringify({
+        scope: scopeMainA, planId: proposed1.card.planId, revision: proposed1.card.revision, expectedModeRevision: 0, requestId: 'g2-stale-plan',
+      })})`);
+      assert.strictEqual(staleApprove.error, 'STALE_REVISION');
+
+      spacesManager.selectSpace(spB.spaceId);
+      const rtB = spacesManager.getRuntime(spB.spaceId);
+      await waitUntil(() => lwc.executeJavaScript(`currentSpaceId === ${JSON.stringify(spB.spaceId)} && stateLoaded === true && currentLeaderSessionId === ${JSON.stringify(rtB.leader.getSessionId())}`));
+      const lateApproveA = await lwc.executeJavaScript(`window.leaderApi.roleSplitApprovePlan(${JSON.stringify({
+        scope: scopeLeaderA, planId: proposed1.card.planId, revision: proposed1.card.revision, requestId: 'g2-late-space',
+      })})`);
+      assert.strictEqual(lateApproveA.error, 'STALE_CONTEXT');
+
+      // 6) 切回 A 群：主窗批计划 → 宿主挂 C1 差额卡并由负责人窗批准 → 两窗并发合并发布（只调用 1 次 apply）
+      spacesManager.selectSpace(spA.spaceId);
+      await waitUntil(() => wc.executeJavaScript(`currentSpaceId === ${JSON.stringify(spA.spaceId)} && groupInitialized === true && currentGroupSessionId === ${JSON.stringify(rtA.groupChat.getState().sessionId)}`));
+      await waitUntil(() => lwc.executeJavaScript(`currentSpaceId === ${JSON.stringify(spA.spaceId)} && stateLoaded === true && currentLeaderSessionId === ${JSON.stringify(rtA.leader.getSessionId())}`));
+      const scopeMainA2 = await wc.executeJavaScript(`currentScope('group')`);
+      const scopeLeaderA2 = await lwc.executeJavaScript(`currentScope()`);
+
+      const proposed2 = await lwc.executeJavaScript(`window.leaderApi.roleSplitPropose(${JSON.stringify({
+        scope: scopeLeaderA2,
+        goal: '端到端分工发布',
+        tasks: [{ taskId: 't1', writes: ['a.js'] }, { taskId: 't2', writes: ['b.js'] }],
+        requestId: 'g2-prop-2',
+      })})`);
+      assert.strictEqual(proposed2.ok, true);
+
+      const appPlan = await wc.executeJavaScript(`window.api.roleSplitApprovePlan(${JSON.stringify({
+        scope: scopeMainA2,
+        planId: proposed2.card.planId,
+        revision: proposed2.card.revision,
+        expectedModeRevision: 1,
+        requestId: 'g2-app-plan',
+      })})`);
+      assert.strictEqual(appPlan.ok, true, JSON.stringify(appPlan));
+
+      const deltaStaged = pmA.stageRoleSplitDeltaCard({
+        reason: 'C1 冻结复算检出新边扩权',
+        delta: { addedPaths: ['c.js'], addedCalls: 1 },
+        serialOrder: [{ taskId: 't1' }, { taskId: 't2' }],
+      });
+      assert.strictEqual(deltaStaged.ok, true);
+      const appDelta = await lwc.executeJavaScript(`window.leaderApi.roleSplitApproveDelta(${JSON.stringify({
+        scope: scopeLeaderA2,
+        deltaId: deltaStaged.deltaCard.deltaId,
+        revision: deltaStaged.deltaCard.revision,
+        requestId: 'g2-app-delta',
+      })})`);
+      assert.strictEqual(appDelta.ok, true);
+
+      const bHash = roleInt.sha256Text('base');
+      const fHash = roleInt.sha256Text('final');
+      const mergeStaged = pmA.stageRoleSplitMergeCard({
+        baselineTreeHash: bHash,
+        finalTreeHash: fHash,
+        ops: [{ op: 'add', relPath: 'c.js', beforeHash: null, afterHash: roleInt.sha256Text('c') }],
+        sensitiveOps: [{ id: 'op-1', path: 'c.js' }],
+      });
+      assert.strictEqual(mergeStaged.ok, true);
+
+      let applyCalls = 0;
+      global.__TEST_ROLE_SPLIT_APPLY__ = async () => {
+        applyCalls += 1;
+        await new Promise((r) => setTimeout(r, 35));
+        return { ok: true, receipt: { receiptId: 'dual-win-rcpt-1', treeHash: fHash } };
+      };
+      const [mMain, mLeader] = await Promise.all([
+        wc.executeJavaScript(`window.api.roleSplitApproveMerge(${JSON.stringify({
+          scope: scopeMainA2,
+          mergeCardId: mergeStaged.mergeCard.mergeCardId,
+          mergeCardVersion: mergeStaged.mergeCard.mergeCardVersion,
+          approvedSensitiveOps: ['op-1'],
+          requestId: 'g2-merge-main',
+        })})`),
+        lwc.executeJavaScript(`window.leaderApi.roleSplitApproveMerge(${JSON.stringify({
+          scope: scopeLeaderA2,
+          mergeCardId: mergeStaged.mergeCard.mergeCardId,
+          mergeCardVersion: mergeStaged.mergeCard.mergeCardVersion,
+          approvedSensitiveOps: ['op-1'],
+          requestId: 'g2-merge-leader',
+        })})`),
+      ]);
+      assert.strictEqual(applyCalls, 1, '两窗同时点发布只允许真正执行 1 次 apply');
+      assert.strictEqual(mMain.ok && mLeader.ok, true);
+      assert.strictEqual(mMain.receipt.receiptId, 'dual-win-rcpt-1');
+      assert.strictEqual(mLeader.receipt.receiptId, 'dual-win-rcpt-1');
+
+      // 7) 锁定码处理：BINDING_LOCKED / LEGACY_LOCK_NEEDS_MIGRATION / JOURNAL_VERSION_UNSUPPORTED 交老板不重试
+      const coordEntry = pmA.getRoleSplitCoordinator();
+      coordEntry.coordinator.journal.begin({
+        key: 'conflict-k1',
+        baselineTreeHash: bHash,
+        finalTreeHash: fHash,
+        ops: mergeStaged.mergeCard.ops,
+      });
+      coordEntry.coordinator.journal.abort({ key: 'conflict-k1', reason: roleInt.BLOCKER.EXTERNAL_EDIT_CONFLICT });
+
+      const mergeStaged2 = pmA.stageRoleSplitMergeCard({
+        baselineTreeHash: bHash,
+        finalTreeHash: fHash,
+        ops: mergeStaged.mergeCard.ops,
+      });
+      const lockedPub = await wc.executeJavaScript(`window.api.roleSplitApproveMerge(${JSON.stringify({
+        scope: scopeMainA2,
+        mergeCardId: mergeStaged2.mergeCard.mergeCardId,
+        mergeCardVersion: mergeStaged2.mergeCard.mergeCardVersion,
+        requestId: 'g2-merge-locked',
+      })})`);
+      assert.strictEqual(lockedPub.ok, false);
+      assert.strictEqual(lockedPub.code, roleInt.BLOCKER.BINDING_LOCKED);
+
+      await wc.executeJavaScript(`loadMemberCollabView()`);
+      await waitUntil(() => wc.executeJavaScript(`getComputedStyle(document.getElementById('member-publish-lock-box')).display !== 'none'`));
+
+      // 空原因拒绝；填写原因后老板解锁成功
+      const emptyUnlock = await wc.executeJavaScript(`window.api.roleSplitUnlockPublish(${JSON.stringify({
+        scope: scopeMainA2, reason: '   ', requestId: 'g2-unlock-empty',
+      })})`);
+      assert.strictEqual(emptyUnlock.ok, false);
+      assert.strictEqual(emptyUnlock.code, roleInt.BLOCKER.UNLOCK_REASON_REQUIRED);
+
+      const ownerUnlock = await lwc.executeJavaScript(`window.leaderApi.roleSplitUnlockPublish(${JSON.stringify({
+        scope: scopeLeaderA2, reason: '老板已核对外部改动', requestId: 'g2-unlock-ok',
+      })})`);
+      assert.strictEqual(ownerUnlock.ok, true);
+
+      // 写入缺格式版本号记录 → 整绑定返回 JOURNAL_VERSION_UNSUPPORTED 交老板（不改写日志）
+      fs.appendFileSync(coordEntry.journalPath, `${JSON.stringify({
+        version: 1,
+        revision: 0,
+        updatedAt: Date.now(),
+        key: '@binding',
+        phase: 'aborted',
+        reason: 'EXTERNAL_EDIT_CONFLICT',
+      })}\n`);
+      const bytesBeforeUnsup = fs.readFileSync(coordEntry.journalPath);
+      const unsupUnlock = await wc.executeJavaScript(`window.api.roleSplitUnlockPublish(${JSON.stringify({
+        scope: scopeMainA2, reason: '尝试解锁旧日志', requestId: 'g2-unlock-unsup',
+      })})`);
+      assert.strictEqual(unsupUnlock.ok, false);
+      assert.strictEqual(unsupUnlock.code, roleInt.BLOCKER.JOURNAL_VERSION_UNSUPPORTED);
+      assert.deepStrictEqual(fs.readFileSync(coordEntry.journalPath), bytesBeforeUnsup);
+
+      // 8) 适配器版本变化与报告篡改立即拒派
+      liveCliVersion = '2.2.0';
+      const verMismatch = await lwc.executeJavaScript(`window.leaderApi.roleSplitPropose(${JSON.stringify({
+        scope: scopeLeaderA2, goal: '适配器升级后', requestId: 'g2-bad-ver',
+      })})`);
+      assert.strictEqual(verMismatch.ok, false);
+      assert.strictEqual(verMismatch.code, roleAdm.ADMISSION_ERRORS.ADAPTER_VERSION_MISMATCH);
+
+      liveCliVersion = '2.1.0';
+      fs.writeFileSync(reportPath, '# 被篡改的报告\n', 'utf8');
+      const reportMismatch = await lwc.executeJavaScript(`window.leaderApi.roleSplitPropose(${JSON.stringify({
+        scope: scopeLeaderA2, goal: '报告被篡改后', requestId: 'g2-bad-rep',
+      })})`);
+      assert.strictEqual(reportMismatch.ok, false);
+      assert.strictEqual(reportMismatch.code, roleAdm.ADMISSION_ERRORS.ACCEPTANCE_REPORT_HASH_MISMATCH);
+    } finally {
+      delete global.__TEST_SPACE_AUTONOMY_V2__;
+      delete global.__TEST_ROLE_SPLIT_ADMISSION__;
+      delete global.__TEST_ROLE_SPLIT_APPLY__;
+      for (const spId of [spA?.spaceId, spB?.spaceId].filter(Boolean)) {
+        try { spacesManager.getRuntime(spId)?.leader?.closeMemberStores?.(); } catch (_) {}
+      }
+      spacesManager.selectSpace('casual');
+      await waitUntil(() => wc.executeJavaScript(`currentSpaceId === 'casual'`));
+      if (lWin && !lWin.isDestroyed()) {
+        lWin.close();
+        await waitUntil(() => BrowserWindow.getAllWindows().length === 1);
+      }
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });

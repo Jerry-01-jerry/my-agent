@@ -322,6 +322,24 @@
           </div>
         </div>
 
+        <div id="leader-rolesplit-card" class="proj-section" style="display:none">
+          <div id="leader-rolesplit-title" style="font-weight:600;color:#e7ecf5;"></div>
+          <div id="leader-rolesplit-meta" class="task-sub" style="white-space:pre-wrap;"></div>
+          <div class="proj-row">
+            <button type="button" id="leader-rolesplit-approve-btn" class="primary-btn" style="display:none;height:30px;font-size:12px;">批准分工计划</button>
+            <button type="button" id="leader-rolesplit-delta-approve-btn" class="primary-btn" style="display:none;height:30px;font-size:12px;">批准扩权差额卡</button>
+            <button type="button" id="leader-rolesplit-merge-approve-btn" class="primary-btn" style="display:none;height:30px;font-size:12px;">批准合并并发布</button>
+          </div>
+        </div>
+
+        <div id="leader-publish-lock-box" class="proj-section" style="display:none">
+          <div id="leader-publish-lock-text" class="task-sub" style="white-space:pre-wrap;"></div>
+          <div class="proj-row">
+            <input type="text" id="leader-publish-unlock-reason" placeholder="输入老板人工核对后的解锁原因（必填）…" style="flex:1;" />
+            <button type="button" id="leader-publish-unlock-btn" class="small-btn" style="height:30px;">老板解锁发布</button>
+          </div>
+        </div>
+
         <div id="project-confirm-card" class="proj-section" style="display:none">
           <div class="proj-row">
             <span id="proj-write-mode-pill" class="proj-pill warn">写入为事后拦截</span>
@@ -583,6 +601,16 @@
   const leaderIndepDetails = document.getElementById('leader-indep-details');
   const leaderIndepDetailsText = document.getElementById('leader-indep-details-text');
   const leaderIndepConfirmBtn = document.getElementById('leader-indep-confirm-btn');
+  const leaderRoleSplitCard = document.getElementById('leader-rolesplit-card');
+  const leaderRoleSplitTitle = document.getElementById('leader-rolesplit-title');
+  const leaderRoleSplitMeta = document.getElementById('leader-rolesplit-meta');
+  const leaderRoleSplitApproveBtn = document.getElementById('leader-rolesplit-approve-btn');
+  const leaderRoleSplitDeltaApproveBtn = document.getElementById('leader-rolesplit-delta-approve-btn');
+  const leaderRoleSplitMergeApproveBtn = document.getElementById('leader-rolesplit-merge-approve-btn');
+  const leaderPublishLockBox = document.getElementById('leader-publish-lock-box');
+  const leaderPublishLockText = document.getElementById('leader-publish-lock-text');
+  const leaderPublishUnlockReason = document.getElementById('leader-publish-unlock-reason');
+  const leaderPublishUnlockBtn = document.getElementById('leader-publish-unlock-btn');
   const projNotesNotice = document.getElementById('proj-notes-notice');
   const projSelectionMeta = document.getElementById('proj-selection-meta');
   const projCollapsibleDetails = document.getElementById('proj-collapsible-details');
@@ -634,6 +662,11 @@
   let stateLoaded = false;
   let lastEventSeq = 0;
   const bufferedEvents = [];
+  let leaderSnapshotReqSeq = 0;
+  let lastAppliedLeaderSnapshotSeq = 0;
+  let leaderMemberViewReqSeq = 0;
+  let lastAppliedLeaderMemberViewSeq = 0;
+  const leaderAppliedSettingsRevBySpace = new Map();
 
   function currentScope() {
     return {
@@ -2036,8 +2069,20 @@
     } else if (ev.type === 'leader-binding-updated' && ev.leaderBinding) {
       leaderBinding = ev.leaderBinding;
       selectedLeaderProvider = ev.leaderBinding.providerId || 'auto';
+    } else if (ev.type === 'role-split-updated' && ev.roleSplit) {
+      projectState.roleSplit = ev.roleSplit;
+      renderLeaderMemberPanel();
     }
     refreshControls();
+  }
+
+  function applyLeaderBindingFromSnap(sid, snap, allowReset) {
+    const inRev = typeof snap.leaderBinding?.settingsRevision === 'number' ? snap.leaderBinding.settingsRevision : -1;
+    const wmRev = leaderAppliedSettingsRevBySpace.get(sid);
+    if (typeof wmRev === 'number' && inRev >= 0 && inRev < wmRev && !allowReset) return;
+    leaderBinding = snap.leaderBinding || null;
+    selectedLeaderProvider = (leaderBinding && leaderBinding.providerId) || snap.selectedLeaderProvider || 'auto';
+    if (inRev >= 0) leaderAppliedSettingsRevBySpace.set(sid, inRev);
   }
 
   async function loadSnapshot(forceResetSeq = false) {
@@ -2047,12 +2092,15 @@
       lastHydratedProjectDraftKey = '';
       bufferedEvents.length = 0;
     }
+    const reqSeq = ++leaderSnapshotReqSeq;
     try {
       const snap = await window.leaderApi.getState();
       if (snap && typeof snap === 'object' && snap.ok !== false) {
+        if (reqSeq < lastAppliedLeaderSnapshotSeq && !forceResetSeq) return;
         if (typeof snap.selectionRevision === 'number' && snap.selectionRevision < currentSelectionRevision && !forceResetSeq) {
           return;
         }
+        lastAppliedLeaderSnapshotSeq = Math.max(lastAppliedLeaderSnapshotSeq, reqSeq);
         const switchedSpace = snap.spaceId && snap.spaceId !== currentSpaceId;
         if (switchedSpace || forceResetSeq) {
           lastEventSeq = 0;
@@ -2068,8 +2116,7 @@
         if (snapSeq >= lastEventSeq || switchedSpace || forceResetSeq) {
           lastEventSeq = snapSeq;
           autonomyEventsV2 = Boolean(snap.autonomyEventsV2);
-          leaderBinding = snap.leaderBinding || null;
-          selectedLeaderProvider = (leaderBinding && leaderBinding.providerId) || snap.selectedLeaderProvider || 'auto';
+          applyLeaderBindingFromSnap(snap.spaceId || currentSpaceId, snap, forceResetSeq || switchedSpace);
           leaderRuntime = snap.leaderRuntime || null;
           currentDraft = snap.draft || null;
           activeDraft = snap.activeDraft || null;
@@ -2091,6 +2138,7 @@
               activeDraft: snap.project.activeDraft || null,
               activeRun: snap.project.activeRun || null,
               lastRun: snap.project.lastRun || null,
+              roleSplit: snap.project.roleSplit || null,
               // R9-W6F O-2：Qoder/TUN 状态是项目级的，草稿派发后依然要能渲染与撤销
               experimentalQoderSandbox: Boolean(snap.project.experimentalQoderSandbox),
               qoderSandbox: snap.project.qoderSandbox || null,
@@ -2106,6 +2154,7 @@
               activeDraft: null,
               activeRun: null,
               lastRun: null,
+              roleSplit: null,
               experimentalQoderSandbox: false,
               qoderSandbox: null,
             };
@@ -2872,6 +2921,9 @@
     if (typeof ev.bindingEpoch === 'number' && leaderMemberBindingEpoch !== null && ev.bindingEpoch !== leaderMemberBindingEpoch) {
       return;
     }
+    if (ev.roleSplit !== undefined && projectState) {
+      projectState.roleSplit = ev.roleSplit;
+    }
     loadLeaderMemberView();
   }
 
@@ -2881,6 +2933,39 @@
       leaderCollabModeSelect.style.display = activeProject ? 'inline-block' : 'none';
       const syncedMode = projectState?.collaborationMode?.mode || leaderMemberView?.mode || 'auto';
       leaderCollabModeSelect.value = syncedMode;
+    }
+    const rs = (leaderMemberView && leaderMemberView.roleSplit) || (projectState && projectState.roleSplit) || null;
+    if (leaderRoleSplitCard) {
+      const pPlan = rs && rs.pendingPlanCard;
+      const pDelta = rs && rs.pendingDeltaCard;
+      const pMerge = rs && rs.pendingMergeCard;
+      if (activeProject && rs && (pPlan || pDelta || pMerge)) {
+        leaderRoleSplitCard.style.display = 'flex';
+        leaderRoleSplitApproveBtn.style.display = pPlan ? 'inline-block' : 'none';
+        leaderRoleSplitDeltaApproveBtn.style.display = pDelta ? 'inline-block' : 'none';
+        leaderRoleSplitMergeApproveBtn.style.display = pMerge ? 'inline-block' : 'none';
+        if (pMerge) {
+          leaderRoleSplitTitle.textContent = `R11 合并发布确认卡（${pMerge.mergeCardId} · v${pMerge.mergeCardVersion}）`;
+          leaderRoleSplitMeta.textContent = `基线散列：${pMerge.baselineTreeHash || '-'}\n冻结散列：${pMerge.finalTreeHash || '-'}\n变更数：${(pMerge.ops || []).length} ｜ 敏感操作：${(pMerge.sensitiveOps || []).length}`;
+        } else if (pDelta) {
+          leaderRoleSplitTitle.textContent = `R11 扩权差额确认卡（${pDelta.deltaId} · rev ${pDelta.revision}）`;
+          leaderRoleSplitMeta.textContent = `原因：${pDelta.reason || ''}\n新增路径：${(pDelta.delta?.addedPaths || []).join('、') || '无'} ｜ 追加次数：${pDelta.delta?.addedCalls ?? 0}`;
+        } else if (pPlan) {
+          leaderRoleSplitTitle.textContent = `R11 按项目分工确认卡（${pPlan.planId} · rev ${pPlan.revision}）`;
+          leaderRoleSplitMeta.textContent = `分级：${pPlan.tier} ｜ 目标：${pPlan.goal || ''}\n模式：${pPlan.mode}（rev ${pPlan.modeRevision}）｜ 必需验收预留：${pPlan.budget?.acceptanceReserve?.calls ?? 1} 次`;
+        }
+      } else {
+        leaderRoleSplitCard.style.display = 'none';
+      }
+    }
+    if (leaderPublishLockBox) {
+      const lockErr = rs && rs.lastLockError;
+      if (activeProject && lockErr && lockErr.code) {
+        leaderPublishLockBox.style.display = 'flex';
+        leaderPublishLockText.textContent = `发布受阻（${lockErr.code}）：${lockErr.detail || ''}${Array.isArray(lockErr.lockedKeys) && lockErr.lockedKeys.length ? ` ｜ 锁定键：${lockErr.lockedKeys.join('、')}` : ''}`;
+      } else {
+        leaderPublishLockBox.style.display = 'none';
+      }
     }
     if (!activeProject || !leaderMemberView) {
       if (leaderMemberCard) leaderMemberCard.style.display = 'none';
@@ -2958,15 +3043,29 @@
       renderLeaderMemberPanel();
       return;
     }
+    const targetSpaceId = currentSpaceId;
+    const targetSelRev = currentSelectionRevision;
+    const reqSeq = ++leaderMemberViewReqSeq;
     try {
       const res = await window.leaderApi.projectMemberReadView({ scope: currentScope(), view: 'both' });
+      if (targetSpaceId !== currentSpaceId || targetSelRev < currentSelectionRevision || reqSeq < lastAppliedLeaderMemberViewSeq) {
+        return;
+      }
+      if (res && typeof res.selectionRevision === 'number' && res.selectionRevision < currentSelectionRevision) {
+        return;
+      }
+      lastAppliedLeaderMemberViewSeq = reqSeq;
       if (res && res.ok) {
         leaderMemberBindingEpoch = res.bindingEpoch ?? null;
         leaderMemberView = res;
+        if (res.roleSplit !== undefined && projectState) {
+          projectState.roleSplit = res.roleSplit;
+        }
       } else {
         leaderMemberView = null;
       }
     } catch (_) {
+      if (targetSpaceId !== currentSpaceId) return;
       leaderMemberView = null;
     }
     renderLeaderMemberPanel();
@@ -3014,6 +3113,80 @@
       });
       if (!res || !res.ok) statusHint.textContent = (res && res.detail) || (res && res.error) || '派发失败。';
       else await loadLeaderMemberView();
+    });
+  }
+
+  if (leaderRoleSplitApproveBtn) {
+    leaderRoleSplitApproveBtn.addEventListener('click', async () => {
+      const rs = leaderMemberView?.roleSplit || projectState?.roleSplit;
+      const pPlan = rs && rs.pendingPlanCard;
+      if (!pPlan || typeof window.leaderApi.roleSplitApprovePlan !== 'function') return;
+      const modeRev = projectState?.collaborationMode?.modeRevision ?? leaderMemberView?.modeRevision ?? 0;
+      const res = await window.leaderApi.roleSplitApprovePlan({
+        scope: currentScope(),
+        planId: pPlan.planId,
+        revision: pPlan.revision,
+        expectedModeRevision: modeRev,
+        requestId: 'lrsplan-' + Date.now().toString(36),
+      });
+      if (!res || !res.ok) statusHint.textContent = (res && (res.detail || res.error || res.code)) || '批准分工计划失败。';
+      else await Promise.all([loadSnapshot(false), loadLeaderMemberView()]);
+    });
+  }
+
+  if (leaderRoleSplitDeltaApproveBtn) {
+    leaderRoleSplitDeltaApproveBtn.addEventListener('click', async () => {
+      const rs = leaderMemberView?.roleSplit || projectState?.roleSplit;
+      const pDelta = rs && rs.pendingDeltaCard;
+      if (!pDelta || typeof window.leaderApi.roleSplitApproveDelta !== 'function') return;
+      const res = await window.leaderApi.roleSplitApproveDelta({
+        scope: currentScope(),
+        deltaId: pDelta.deltaId,
+        revision: pDelta.revision,
+        requestId: 'lrsdelta-' + Date.now().toString(36),
+      });
+      if (!res || !res.ok) statusHint.textContent = (res && (res.detail || res.error || res.code)) || '批准差额卡失败。';
+      else await Promise.all([loadSnapshot(false), loadLeaderMemberView()]);
+    });
+  }
+
+  if (leaderRoleSplitMergeApproveBtn) {
+    leaderRoleSplitMergeApproveBtn.addEventListener('click', async () => {
+      const rs = leaderMemberView?.roleSplit || projectState?.roleSplit;
+      const pMerge = rs && rs.pendingMergeCard;
+      if (!pMerge || typeof window.leaderApi.roleSplitApproveMerge !== 'function') return;
+      const res = await window.leaderApi.roleSplitApproveMerge({
+        scope: currentScope(),
+        mergeCardId: pMerge.mergeCardId,
+        mergeCardVersion: pMerge.mergeCardVersion,
+        approvedSensitiveOps: (pMerge.sensitiveOps || []).map((s) => (typeof s === 'string' ? s : s.id || s.path)).filter(Boolean),
+        requestId: 'lrsmerge-' + Date.now().toString(36),
+      });
+      if (!res || !res.ok) statusHint.textContent = (res && (res.code || res.detail || res.error)) || '合并发布失败。';
+      await Promise.all([loadSnapshot(false), loadLeaderMemberView()]);
+    });
+  }
+
+  if (leaderPublishUnlockBtn) {
+    leaderPublishUnlockBtn.addEventListener('click', async () => {
+      if (typeof window.leaderApi.roleSplitUnlockPublish !== 'function') return;
+      const reason = String(leaderPublishUnlockReason?.value || '').trim();
+      if (!reason) {
+        statusHint.textContent = 'UNLOCK_REASON_REQUIRED：解锁发布锁必须填写人工核对原因。';
+        return;
+      }
+      const res = await window.leaderApi.roleSplitUnlockPublish({
+        scope: currentScope(),
+        reason,
+        requestId: 'lrsunlock-' + Date.now().toString(36),
+      });
+      if (!res || !res.ok) {
+        statusHint.textContent = `${res?.code || 'UNLOCK_FAILED'}：${res?.detail || res?.error || '解锁失败'}`;
+      } else {
+        if (leaderPublishUnlockReason) leaderPublishUnlockReason.value = '';
+        statusHint.textContent = '老板已解除绑定发布锁。';
+      }
+      await Promise.all([loadSnapshot(false), loadLeaderMemberView()]);
     });
   }
 

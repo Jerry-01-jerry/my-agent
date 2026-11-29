@@ -22,6 +22,12 @@ const RECOVERY_STATE_VERSION = 1;
 const MAX_ISSUE_ROUNDS = 3;
 const STRICT_MAX_ISSUE_ROUNDS = 2;
 const MAX_PLAN_REVISIONS_PER_ISSUE = 1;
+// 上面这个上限真正生效的地方在 decide() 的判定链：已改过计划的 issueKey 会落进
+// state.revisedIssues，下一轮 revisedSet.has(issueKey) / prev.planRevisions >= 上限
+// 直接判 roundCapExceeded → STOP_STUCK，交老板处理（planRecovery 只负责在
+// revisedIssues 已含该 key 时给 'stop'）。这里不是死常量，改大改小都会改行为。
+const RECOVERY_STORE_INVALID_OPTIONS = 'RECOVERY_STORE_INVALID_OPTIONS';
+const STORE_OPTION_KEYS = Object.freeze(['storePath', 'now']);
 
 const FAILURE_CATEGORIES = Object.freeze([
   'rate_limit',
@@ -1322,7 +1328,33 @@ function normalizeRecoveryState(raw) {
   return state;
 }
 
-function createRecoveryStore({ storePath = null, now = Date.now } = {}) {
+function createRecoveryStore(options = {}) {
+  // 选项是白名单：多传一个（拼错的 storePath、或者想当然的 state / persist）就返回错误，
+  // 不静默忽略。静默忽略最坑的是「以为持久化了」——换人/重启后计数其实活在内存里，
+  // 轮数封顶和「改计划只改一次」当场归零。要持久化必须走 storePath。
+  const invalid = (detail, unknownOptions = []) => ({
+    ok: false,
+    error: RECOVERY_STORE_INVALID_OPTIONS,
+    code: RECOVERY_STORE_INVALID_OPTIONS,
+    detail,
+    unknownOptions,
+  });
+  if (!isPlainRecord(options)) return invalid('createRecoveryStore 只接受选项对象（{ storePath, now }）。');
+  const unknownOptions = Object.keys(options).filter((key) => !STORE_OPTION_KEYS.includes(key));
+  if (unknownOptions.length > 0) {
+    return invalid(
+      `createRecoveryStore 不认识的选项：${unknownOptions.join('、')}（只认 ${STORE_OPTION_KEYS.join('、')}）。`
+        + '换人 / 重启要沿用计数必须显式传 storePath，否则只是内存态。',
+      unknownOptions,
+    );
+  }
+  const { storePath = null, now = Date.now } = options;
+  if (storePath !== null && (typeof storePath !== 'string' || !storePath.trim())) {
+    return invalid('createRecoveryStore 的 storePath 必须是非空字符串或 null。');
+  }
+  if (typeof now !== 'function' && !Number.isFinite(now)) {
+    return invalid('createRecoveryStore 的 now 必须是函数或有限数字。');
+  }
   const clock = typeof now === 'function' ? now : () => now;
   let state = blankRecoveryState();
   let corrupt = false;
@@ -1503,6 +1535,10 @@ function createRecoveryStore({ storePath = null, now = Date.now } = {}) {
     if (strictTwoRoundPath && (nextStreak >= STRICT_MAX_ISSUE_ROUNDS || nextTotalRounds >= STRICT_MAX_ISSUE_ROUNDS)) {
       roundCapExceeded = true;
     } else if (nextTotalRounds >= MAX_ISSUE_ROUNDS || nextStreak >= MAX_ISSUE_ROUNDS) {
+      roundCapExceeded = true;
+    } else if (prev.planRevisions >= MAX_PLAN_REVISIONS_PER_ISSUE) {
+      // 已经改过一次计划：改计划的额度用完，不再「再改一次看看」。
+      // revisedSet 是同一件事的持久化形式（state.revisedIssues），两条都查，日志被手改也拦得住。
       roundCapExceeded = true;
     } else if (revisedSet.has(issueKey)) {
       roundCapExceeded = true;

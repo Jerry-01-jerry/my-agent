@@ -785,7 +785,165 @@ function runRoleRecoveryTests(test) {
     }
   });
 
-  test('变异 4 条必须全被抓：冷却中探测、付费自动回退、测试归属缺失改派、重命名重置问题键', () => {
+  test('D 载荷降级分支：known=false / status=unknown 一律 pending_verification，不许用桩猜归属', () => {
+    const withTesterStub = buildScopeTable({
+      entries: [
+        {
+          moduleId: 'mod-a',
+          taskId: 'T-impl',
+          stage: 'impl',
+          path: 'src/mod-a.js',
+          operation: 'modify',
+          baselineHash: HASH_1,
+          acceptanceId: 'A1',
+          role: 'implementation',
+        },
+        {
+          moduleId: 'mod-a-test',
+          taskId: 'T-test',
+          stage: 'test',
+          path: 'test/mod-a.test.js',
+          operation: 'add',
+          acceptanceId: 'A1',
+          role: 'tester',
+        },
+      ],
+      testPaths: ['test'],
+      testPathGrants: ['test/mod-a.test.js'],
+    });
+    assert.equal(withTesterStub.ok, true);
+
+    const query = {
+      scopeTable: withTesterStub,
+      failingTestPaths: ['test/mod-a.test.js'],
+      failingAcceptanceIds: ['A1'],
+    };
+
+    // D 明确说「我不知道」：即便 C2 桩里有 tester 归属，也必须降级待核对。
+    for (const externalTestOwnership of [
+      { source: 'role-tests', known: false },
+      { source: 'role-tests', status: 'unknown' },
+      { source: 'role-tests', known: false, ownerByTestPath: { 'test/mod-a.test.js': { moduleId: 'mod-a-test', taskId: 'D-T1' } } },
+    ]) {
+      const resolved = resolveTestOwnership({ ...query, externalTestOwnership });
+      assert.equal(resolved.verified, false, JSON.stringify(externalTestOwnership));
+      assert.equal(resolved.status, 'pending_verification');
+      assert.equal(resolved.softDependencyMissing, 'R11-D');
+      assert.deepEqual(resolved.ownerEntries, [], '未知归属不许把 D 载荷里的条目当成已核对');
+      assert.deepEqual(resolved.missingPaths, ['test/mod-a.test.js']);
+      assert.deepEqual(resolved.missingAcceptanceIds, ['A1']);
+    }
+
+    // 同一份桩，D 说「知道」→ 必须认出来（证明上面不是「无论如何都降级」）。
+    const known = resolveTestOwnership({
+      ...query,
+      externalTestOwnership: {
+        source: 'role-tests',
+        known: true,
+        ownerByTestPath: {
+          'test/mod-a.test.js': { moduleId: 'mod-a-test', taskId: 'D-T1', acceptanceIds: ['A1'], role: 'tester' },
+        },
+      },
+    });
+    assert.equal(known.verified, true);
+    assert.equal(known.status, 'verified');
+
+    // 走 decide()：D 载荷存在但未知 → 停在 HOLD_PENDING_TEST_EVIDENCE，绝不改派。
+    const baseFail = makeBaseContext({
+      acceptanceId: 'A1',
+      acceptanceItems: ['A1'],
+      candidates: [
+        {
+          memberId: 'gemini',
+          providerId: 'gemini',
+          model: 'gemini-3.8-flash',
+          tierRank: 1,
+          estimatedCost: 0,
+          paid: false,
+          billingMode: 'free',
+          approvedInCard: true,
+        },
+      ],
+      evidence: {
+        evidenceId: 'ev-d-unknown',
+        reproducibleTestFailure: true,
+        testFailureCount: 2,
+        failingTestPaths: ['test/mod-a.test.js'],
+      },
+      scopeTable: withTesterStub,
+    });
+    const pending = evaluateRecovery({
+      ...baseFail,
+      externalTestOwnership: { source: 'role-tests', known: false },
+    });
+    assert.equal(pending.action, RECOVERY_ACTIONS.HOLD_PENDING_TEST_EVIDENCE);
+    assert.equal(pending.status, 'pending_verification');
+    assert.equal(pending.allowAutoRecovery, false);
+  });
+
+  test('createRecoveryStore 只认 storePath/now：未知选项返回错误，不静默退化成内存态', () => {
+    for (const options of [
+      { state: {}, storepath: '/tmp/should-not-matter.json' },
+      { persist: true },
+      { storePath: '   ' },
+      { storePath: 42 },
+      { now: 'sqlite' },
+    ]) {
+      const bad = createRecoveryStore(options);
+      assert.equal(bad.ok, false, `${JSON.stringify(options)} 必须被拒`);
+      assert.equal(bad.error, 'RECOVERY_STORE_INVALID_OPTIONS');
+      assert.equal(bad.code, 'RECOVERY_STORE_INVALID_OPTIONS');
+      assert.equal(typeof bad.detail, 'string');
+      assert.equal(typeof bad.decide, 'undefined', '不许返回一个看起来能用、其实全在内存里的 store');
+    }
+    const misspelled = createRecoveryStore({ storepath: '/tmp/x.json', now: Date.now });
+    assert.deepEqual(misspelled.unknownOptions, ['storepath'], '拼错的选项必须点名报出来');
+
+    // 合法调用照常：未知选项校验不许把正常用法一起挡掉。
+    const storePath = path.join(tempDir('r11e-store-options-'), 'recovery-state.json');
+    const okStore = createRecoveryStore({ storePath, now: 1_700_000_000_000 });
+    assert.equal(typeof okStore.decide, 'function');
+    assert.equal(typeof createRecoveryStore().decide, 'function');
+  });
+
+  test('改计划额度接线：revisedIssues 被手改清空，planRevisions 仍然封顶', () => {
+    const dir = tempDir('r11e-plan-cap-');
+    const storePath = path.join(dir, 'recovery-state.json');
+    const common = {
+      acceptanceId: 'A-PLANCAP',
+      contractEdges: [{ from: 'src/a.js', to: 'src/b.js', id: 'c-plancap' }],
+      candidates: [
+        { memberId: 'gemini', providerId: 'gemini', model: 'gemini-3.8-flash', paid: false, tierRank: 1, approvedInCard: true },
+      ],
+      evidence: {
+        evidenceId: 'ev-plancap',
+        crossVendorReview: { verdict: 'reject', providerId: 'kimi', model: 'kimi-k3.1-pro', evidenceIds: ['r1'] },
+      },
+    };
+
+    const store = createRecoveryStore({ storePath });
+    const first = store.decide(makeBaseContext({ ...common, eventId: 'pc-1' }));
+    assert.equal(first.ok, true);
+    assert.equal(first.planRevisions, 0);
+
+    // 模拟「改计划记录在 issues 里，但 revisedIssues 被手改/旧版本清空」：只剩 planRevisions 这一个事实。
+    const raw = JSON.parse(fs.readFileSync(storePath, 'utf8'));
+    assert.ok(raw.issues[first.issueKey], '夹具前提：问题计数必须落盘');
+    raw.issues[first.issueKey].planRevisions = 1;
+    raw.issues[first.issueKey].streak = 0;
+    raw.issues[first.issueKey].totalRounds = 0;
+    raw.revisedIssues = [];
+    fs.writeFileSync(storePath, JSON.stringify(raw));
+
+    const reopened = createRecoveryStore({ storePath });
+    const next = reopened.decide(makeBaseContext({ ...common, eventId: 'pc-2' }));
+    assert.equal(next.issueKey, first.issueKey);
+    assert.equal(next.action, RECOVERY_ACTIONS.STOP_STUCK, '改计划额度用完就必须停，不能靠 revisedIssues 这一份副本');
+    assert.equal(next.allowAutoRecovery, false);
+    assert.equal(next.needsOwner, true);
+  });
+
+  test('变异 5 条必须全被抓：冷却中探测、付费自动回退、测试归属缺失改派、D 载荷降级、重命名重置问题键', () => {
     let counter = 0;
     const loadMutant = (replacements) => {
       const source = fs.readFileSync(path.join(PROJECT_DIR, 'role-recovery.js'), 'utf8');
@@ -859,6 +1017,44 @@ function runRoleRecoveryTests(test) {
               reproducibleTestFailure: true,
               testFailureCount: 2,
               failingTestPaths: ['test/missing-owner.test.js'],
+            },
+          }));
+          return res.action === mod.RECOVERY_ACTIONS.REASSIGN_MEMBER;
+        },
+      },
+      {
+        name: 'D 载荷说不确定却照样改派（降级分支失效）',
+        replacements: [[
+          "if (externalTestOwnership.known === false || externalTestOwnership.status === 'unknown') {",
+          'if (false) { // 变异点：D 载荷的「不确定」不再降级',
+        ]],
+        probe(mod) {
+          const scopeTable = buildScopeTable({
+            entries: [
+              { moduleId: 'mod-m5', taskId: 'T-impl', stage: 'impl', path: 'src/mod-m5.js', operation: 'modify', baselineHash: HASH_1, acceptanceId: 'A1', role: 'implementation' },
+              { moduleId: 'mod-m5-test', taskId: 'T-test', stage: 'test', path: 'test/mod-m5.test.js', operation: 'add', acceptanceId: 'A1', role: 'tester' },
+            ],
+            testPaths: ['test'],
+            testPathGrants: ['test/mod-m5.test.js'],
+          });
+          const res = mod.evaluateRecovery(makeBaseContext({
+            scopeTable,
+            externalTestOwnership: {
+              source: 'role-tests',
+              known: false,
+              ownerByTestPath: {
+                'test/mod-m5.test.js': { moduleId: 'mod-m5-test', taskId: 'T-test', acceptanceIds: ['A1'], role: 'tester' },
+              },
+            },
+            candidates: [
+              { memberId: 'gemini', providerId: 'gemini', model: 'gemini-3.8-flash', paid: false, tierRank: 1, approvedInCard: true },
+            ],
+            evidence: {
+              evidenceId: 'ev-m5',
+              reproducibleTestFailure: true,
+              testFailureCount: 2,
+              failingTestPaths: ['test/mod-m5.test.js'],
+              failingAcceptanceIds: ['A1'],
             },
           }));
           return res.action === mod.RECOVERY_ACTIONS.REASSIGN_MEMBER;

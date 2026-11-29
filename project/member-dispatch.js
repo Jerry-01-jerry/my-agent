@@ -17,6 +17,14 @@ function authenticated(actor, role) {
   return actor?.role === role && typeof actor.id === 'string' && actor.id.trim() === actor.id && actor.id.length > 0;
 }
 
+function isRoleSplitAllowedInMode(mode) {
+  if (!MODES.includes(mode)) return reject('INVALID_MODE', `未知协作模式：${String(mode)}`);
+  if (mode === 'independent') {
+    return reject('MODE_FORBIDS_ROLE_SPLIT', '各自独立模式禁止按模块派工或拼取落选文件。');
+  }
+  return { ok: true, mode };
+}
+
 function sameBinding(left, right) {
   return Boolean(left && right && left.spaceId === right.spaceId
     && left.bindingEpoch === right.bindingEpoch && left.folderId === right.folderId);
@@ -225,4 +233,11 @@ function createDispatchQuestions({ store, host, now = Date.now, secrets }) {
   return { questions, startAttempt };
 }
 
-module.exports = { planRecovery, revisePendingPlan, createMemberDispatch, createDispatchQuestions, validateLeaderMemberProposal };
+module.exports = {
+  planRecovery,
+  revisePendingPlan,
+  createMemberDispatch,
+  createDispatchQuestions,
+  validateLeaderMemberProposal,
+  isRoleSplitAllowedInMode,
+};

@@ -765,6 +765,74 @@ async function runProjectTests(
   }
 }
 
+// ---------------------------------------------------------------- 测试证据判定
+//
+// 发布闸门只认退出码，不信任何自述：部分执行（步骤数不足）、缺失步骤、非零退出、信号中止、
+// 超时、测试后项目树变化、以及「旧树绿灯」都算不合格。requiredCases 用来挡「只跑了方便的用例」。
+function evaluateTestEvidence(result, options = {}) {
+  const {
+    expectedTreeHash = null,
+    requiredCases = [],
+    executedCases = null,
+    expectedSteps = null,
+  } = options;
+  const blockers = [];
+  const add = (code, detail, extra = {}) => blockers.push({ code, detail, ...extra });
+
+  if (!result || typeof result !== 'object') {
+    add('TEST_EVIDENCE_MISSING', '没有测试执行结果。');
+    return { releaseEligible: false, blockers };
+  }
+
+  if (result.ran !== true) add('TESTS_NOT_RUN', `测试没有真正执行：${result.error || result.detail || 'ran=false'}`);
+  if (result.ok !== true) add('TESTS_FAILED', `测试执行失败：${result.error || result.detail || 'ok=false'}`);
+  if (result.passed !== true) add('TESTS_FAILED', '测试未全部通过。');
+
+  const steps = Array.isArray(result.steps) ? result.steps : [];
+  if (steps.length === 0) add('TEST_STEPS_MISSING', '没有执行到任何测试步骤。');
+
+  const planned = Number.isInteger(result.totalSteps)
+    ? result.totalSteps
+    : (Number.isInteger(result.plannedSteps) ? result.plannedSteps : (Number.isInteger(expectedSteps) ? expectedSteps : null));
+  if (planned !== null && steps.length > 0 && steps.length !== planned) {
+    add('TESTS_PARTIAL', `测试只执行了 ${steps.length}/${planned} 步，视为部分测试。`);
+  }
+
+  steps.forEach((step, index) => {
+    if (!step || typeof step !== 'object') {
+      add('TEST_STEP_NOT_PASSED', `第 ${index + 1} 步没有结果。`);
+      return;
+    }
+    if (step.passed !== true) add('TEST_STEP_NOT_PASSED', `第 ${index + 1} 步未通过。`);
+    if (Number.isInteger(step.exitCode) && step.exitCode !== 0) add('TEST_STEP_NONZERO_EXIT', `第 ${index + 1} 步退出码 ${step.exitCode}。`);
+    if (step.signal) add('TEST_STEP_SIGNAL', `第 ${index + 1} 步被信号中止：${step.signal}`);
+    if (step.timedOut === true) add('TEST_STEP_TIMEOUT', `第 ${index + 1} 步超时。`);
+    if (step.spawnError) add('TEST_STEP_SPAWN_ERROR', `第 ${index + 1} 步无法启动：${step.spawnError}`);
+  });
+
+  if (Number.isInteger(result.exitCode) && result.exitCode !== 0) add('TEST_RUN_NONZERO_EXIT', `测试退出码 ${result.exitCode}。`);
+  if (result.signal) add('TEST_RUN_SIGNAL', `测试被信号中止：${result.signal}`);
+  if (result.timedOut === true) add('TEST_RUN_TIMEOUT', '测试超时。');
+  if (result.treeChangedDuringTest === true) add('TREE_CHANGED_DURING_TEST', '测试期间项目树发生变化，结果不可信。');
+
+  if (typeof expectedTreeHash === 'string' && expectedTreeHash) {
+    if (result.treeHash !== expectedTreeHash) add('TEST_TREE_MISMATCH', '测试跑的不是当前冻结树（旧树绿灯无效）。');
+    if (result.postTreeHash !== expectedTreeHash) add('POST_TEST_TREE_MISMATCH', '测试后项目树与冻结树不一致。');
+  } else if (result.treeHash && result.postTreeHash && result.treeHash !== result.postTreeHash) {
+    add('POST_TEST_TREE_MISMATCH', '测试前后项目树不一致。');
+  }
+
+  const executed = new Set(
+    Array.isArray(executedCases)
+      ? executedCases
+      : (Array.isArray(result.executedCases) ? result.executedCases : [])
+  );
+  const missing = (Array.isArray(requiredCases) ? requiredCases : []).filter((item) => !executed.has(item));
+  if (missing.length > 0) add('REQUIRED_CASES_MISSING', `缺失必须执行的测试用例：${missing.join(', ')}`, { missing });
+
+  return { releaseEligible: blockers.length === 0, blockers };
+}
+
 module.exports = {
   SANDBOX_EXEC_BIN,
   DEFAULT_STEP_TIMEOUT_MS,
@@ -777,4 +845,5 @@ module.exports = {
   diffTestConfigFingerprint,
   buildSeatbeltProfile,
   runProjectTests,
+  evaluateTestEvidence,
 };

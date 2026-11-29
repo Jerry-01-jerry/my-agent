@@ -1,0 +1,1483 @@
+'use strict';
+// R11-G2 按项目分工宿主运行编排器（连接 A/B/C1/C2/D/E/F 与 R10 预算/模式/双窗）。
+//
+// 职责：
+// ① 准入闸门：派工、重启恢复、适配器变更前重验 roleSplitEnabled 与适配器注册表（缺失/失配一律拒派）；
+// ② IPC 安全：拒绝任何渲染进程传入的预算、授权、回执、准入或 actor 字段；
+// ③ 模式与确认卡：auto/group 允许，independent 禁止；无有效确认卡或代次/模式/群不匹配零执行；
+// ④ 双层写防线：全部写手冻结复算（recomputeCandidateScope），仅经准入的 file-tool 写手获得写前租约拦截；
+// ⑤ C1 并行波次与冻结后新边冲突检测：最多 2 个模块写手并发共用同一张卡的双预算账本；检出新边即废弃并行差异、
+//    按确定序串行重做；若需要扩权（路径/契约/接口/次数），重做前先取差额卡批准；
+// ⑥ 盲测隔离与 E 归因恢复：测试员只收接口包、空工具集、私有会话，必需验收调用从预算保留且不可借用；
+//    将 D 的 externalTestOwnership 接入 E 的 createRecoveryStore({ storePath, now })（严格只传白名单键）；
+// ⑦ 发布闸门与单飞发布：显式传 expectedSteps 给 evaluateTestEvidence；无合并回执零发布；
+//    一个绑定一份 journal 一把锁；PUBLISH_LOCKED / BINDING_LOCKED / LEGACY_LOCK_NEEDS_MIGRATION /
+//    JOURNAL_VERSION_UNSUPPORTED 一律原样交老板处理、绝不自动重试；重启按 FFR P2-2 探活并先续撤再发布。
+
+const { execFileSync } = require('node:child_process');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const {
+  ADAPTER_CAPABILITIES,
+  createAdmissionGate,
+} = require('./role-admission');
+const { classifyProjectPlan } = require('./role-plan');
+const { detectConflict } = require('./role-dependencies');
+const {
+  recomputeCandidateScope,
+  createWriteAuthorizer,
+} = require('./role-scope');
+const {
+  buildInterfacePack,
+  createTestRequest,
+  createSubmission,
+  attributeTestArtifact,
+  reverifyAtFreeze,
+  selectRoleVendors,
+  makeVendorRegistry,
+} = require('./role-tests');
+const {
+  verifyHostResolution,
+  planScratch,
+  validateProposal,
+  materializeScratch,
+} = require('../workers/role-test-adapter');
+const { createRecoveryStore } = require('./role-recovery');
+const {
+  INTEGRATION_VERSION,
+  JOURNAL_FORMAT_VERSION,
+  BINDING_KEY,
+  BLOCKER,
+  createPublishCoordinator,
+  evaluateReleaseGate,
+  resumeInterruptedPublish,
+  scanBindingState,
+} = require('./role-integration');
+const { parseTestCommand, evaluateTestEvidence } = require('./test-runner');
+const { createFileToolHandler } = require('../workers/file-server');
+const {
+  openBudgetLedger,
+  buildRoleSplitCardBudget,
+  computeRoleSplitAcceptanceReserve,
+} = require('./leader-budget');
+const { isRoleSplitAllowedInMode, revisePendingPlan } = require('./member-dispatch');
+
+const MAX_CONCURRENT_MODULE_WRITERS = 2;
+
+const FORBIDDEN_ROLE_SPLIT_IPC_FIELDS = Object.freeze([
+  'budget',
+  'maxCalls',
+  'maxSpend',
+  'paidGrants',
+  'acceptanceReserve',
+  'draftingAuth',
+  'approvedDraftingCard',
+  'draftingLedger',
+  'draftingReceipt',
+  'actor',
+  'ownerWho',
+  'discussionMaxCalls',
+  'roleSplitEnabled',
+  'admissionRecord',
+  'adapterRegistry',
+  'mergeReceipt',
+  'consumptionReceipts',
+]);
+
+const NON_RETRYABLE_LOCK_CODES = new Set([
+  'PUBLISH_LOCKED',
+  BLOCKER.BINDING_LOCKED,
+  'RESUME_REQUIRED',
+  BLOCKER.LEGACY_LOCK_NEEDS_MIGRATION,
+  BLOCKER.JOURNAL_VERSION_UNSUPPORTED,
+  BLOCKER.EXTERNAL_EDIT_CONFLICT,
+]);
+
+function isPlainRecord(value) {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
+function fail(code, detail, extra = {}) {
+  return { ok: false, code, error: code, detail, ...extra };
+}
+
+function sha256Text(text) {
+  return crypto.createHash('sha256').update(String(text == null ? '' : text), 'utf8').digest('hex');
+}
+
+function validateRoleSplitIpcPayload(payload) {
+  if (!isPlainRecord(payload)) {
+    return fail('INVALID_INPUT', '请求参数必须是对象。');
+  }
+  for (const field of FORBIDDEN_ROLE_SPLIT_IPC_FIELDS) {
+    if (Object.hasOwn(payload, field)) {
+      return fail(
+        'FORBIDDEN_PAYLOAD_FIELD',
+        `禁止经 IPC 提交宿主托管字段：${field}`,
+        { field }
+      );
+    }
+  }
+  return { ok: true };
+}
+
+function bindingSlug(binding) {
+  if (binding && typeof binding.folderId === 'string' && binding.folderId.trim()) {
+    return binding.folderId.trim().replace(/[^A-Za-z0-9._-]/g, '_');
+  }
+  const identity = (binding && (binding.realPath || binding.spaceId)) || 'default';
+  return `b-${sha256Text(identity).slice(0, 16)}`;
+}
+
+// 一个绑定一份 journal 一把锁：不同项目绑定绝不共用 publish.jsonl 或 publish.lock。
+function bindingPublishPaths({ dataDir, binding } = {}) {
+  if (typeof dataDir !== 'string' || !dataDir.trim()) {
+    throw new TypeError('bindingPublishPaths 需要 dataDir 字符串。');
+  }
+  const slug = bindingSlug(binding);
+  const dir = path.join(dataDir, 'role-split-publish', slug);
+  return {
+    dir,
+    journalPath: path.join(dir, 'journal.jsonl'),
+    lockPath: path.join(dir, 'publish.lock'),
+  };
+}
+
+function createBindingPublishCoordinator({
+  dataDir,
+  binding,
+  now = Date.now,
+  sleep,
+  waitMs = 5000,
+  waitIntervalMs = 25,
+} = {}) {
+  const paths = bindingPublishPaths({ dataDir, binding });
+  fs.mkdirSync(paths.dir, { recursive: true });
+  const coordinator = createPublishCoordinator({
+    journalPath: paths.journalPath,
+    lockPath: paths.lockPath,
+    now,
+    ...(typeof sleep === 'function' ? { sleep } : {}),
+    waitMs,
+    waitIntervalMs,
+  });
+  return { ...paths, coordinator };
+}
+
+function readProcessStartTime(pid) {
+  try {
+    const out = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
+      encoding: 'utf8',
+      timeout: 1500,
+    }).trim();
+    return out || null;
+  } catch (_) {
+    return null;
+  }
+}
+
+// 探活 + pid 复用校验：只有在确定进程已死或 pid 已被其他进程复用时才返回 dead；不确定一律返回 uncertain。
+function defaultProbeLockOwner(lockInfo) {
+  const pid = lockInfo && lockInfo.pid;
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return { status: 'uncertain', reason: 'INVALID_LOCK_PID' };
+  }
+  try {
+    process.kill(pid, 0);
+  } catch (err) {
+    if (err && err.code === 'ESRCH') {
+      return {
+        status: 'dead',
+        evidence: { pid, code: 'ESRCH', lockAt: lockInfo.at ?? null },
+      };
+    }
+    return {
+      status: 'uncertain',
+      reason: (err && err.code) || 'KILL_PROBE_FAILED',
+    };
+  }
+  // 进程号还在：仅当锁文件带了 procStartTime 且与 OS 当前启动时间明确不一致时，才可断定原进程已退出、PID 被复用。
+  if (typeof lockInfo.procStartTime === 'string' && lockInfo.procStartTime.trim()) {
+    const currentStart = readProcessStartTime(pid);
+    if (currentStart && currentStart !== lockInfo.procStartTime.trim()) {
+      return {
+        status: 'dead',
+        evidence: {
+          pid,
+          reason: 'PID_REUSED',
+          recordedStartTime: lockInfo.procStartTime.trim(),
+          currentStartTime: currentStart,
+          lockAt: lockInfo.at ?? null,
+        },
+      };
+    }
+    if (currentStart && currentStart === lockInfo.procStartTime.trim()) {
+      return { status: 'alive', pid };
+    }
+  }
+  return { status: 'uncertain', reason: 'PID_ALIVE_OR_REUSE_UNVERIFIED', pid };
+}
+
+function appendLockReclaimedRecord(journal, { lockInfo, evidence, now = Date.now }) {
+  const all = journal.records();
+  const prevBinding = all.filter((r) => r && r.key === BINDING_KEY);
+  const lastRev = prevBinding.length > 0 ? Number(prevBinding[prevBinding.length - 1].revision || 0) : -1;
+  const full = {
+    version: INTEGRATION_VERSION,
+    journalFormatVersion: JOURNAL_FORMAT_VERSION,
+    revision: lastRev + 1,
+    updatedAt: now(),
+    key: BINDING_KEY,
+    scope: 'binding',
+    phase: 'lock_reclaimed',
+    reclaimedPid: lockInfo.pid,
+    lockAt: lockInfo.at ?? null,
+    reclaimedAt: now(),
+    evidence: evidence || null,
+  };
+  fs.mkdirSync(path.dirname(journal.path), { recursive: true });
+  const fd = fs.openSync(journal.path, 'a', 0o600);
+  try {
+    fs.writeSync(fd, `${JSON.stringify(full)}\n`);
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  return full;
+}
+
+/**
+ * 重启后死进程遗留锁回收（FFR P2-2 / docs/handoff-r11-fg.md）：
+ * 1) 先查 journal 版本（缺/未知版本不碰锁与日志，直接 JOURNAL_VERSION_UNSUPPORTED）；
+ * 2) 锁文件存在时探活+pid 复用校验；不确定或仍活着 → 保持 RESUME_REQUIRED 不清锁；
+ * 3) 确认死进程 → 删锁 + 写 lock_reclaimed 可审计记录 + 先调 resumeInterruptedPublish 对账续撤，
+ *    绝不「清锁即重发」；
+ * 4) 绑定仍锁定（原有锁或续撤检测到外部编辑冲突）→ 返回 BINDING_LOCKED 交老板解锁。
+ */
+function recoverStalePublishLock({
+  binding,
+  coordinator,
+  lockPath,
+  baselineSnapshot = null,
+  probeLockOwner = defaultProbeLockOwner,
+  now = Date.now,
+} = {}) {
+  if (!coordinator || !coordinator.journal || typeof lockPath !== 'string' || !lockPath.trim()) {
+    return fail('INVALID_ARGUMENT', 'recoverStalePublishLock 需要 coordinator 与 lockPath。');
+  }
+  const journal = coordinator.journal;
+  const initial = scanBindingState(journal);
+  if (initial.unsupportedVersion) {
+    return fail(
+      BLOCKER.JOURNAL_VERSION_UNSUPPORTED,
+      '发布日志格式版本缺失或不受支持，恢复阶段不自动迁移或删除，交老板处理。'
+    );
+  }
+
+  let reclaimed = false;
+  let lockReclaimedRecord = null;
+  if (fs.existsSync(lockPath)) {
+    let lockInfo = null;
+    try {
+      lockInfo = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+    } catch (_) {
+      return fail('RESUME_REQUIRED', '发布锁文件损坏或不可解析，保持 RESUME_REQUIRED 交老板处理。');
+    }
+    const probe = probeLockOwner(lockInfo);
+    if (!probe || probe.status !== 'dead') {
+      return fail(
+        'RESUME_REQUIRED',
+        '无法确认遗留锁对应的进程已退出（存活或 PID 复用不可排除），保持 RESUME_REQUIRED 交老板处理。',
+        { probe: probe || { status: 'uncertain' } }
+      );
+    }
+    try {
+      fs.rmSync(lockPath, { force: true });
+    } catch (err) {
+      return fail('RESUME_REQUIRED', `清理死进程遗留锁失败：${(err && err.message) || String(err)}`);
+    }
+    lockReclaimedRecord = appendLockReclaimedRecord(journal, {
+      lockInfo,
+      evidence: probe.evidence,
+      now,
+    });
+    reclaimed = true;
+  }
+
+  const resumed = [];
+  for (const key of initial.applying) {
+    const r = resumeInterruptedPublish({
+      binding,
+      journal,
+      key,
+      baselineSnapshot,
+    });
+    resumed.push({ key, ...r });
+    if (!r.ok && r.code === BLOCKER.JOURNAL_VERSION_UNSUPPORTED) {
+      return fail(BLOCKER.JOURNAL_VERSION_UNSUPPORTED, r.detail, { reclaimed, resumed });
+    }
+  }
+
+  const after = scanBindingState(journal);
+  if (after.unsupportedVersion) {
+    return fail(BLOCKER.JOURNAL_VERSION_UNSUPPORTED, '发布日志版本不受支持。', { reclaimed, resumed });
+  }
+  if (after.locked.length > 0) {
+    return {
+      ok: false,
+      code: BLOCKER.BINDING_LOCKED,
+      error: BLOCKER.BINDING_LOCKED,
+      locked: true,
+      lockedKeys: after.locked.slice(),
+      requiresOwnerUnlock: true,
+      reclaimed,
+      lockReclaimedRecord,
+      resumed,
+      detail: `绑定发布锁仍未解除（${after.locked.join('、')}），需老板人工处理后解锁。`,
+    };
+  }
+  if (after.applying.length > 0) {
+    return fail('RESUME_REQUIRED', `仍有未对账的 applying 发布：${after.applying.join('、')}`, {
+      reclaimed,
+      lockReclaimedRecord,
+      resumed,
+      applyingKeys: after.applying.slice(),
+    });
+  }
+
+  return {
+    ok: true,
+    reclaimed,
+    lockReclaimedRecord,
+    resumed,
+  };
+}
+
+/**
+ * 仅当适配器的已验收能力包含 file_tool_prewrite_gate 时才创建并授予我方文件写工具。
+ * 未通过该能力准入的适配器一律被拒。
+ */
+function createAdmittedFileToolWriter({
+  admissionResult,
+  toolId,
+  binding,
+  leaseLedger,
+  leaseId,
+  generation,
+  stage,
+  allowedPaths,
+  maxCalls = 24,
+  onActionRequest = null,
+} = {}) {
+  if (!admissionResult || admissionResult.ok !== true) {
+    return fail('ADMISSION_REQUIRED', 'R11 准入未通过，禁止创建文件工具写通道。');
+  }
+  const verified = admissionResult.verifiedAdapters && admissionResult.verifiedAdapters[toolId];
+  if (!verified || !Array.isArray(verified.capabilities) || !verified.capabilities.includes(ADAPTER_CAPABILITIES.FILE_TOOL_PREWRITE_GATE)) {
+    return fail(
+      'ADAPTER_CAPABILITY_MISMATCH',
+      `适配器 ${String(toolId || 'unknown')} 未经 file_tool_prewrite_gate 能力验收，禁止注入文件写工具。`
+    );
+  }
+  if (!leaseLedger || !leaseId || !Number.isInteger(generation)) {
+    return fail('LEASE_REQUIRED', '创建文件工具写手必须绑定活跃租约与代次。');
+  }
+  const authorizer = createWriteAuthorizer({
+    ledger: leaseLedger,
+    leaseId,
+    generation,
+    stage,
+  });
+  const handler = createFileToolHandler(binding, {
+    mode: 'workspace-write',
+    allowedPaths,
+    writeLease: authorizer,
+    stage,
+    maxCalls,
+    onActionRequest,
+  });
+  return { ok: true, handler, authorizer };
+}
+
+/**
+ * C2 第一层硬保证：全部写手（CLI 与文件工具）冻结后按真实目录差异复算归属。
+ */
+function verifyFrozenCandidateScope({
+  baselineDir,
+  candidateDir,
+  table,
+  stage = null,
+  protectedPaths = [],
+} = {}) {
+  const verdict = recomputeCandidateScope({
+    baselineDir,
+    candidateDir,
+    table,
+    stage,
+    protectedPaths,
+  });
+  if (!verdict.ok || verdict.mergeable !== true) {
+    return {
+      ok: false,
+      mergeable: false,
+      roundAborted: true,
+      code: verdict.error || 'SCOPE_VIOLATION',
+      detail: verdict.detail || '冻结后归属复算失败，作废候选并终止本轮合并（真实目录零发布）。',
+      violations: verdict.violations || [],
+      verdict,
+    };
+  }
+  return { ok: true, mergeable: true, verdict };
+}
+
+function buildTaskLookup(tasks) {
+  const map = new Map();
+  for (const t of Array.isArray(tasks) ? tasks : []) {
+    if (t && t.taskId) map.set(t.taskId, t);
+  }
+  return map;
+}
+
+function compareStableTaskOrder(a, b) {
+  const stageCmp = Number(a.stageIndex ?? 0) - Number(b.stageIndex ?? 0);
+  if (stageCmp !== 0) return stageCmp;
+  const topoCmp = Number(a.topoIndex ?? 0) - Number(b.topoIndex ?? 0);
+  if (topoCmp !== 0) return topoCmp;
+  return String(a.taskId).localeCompare(String(b.taskId));
+}
+
+function buildModuleInputForConflict(task) {
+  return {
+    id: task.taskId,
+    entries: Array.isArray(task.entries) ? task.entries : [],
+    writes: Array.isArray(task.writes) ? task.writes : [],
+    opaqueConfirmed: Boolean(task.opaqueConfirmed),
+  };
+}
+
+/**
+ * 依赖 DAG + C1 冲突检测调度波次：
+ * - 就绪任务间无冲突且最多 MAX_CONCURRENT_MODULE_WRITERS=2 才同波并行；
+ * - 有冲突边（写集重叠、传递依赖、不透明边或契约变更）按 (stageIndex, topoIndex, taskId) 确定性串行。
+ */
+function planExecutionWaves({
+  tasks = [],
+  dependencyGraph,
+  candidateGraph = null,
+  beforeContracts = [],
+  afterContracts = beforeContracts,
+  maxConcurrent = MAX_CONCURRENT_MODULE_WRITERS,
+} = {}) {
+  const list = Array.isArray(tasks) ? tasks.filter((t) => t && t.taskId) : [];
+  if (list.length === 0) return fail('EMPTY_TASKS', '没有可排期的模块任务。');
+  const byId = buildTaskLookup(list);
+  if (byId.size !== list.length) return fail('DUPLICATE_TASK_ID', '存在重复的 taskId。');
+
+  const inDegree = new Map();
+  const children = new Map();
+  for (const t of list) {
+    inDegree.set(t.taskId, 0);
+    children.set(t.taskId, []);
+  }
+  for (const t of list) {
+    const deps = Array.isArray(t.dependsOn) ? [...new Set(t.dependsOn)] : [];
+    for (const dep of deps) {
+      if (!byId.has(dep)) return fail('UNKNOWN_DEPENDENCY', `任务 ${t.taskId} 依赖不存在的任务 ${dep}`);
+      if (dep === t.taskId) return fail('DEPENDENCY_CYCLE', `任务 ${t.taskId} 自依赖成环。`);
+      inDegree.set(t.taskId, inDegree.get(t.taskId) + 1);
+      children.get(dep).push(t.taskId);
+    }
+  }
+
+  // 先算确定性拓扑位次（Kahn）并检环
+  const topoOrder = [];
+  const tempIn = new Map(inDegree);
+  const zero = list.filter((t) => tempIn.get(t.taskId) === 0).sort(compareStableTaskOrder);
+  while (zero.length > 0) {
+    const cur = zero.shift();
+    topoOrder.push(cur.taskId);
+    for (const nextId of children.get(cur.taskId)) {
+      tempIn.set(nextId, tempIn.get(nextId) - 1);
+      if (tempIn.get(nextId) === 0) {
+        zero.push(byId.get(nextId));
+        zero.sort(compareStableTaskOrder);
+      }
+    }
+  }
+  if (topoOrder.length !== list.length) {
+    return fail('DEPENDENCY_CYCLE', '任务依赖存在环，停在草案重排。');
+  }
+  const topoRank = new Map(topoOrder.map((id, idx) => [id, idx]));
+  for (const t of list) t.topoIndex = topoRank.get(t.taskId);
+
+  const waves = [];
+  const remaining = new Set(list.map((t) => t.taskId));
+  const curIn = new Map(inDegree);
+  const limit = Math.max(1, Math.min(MAX_CONCURRENT_MODULE_WRITERS, Number(maxConcurrent) || MAX_CONCURRENT_MODULE_WRITERS));
+
+  while (remaining.size > 0) {
+    const ready = [...remaining]
+      .filter((id) => curIn.get(id) === 0)
+      .map((id) => byId.get(id))
+      .sort(compareStableTaskOrder);
+    if (ready.length === 0) {
+      return fail('DEPENDENCY_CYCLE', '调度过程中检测到环，停止派工。');
+    }
+
+    const wave = [ready[0]];
+    for (let i = 1; i < ready.length && wave.length < limit; i += 1) {
+      const candidate = ready[i];
+      let hasConflict = false;
+      for (const picked of wave) {
+        const verdict = detectConflict(
+          dependencyGraph,
+          buildModuleInputForConflict(picked),
+          buildModuleInputForConflict(candidate),
+          { candidateGraph, beforeContracts, afterContracts }
+        );
+        if (verdict.conflict) {
+          hasConflict = true;
+          break;
+        }
+      }
+      if (!hasConflict) wave.push(candidate);
+    }
+
+    waves.push(wave);
+    for (const done of wave) {
+      remaining.delete(done.taskId);
+      for (const nextId of children.get(done.taskId)) {
+        curIn.set(nextId, curIn.get(nextId) - 1);
+      }
+    }
+  }
+
+  return { ok: true, waves, maxConcurrent: limit };
+}
+
+/**
+ * 冻结后按实际生成/修改的文件调用同一份 C1 图实现复算新边冲突。
+ * 检出新边 → 废弃受影响并行差异，按 (stageIndex, topoIndex, taskId) 串行重排；
+ * 若需新增写路径、接口或额外调用次数，重做前必须先获差额卡批准。
+ */
+function checkPostFreezeNewEdges({
+  waveTasks = [],
+  baselineGraph,
+  candidateGraph,
+  beforeContracts = [],
+  afterContracts = beforeContracts,
+  approvedPaths = [],
+  approvedContracts = beforeContracts,
+  currentPlan = null,
+  remainingCalls = 0,
+  candidateActualPaths = null,
+  candidateExtraCalls = 0,
+} = {}) {
+  const tasks = Array.isArray(waveTasks) ? waveTasks.filter((t) => t && t.taskId) : [];
+  if (tasks.length <= 1) {
+    return { ok: true, hasConflict: false, conflicts: [], serialOrder: tasks, needsDeltaApproval: false };
+  }
+
+  const conflicts = [];
+  for (let i = 0; i < tasks.length; i += 1) {
+    for (let j = i + 1; j < tasks.length; j += 1) {
+      const a = tasks[i];
+      const b = tasks[j];
+      const verdict = detectConflict(
+        baselineGraph,
+        buildModuleInputForConflict(a),
+        buildModuleInputForConflict(b),
+        { candidateGraph, beforeContracts, afterContracts }
+      );
+      if (verdict.conflict) {
+        conflicts.push({ taskA: a.taskId, taskB: b.taskId, reasons: verdict.reasons || [] });
+      }
+    }
+  }
+
+  if (conflicts.length === 0) {
+    return { ok: true, hasConflict: false, conflicts: [], serialOrder: tasks, needsDeltaApproval: false };
+  }
+
+  const serialOrder = tasks.slice().sort(compareStableTaskOrder);
+  const approvedSet = new Set(Array.isArray(approvedPaths) ? approvedPaths : []);
+  const actualPaths = Array.isArray(candidateActualPaths)
+    ? candidateActualPaths
+    : tasks.flatMap((t) => (Array.isArray(t.writes) ? t.writes : []));
+  const addedPaths = [...new Set(actualPaths.filter((p) => !approvedSet.has(p)))];
+
+  const approvedContractIds = new Set((Array.isArray(approvedContracts) ? approvedContracts : []).map((c) => c.id));
+  const addedContracts = (Array.isArray(afterContracts) ? afterContracts : [])
+    .filter((c) => c && c.id && !approvedContractIds.has(c.id))
+    .map((c) => c.id);
+
+  let planDeltaCheck = null;
+  if (currentPlan && Array.isArray(currentPlan.tasks)) {
+    planDeltaCheck = revisePendingPlan(
+      currentPlan,
+      {
+        baseRevision: currentPlan.revision,
+        reason: 'C1 冻结复算检出新边，串行重做',
+        tasks: serialOrder.map((t) => ({
+          id: t.taskId,
+          writeScope: Array.isArray(t.writes) ? t.writes : [],
+          acceptanceIds: t.acceptanceId ? [t.acceptanceId] : [],
+        })),
+      },
+      {
+        allowedPaths: [...approvedSet],
+        acceptanceIds: serialOrder.map((t) => t.acceptanceId).filter(Boolean),
+        remainingCalls: Math.max(0, Number(remainingCalls) || 0),
+      }
+    );
+  }
+
+  const extraCallsNeeded = Math.max(
+    0,
+    Number(candidateExtraCalls) || 0,
+    planDeltaCheck && planDeltaCheck.error === 'PLAN_DELTA_APPROVAL_REQUIRED'
+      ? Number(planDeltaCheck.delta?.addedCalls || 0)
+      : 0
+  );
+  const hasContractChange = conflicts.some((c) =>
+    c.reasons.some((r) => r.type === 'changed-contract' || r.type === 'unknown-contract')
+  ) || addedContracts.length > 0;
+
+  const needsDeltaApproval = addedPaths.length > 0 || hasContractChange || extraCallsNeeded > 0;
+
+  return {
+    ok: false,
+    hasConflict: true,
+    discardParallelDiffs: true,
+    conflicts,
+    serialOrder,
+    needsDeltaApproval,
+    delta: needsDeltaApproval
+      ? {
+          addedPaths,
+          addedContracts,
+          addedCalls: extraCallsNeeded,
+          reasons: conflicts.flatMap((c) => c.reasons),
+        }
+      : null,
+  };
+}
+
+/**
+ * 盲测隔离执行：
+ * - 先在双预算账本预留并结算必需验收调用（isAcceptance: true，不可借用）；
+ * - 测试员只接收 D 的接口包，tools=[]，history=[]，私有会话；
+ * - 校验提交、通过 role-test-adapter 写接口桩与映射表、冻结复验；
+ * - 提取 D 的测试归属证据（externalTestOwnership）供 E 使用。
+ */
+async function runBlindTesterPhase({
+  packInput,
+  resolutionInput,
+  root,
+  table,
+  stage = null,
+  discovery = null,
+  contractsAfter = null,
+  session,
+  invokeTester,
+  budgetLedger = null,
+  reservationId = null,
+  testerProvider = 'deepseek',
+  testerModel = 'deepseek-flash',
+} = {}) {
+  const packRes = buildInterfacePack(packInput);
+  if (!packRes.ok) return packRes;
+
+  const reqRes = createTestRequest({
+    pack: packRes.pack,
+    resolution: packRes.resolution,
+    session,
+    tools: [],
+    history: [],
+  });
+  if (!reqRes.ok) return reqRes;
+
+  let reserved = null;
+  if (budgetLedger) {
+    const resId = reservationId || `tester-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
+    reserved = await budgetLedger.reserve({
+      reservationId: resId,
+      purpose: 'acceptance_test_generation',
+      provider: testerProvider,
+      model: testerModel,
+      isAcceptance: true,
+      promptText: reqRes.wire,
+    });
+    if (!reserved.ok) return reserved;
+    const intended = await budgetLedger.markIntended(resId);
+    if (!intended.ok) return intended;
+  }
+
+  let testerOutput = null;
+  let settled = false;
+  try {
+    if (typeof invokeTester !== 'function') {
+      return fail('TESTER_CHANNEL_MISSING', '缺少测试员无工具文本调用通道。');
+    }
+    testerOutput = await invokeTester({
+      request: reqRes.request,
+      wire: reqRes.wire,
+      tools: [],
+      history: [],
+      session: reqRes.request.session,
+    });
+    if (budgetLedger && reserved) {
+      await budgetLedger.settle(reserved.reservation.reservationId, {
+        callId: testerOutput && testerOutput.callId ? testerOutput.callId : reserved.reservation.reservationId,
+        outcome: testerOutput && testerOutput.ok === false ? (testerOutput.error || 'error') : 'ok',
+        unit: reserved.reservation.unit,
+        amount: testerOutput && Number.isSafeInteger(testerOutput.amount) ? testerOutput.amount : 0,
+        quality: testerOutput && testerOutput.quality ? testerOutput.quality : 'calls_only',
+      });
+      settled = true;
+    }
+  } catch (err) {
+    if (budgetLedger && reserved && !settled) {
+      await budgetLedger.settle(reserved.reservation.reservationId, {
+        outcome: 'error',
+        unit: reserved.reservation.unit,
+        amount: 0,
+        quality: 'unknown',
+      }).catch(() => {});
+    }
+    return fail('TESTER_INVOCATION_FAILED', (err && err.message) || String(err));
+  }
+
+  if (!testerOutput || testerOutput.ok === false) {
+    return fail((testerOutput && testerOutput.error) || 'TESTER_FAILED', (testerOutput && testerOutput.detail) || '测试员生成失败。');
+  }
+
+  const subRes = createSubmission({
+    pack: packRes.pack,
+    request: reqRes.request,
+    resolution: packRes.resolution,
+    files: testerOutput.files,
+    discovery,
+    table,
+    stage,
+  });
+  if (!subRes.ok) return subRes;
+
+  const verifiedHost = verifyHostResolution({
+    root,
+    resolution: resolutionInput || packInput.resolution,
+  });
+  if (!verifiedHost.ok) return verifiedHost;
+
+  const scratchPlan = planScratch({
+    pack: packRes.pack,
+    resolution: verifiedHost.resolution,
+    submission: subRes.submission,
+  });
+  if (!scratchPlan.ok) return scratchPlan;
+
+  const materialized = materializeScratch({
+    root,
+    plan: scratchPlan.plan,
+    pack: packRes.pack,
+    resolution: verifiedHost.resolution,
+  });
+  if (!materialized.ok) return materialized;
+
+  const reverified = reverifyAtFreeze({
+    submission: subRes.submission,
+    root,
+    resolution: verifiedHost.resolution,
+    pack: packRes.pack,
+    discovery,
+    table,
+    contractsAfter: contractsAfter || packInput.contracts,
+    stage,
+    manifest: scratchPlan.plan.manifest,
+  });
+  if (!reverified.ok) return reverified;
+
+  // 提取 D 的真实测试归属证据供 E（role-recovery.js）使用
+  const ownerByTestPath = {};
+  const acceptanceByTestPath = {};
+  for (const file of subRes.submission.files) {
+    const attr = attributeTestArtifact({
+      table,
+      path: file.path,
+      stage,
+      acceptanceIds: packRes.pack.acceptanceIds,
+    });
+    if (attr.ok && attr.entry) {
+      ownerByTestPath[file.path] = {
+        role: attr.entry.role,
+        taskId: attr.entry.taskId,
+        moduleId: attr.entry.moduleId,
+        acceptanceId: attr.entry.acceptanceId,
+      };
+      acceptanceByTestPath[file.path] = attr.entry.acceptanceId;
+    }
+  }
+
+  return {
+    ok: true,
+    pack: packRes.pack,
+    request: reqRes.request,
+    submission: subRes.submission,
+    scratch: materialized,
+    externalTestOwnership: {
+      known: Object.keys(ownerByTestPath).length > 0,
+      status: Object.keys(ownerByTestPath).length > 0 ? 'verified' : 'unknown',
+      ownerByTestPath,
+      acceptanceByTestPath,
+    },
+  };
+}
+
+/**
+ * E 归因恢复接线：严格只向 createRecoveryStore 传入 { storePath, now }（G1 提示 STORE_OPTION_KEYS），
+ * 并把 D 产出的 externalTestOwnership 注入 decide()。
+ */
+function decideRoleRecovery({
+  storePath = null,
+  now = Date.now,
+  externalTestOwnership = null,
+  ...decideInput
+} = {}) {
+  const store = createRecoveryStore({ storePath, now });
+  if (store && store.ok === false) return store;
+  return store.decide({
+    ...decideInput,
+    externalTestOwnership: externalTestOwnership || null,
+  });
+}
+
+/**
+ * 同树测试 + 复核 + 消费回执发布前核验：
+ * 按 FR P2-2 显式向 evaluateTestEvidence 传入 expectedSteps（基线测试步数 + 获批追加步数）。
+ */
+function verifyReleaseEvidence({
+  expectedTreeHash,
+  mergedTreeHash,
+  tests,
+  baselineTestCommand = null,
+  approvedExtraSteps = 0,
+  expectedSteps = null,
+  review,
+  candidates = [],
+  receipts = [],
+  requiredCases = [],
+  executedCases = null,
+  frozenHash = null,
+  diffHash = null,
+} = {}) {
+  let computedExpectedSteps = expectedSteps;
+  if (!Number.isInteger(computedExpectedSteps) && typeof baselineTestCommand === 'string' && baselineTestCommand.trim()) {
+    const parsed = parseTestCommand(baselineTestCommand);
+    if (parsed.ok && Array.isArray(parsed.steps)) {
+      computedExpectedSteps = parsed.steps.length + Math.max(0, Number(approvedExtraSteps) || 0);
+    }
+  }
+
+  const evidence = evaluateTestEvidence(tests, {
+    expectedTreeHash,
+    requiredCases,
+    executedCases,
+    expectedSteps: Number.isInteger(computedExpectedSteps) ? computedExpectedSteps : null,
+  });
+
+  const gateTests = tests && typeof tests === 'object' && Number.isInteger(computedExpectedSteps) && !Number.isInteger(tests.totalSteps)
+    ? { ...tests, plannedSteps: computedExpectedSteps }
+    : tests;
+
+  const gate = evaluateReleaseGate({
+    expectedTreeHash,
+    mergedTreeHash,
+    tests: gateTests,
+    review,
+    candidates,
+    receipts,
+    requiredCases,
+    executedCases,
+    frozenHash,
+    diffHash,
+  });
+
+  const blockers = [];
+  const seen = new Set();
+  for (const b of [...(evidence.blockers || []), ...(gate.blockers || [])]) {
+    const key = `${b.code}:${b.detail || ''}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      blockers.push(b);
+    }
+  }
+
+  return {
+    ok: blockers.length === 0 && evidence.releaseEligible === true && gate.releaseAllowed === true,
+    releaseEligible: blockers.length === 0 && evidence.releaseEligible === true && gate.releaseAllowed === true,
+    expectedSteps: Number.isInteger(computedExpectedSteps) ? computedExpectedSteps : null,
+    blockers,
+  };
+}
+
+function createMergeConfirmationCard({
+  mergeCardId = `mcard-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`,
+  mergeCardVersion = 1,
+  planCard,
+  finalTreeHash,
+  baselineTreeHash,
+  ops = [],
+  sensitiveOps = [],
+  testEvidence,
+  reviewEvidence,
+  consumptionReceipts = [],
+  spaceId,
+  bindingEpoch,
+  modeRevision,
+} = {}) {
+  const publishKey = `merge-${mergeCardId}-v${mergeCardVersion}`;
+  return Object.freeze({
+    mergeCardId,
+    mergeCardVersion,
+    publishKey,
+    planId: planCard ? planCard.planId : null,
+    planRevision: planCard ? planCard.revision : null,
+    spaceId,
+    bindingEpoch,
+    modeRevision,
+    baselineTreeHash,
+    finalTreeHash,
+    ops: ops.map((o) => ({ ...o })),
+    sensitiveOps: sensitiveOps.map((s) => ({ ...s })),
+    testEvidenceSummary: {
+      passed: Boolean(testEvidence && testEvidence.releaseEligible),
+      expectedSteps: testEvidence && testEvidence.expectedSteps ? testEvidence.expectedSteps : null,
+    },
+    reviewSummary: reviewEvidence ? {
+      verdict: reviewEvidence.verdict,
+      digest: reviewEvidence.digest,
+      treeHash: reviewEvidence.treeHash,
+    } : null,
+    consumptionReceiptIds: (Array.isArray(consumptionReceipts) ? consumptionReceipts : []).map((r) => r.receiptId).filter(Boolean),
+  });
+}
+
+function validateMergeReceipt({ mergeCard, mergeReceipt } = {}) {
+  if (!mergeCard || typeof mergeCard !== 'object') {
+    return fail('MERGE_CARD_MISSING', '缺少合并确认卡，禁止发布。');
+  }
+  if (!mergeReceipt || typeof mergeReceipt !== 'object' || mergeReceipt.approved !== true) {
+    return fail('MERGE_RECEIPT_REQUIRED', '合并确认卡未经老板批准，禁止写入真实项目目录。');
+  }
+  if (mergeReceipt.actor !== 'owner') {
+    return fail('MERGE_RECEIPT_FORBIDDEN', '合并确认回执只能由 owner 签发。');
+  }
+  if (mergeReceipt.mergeCardId !== mergeCard.mergeCardId || mergeReceipt.mergeCardVersion !== mergeCard.mergeCardVersion) {
+    return fail('MERGE_RECEIPT_MISMATCH', '合并回执与当前合并卡版本不匹配，需重新确认。');
+  }
+  if (mergeReceipt.finalTreeHash !== mergeCard.finalTreeHash || mergeReceipt.baselineTreeHash !== mergeCard.baselineTreeHash) {
+    return fail('MERGE_RECEIPT_TREE_MISMATCH', '合并回执绑定的树散列与冻结树不一致，需重新确认。');
+  }
+  if (mergeReceipt.spaceId !== mergeCard.spaceId || mergeReceipt.bindingEpoch !== mergeCard.bindingEpoch) {
+    return fail('MERGE_RECEIPT_SCOPE_MISMATCH', '合并回执与当前群绑定不匹配。');
+  }
+  if (Array.isArray(mergeCard.sensitiveOps) && mergeCard.sensitiveOps.length > 0) {
+    const approvedSet = new Set(Array.isArray(mergeReceipt.approvedSensitiveOps) ? mergeReceipt.approvedSensitiveOps : []);
+    for (const op of mergeCard.sensitiveOps) {
+      const opKey = typeof op === 'string' ? op : (op && (op.id || op.path));
+      if (!opKey || !approvedSet.has(opKey)) {
+        return fail('SENSITIVE_OP_UNAPPROVED', `敏感操作尚未获老板逐项批准：${String(opKey || 'unknown')}`);
+      }
+    }
+  }
+  return { ok: true };
+}
+
+/**
+ * 合并回执门禁 + 单飞发布：
+ * - 无有效合并回执 → MERGE_RECEIPT_REQUIRED（零写入、零发布）；
+ * - 全部经 createPublishCoordinator.publishOnce 发布；
+ * - PUBLISH_LOCKED / BINDING_LOCKED / RESUME_REQUIRED / LEGACY_LOCK_NEEDS_MIGRATION /
+ *   JOURNAL_VERSION_UNSUPPORTED 一律原样返回给老板处理，绝不自动重试。
+ */
+async function publishWithMergeReceipt({
+  coordinator,
+  mergeCard,
+  mergeReceipt,
+  ops,
+  apply,
+} = {}) {
+  const receiptCheck = validateMergeReceipt({ mergeCard, mergeReceipt });
+  if (!receiptCheck.ok) {
+    return { ...receiptCheck, published: false };
+  }
+  if (!coordinator || typeof coordinator.publishOnce !== 'function') {
+    return fail('COORDINATOR_REQUIRED', '缺少 createPublishCoordinator 发布协调器。');
+  }
+
+  const effectiveOps = Array.isArray(ops) && ops.length > 0 ? ops : (mergeCard.ops || []);
+  const res = await coordinator.publishOnce({
+    key: mergeCard.publishKey,
+    baselineTreeHash: mergeCard.baselineTreeHash,
+    finalTreeHash: mergeCard.finalTreeHash,
+    ops: effectiveOps,
+    apply,
+  });
+
+  if (res && !res.ok && NON_RETRYABLE_LOCK_CODES.has(res.code)) {
+    return {
+      ...res,
+      requiresOwnerAction: true,
+      autoRetried: false,
+    };
+  }
+  return res;
+}
+
+/**
+ * 宿主有状态控制器（供 project/run.js 与 main.js 双窗 IPC 接入）。
+ */
+function createRoleSplitController({
+  spaceId,
+  getBinding = () => null,
+  isAutonomyV2Enabled = () => false,
+  getMemberMode = () => ({ mode: 'auto', modeRevision: 0 }),
+  getAdmissionConfig = () => null,
+  dataDir = null,
+  now = Date.now,
+  onEvent = () => {},
+} = {}) {
+  const gate = createAdmissionGate(getAdmissionConfig);
+
+  let pendingPlanCard = null;
+  let approvedPlanCard = null;
+  let pendingDeltaCard = null;
+  let pendingMergeCard = null;
+  let lastPublishState = null;
+  let lastLockError = null;
+  const coordinatorsByBinding = new Map();
+
+  function getBindingCoordinator(binding) {
+    if (!binding || !dataDir) return null;
+    const slug = bindingSlug(binding);
+    let entry = coordinatorsByBinding.get(slug);
+    if (!entry) {
+      entry = createBindingPublishCoordinator({ dataDir, binding, now });
+      coordinatorsByBinding.set(slug, entry);
+    }
+    return entry;
+  }
+
+  function currentModeState() {
+    const m = typeof getMemberMode === 'function' ? getMemberMode() : null;
+    return m && typeof m.mode === 'string'
+      ? { mode: m.mode, modeRevision: Number.isSafeInteger(m.modeRevision) ? m.modeRevision : 0 }
+      : { mode: 'auto', modeRevision: 0 };
+  }
+
+  function buildRequiredAdapters(payload) {
+    if (Array.isArray(payload && payload.requiredAdapters) && payload.requiredAdapters.length > 0) {
+      return payload.requiredAdapters;
+    }
+    const cfg = typeof getAdmissionConfig === 'function' ? getAdmissionConfig() : getAdmissionConfig;
+    if (cfg && Array.isArray(cfg.requiredAdapters) && cfg.requiredAdapters.length > 0) {
+      return cfg.requiredAdapters;
+    }
+    return [];
+  }
+
+  function checkAdmission(payload) {
+    return gate.evaluate({
+      autonomyEventsV2: Boolean(typeof isAutonomyV2Enabled === 'function' ? isAutonomyV2Enabled() : false),
+      requiredAdapters: buildRequiredAdapters(payload),
+    });
+  }
+
+  function snapshotState() {
+    const cfg = typeof getAdmissionConfig === 'function' ? getAdmissionConfig() : getAdmissionConfig;
+    const admission = cfg ? checkAdmission({}) : { ok: false, code: 'ADMISSION_RECORD_MISSING' };
+    return {
+      enabled: Boolean(admission && admission.ok),
+      admissionCode: admission && !admission.ok ? admission.code : null,
+      pendingPlanCard: pendingPlanCard ? structuredClone(pendingPlanCard) : null,
+      approvedPlanCard: approvedPlanCard ? structuredClone(approvedPlanCard) : null,
+      pendingDeltaCard: pendingDeltaCard ? structuredClone(pendingDeltaCard) : null,
+      pendingMergeCard: pendingMergeCard ? structuredClone(pendingMergeCard) : null,
+      lastPublishState: lastPublishState ? structuredClone(lastPublishState) : null,
+      lastLockError: lastLockError ? structuredClone(lastLockError) : null,
+    };
+  }
+
+  function emitUpdate() {
+    try {
+      onEvent({ type: 'role-split-updated', spaceId, roleSplit: snapshotState() });
+    } catch (_) {}
+  }
+
+  function getState() {
+    return snapshotState();
+  }
+
+  function invalidatePendingOnModeChange(nextMode, nextModeRevision) {
+    pendingPlanCard = null;
+    pendingDeltaCard = null;
+    pendingMergeCard = null;
+    if (nextMode === 'independent') {
+      approvedPlanCard = null;
+    }
+    emitUpdate({ nextMode, nextModeRevision });
+  }
+
+  function proposePlan(payload = {}) {
+    const ipcCheck = validateRoleSplitIpcPayload(payload);
+    if (!ipcCheck.ok) return ipcCheck;
+
+    const modeState = currentModeState();
+    const modeCheck = isRoleSplitAllowedInMode(modeState.mode);
+    if (!modeCheck.ok) return fail(modeCheck.error, modeCheck.detail);
+
+    const binding = getBinding();
+    if (!binding) return fail('INVALID_BINDING', '当前未绑定有效项目目录。');
+
+    const admission = checkAdmission(payload);
+    if (!admission.ok) return admission;
+
+    // 宿主侧分类（B）与厂商异厂校验（D）
+    let classification = null;
+    if (payload.classificationInput && isPlainRecord(payload.classificationInput)) {
+      classification = classifyProjectPlan(payload.classificationInput);
+    }
+
+    if (payload.vendorSelectionInput && isPlainRecord(payload.vendorSelectionInput)) {
+      const reg = makeVendorRegistry(payload.vendorSelectionInput.registry);
+      if (!reg.ok) return reg;
+      const sel = selectRoleVendors({
+        ...payload.vendorSelectionInput,
+        registry: reg,
+      });
+      if (!sel.ok) return sel;
+    }
+
+    const planId = `rsplan-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
+    const revision = 1;
+    const testerCalls = Number.isSafeInteger(payload.testerCalls) && payload.testerCalls >= 0 ? payload.testerCalls : 1;
+    const hostBudget = buildRoleSplitCardBudget({
+      estimatedCalls: Number.isSafeInteger(payload.estimatedCalls) ? payload.estimatedCalls : 4,
+      maxCalls: Number.isSafeInteger(payload.hostMaxCalls) ? payload.hostMaxCalls : 8,
+      testerCalls,
+      finalReviewCalls: 1,
+    });
+
+    pendingPlanCard = {
+      planId,
+      revision,
+      spaceId,
+      bindingEpoch: binding.bindingEpoch ?? 0,
+      mode: modeState.mode,
+      modeRevision: modeState.modeRevision,
+      goal: typeof payload.goal === 'string' ? payload.goal.trim() : '',
+      tier: classification ? classification.tier : (payload.tier || 'role_split'),
+      tasks: Array.isArray(payload.tasks) ? payload.tasks.map((t) => ({ ...t })) : [],
+      budget: hostBudget,
+      implVersion: admission.implVersion,
+      acceptanceReportSha256: admission.acceptanceReportSha256,
+      verifiedAdapters: admission.verifiedAdapters,
+      createdAt: now(),
+    };
+    emitUpdate();
+    return { ok: true, card: structuredClone(pendingPlanCard) };
+  }
+
+  function approvePlan(payload = {}, actor = null) {
+    const ipcCheck = validateRoleSplitIpcPayload(payload);
+    if (!ipcCheck.ok) return ipcCheck;
+    if (!actor || actor.role !== 'owner') {
+      return fail('INVALID_ACTOR', '只有老板（owner）能批准分工确认卡。');
+    }
+    const modeState = currentModeState();
+    const modeCheck = isRoleSplitAllowedInMode(modeState.mode);
+    if (!modeCheck.ok) return fail(modeCheck.error, modeCheck.detail);
+
+    const binding = getBinding();
+    if (!binding) return fail('INVALID_BINDING', '当前未绑定有效项目目录。');
+
+    const admission = checkAdmission(payload);
+    if (!admission.ok) return admission;
+
+    if (!pendingPlanCard || pendingPlanCard.planId !== payload.planId || pendingPlanCard.revision !== payload.revision) {
+      return fail('STALE_REVISION', '分工确认卡不存在或版本已过期。');
+    }
+    if (payload.expectedModeRevision !== undefined && payload.expectedModeRevision !== modeState.modeRevision) {
+      return fail('STALE_REVISION', '协作模式已变化，请刷新确认卡后再派发。');
+    }
+    if (pendingPlanCard.bindingEpoch !== (binding.bindingEpoch ?? 0) || pendingPlanCard.modeRevision !== modeState.modeRevision) {
+      return fail('STALE_REVISION', '群绑定或协作模式已变化，旧确认卡已失效。');
+    }
+
+    approvedPlanCard = {
+      ...structuredClone(pendingPlanCard),
+      approvedAt: now(),
+      approvedBy: actor.id || 'owner',
+    };
+    pendingPlanCard = null;
+    emitUpdate();
+    return { ok: true, card: structuredClone(approvedPlanCard) };
+  }
+
+  function stageDeltaCard({ delta, serialOrder, reason } = {}) {
+    const binding = getBinding();
+    const modeState = currentModeState();
+    if (!approvedPlanCard || !binding) {
+      return fail('NO_ACTIVE_PLAN', '没有已批准的分工计划，不能生成差额卡。');
+    }
+    pendingDeltaCard = {
+      deltaId: `rsdelta-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`,
+      revision: 1,
+      planId: approvedPlanCard.planId,
+      planRevision: approvedPlanCard.revision,
+      spaceId,
+      bindingEpoch: binding.bindingEpoch ?? 0,
+      modeRevision: modeState.modeRevision,
+      reason: String(reason || 'C1 冻结复算检出新边扩权'),
+      delta: structuredClone(delta || {}),
+      serialOrder: Array.isArray(serialOrder) ? serialOrder.map((t) => ({ ...t })) : [],
+      createdAt: now(),
+    };
+    emitUpdate();
+    return { ok: true, deltaCard: structuredClone(pendingDeltaCard) };
+  }
+
+  function approveDelta(payload = {}, actor = null) {
+    const ipcCheck = validateRoleSplitIpcPayload(payload);
+    if (!ipcCheck.ok) return ipcCheck;
+    if (!actor || actor.role !== 'owner') {
+      return fail('INVALID_ACTOR', '只有老板（owner）能批准差额卡。');
+    }
+    const modeState = currentModeState();
+    const binding = getBinding();
+    if (!binding) return fail('INVALID_BINDING', '当前未绑定有效项目目录。');
+    const admission = checkAdmission(payload);
+    if (!admission.ok) return admission;
+
+    if (!pendingDeltaCard || pendingDeltaCard.deltaId !== payload.deltaId || pendingDeltaCard.revision !== payload.revision) {
+      return fail('STALE_REVISION', '差额确认卡不存在或已过期。');
+    }
+    if (pendingDeltaCard.bindingEpoch !== (binding.bindingEpoch ?? 0) || pendingDeltaCard.modeRevision !== modeState.modeRevision) {
+      return fail('STALE_REVISION', '绑定或协作模式已变化，差额卡已失效。');
+    }
+
+    const approved = {
+      ...structuredClone(pendingDeltaCard),
+      approvedAt: now(),
+      approvedBy: actor.id || 'owner',
+    };
+    pendingDeltaCard = null;
+    if (approvedPlanCard) {
+      approvedPlanCard.revision += 1;
+      approvedPlanCard.approvedDelta = approved;
+    }
+    emitUpdate();
+    return { ok: true, deltaCard: approved };
+  }
+
+  function stageMergeCard(params = {}) {
+    const binding = getBinding();
+    const modeState = currentModeState();
+    if (!binding) return fail('INVALID_BINDING', '当前未绑定有效项目目录。');
+    if (!approvedPlanCard) return fail('NO_ACTIVE_PLAN', '没有已批准的分工卡，禁止暂存合并卡。');
+
+    const card = createMergeConfirmationCard({
+      ...params,
+      planCard: approvedPlanCard,
+      spaceId,
+      bindingEpoch: binding.bindingEpoch ?? 0,
+      modeRevision: modeState.modeRevision,
+    });
+    pendingMergeCard = card;
+    emitUpdate();
+    return { ok: true, mergeCard: structuredClone(card) };
+  }
+
+  async function approveMerge(payload = {}, actor = null, applyFn = null) {
+    const ipcCheck = validateRoleSplitIpcPayload(payload);
+    if (!ipcCheck.ok) return ipcCheck;
+    if (!actor || actor.role !== 'owner') {
+      return fail('INVALID_ACTOR', '只有老板（owner）能批准合并发布。');
+    }
+    const modeState = currentModeState();
+    const modeCheck = isRoleSplitAllowedInMode(modeState.mode);
+    if (!modeCheck.ok) return fail(modeCheck.error, modeCheck.detail);
+
+    const binding = getBinding();
+    if (!binding) return fail('INVALID_BINDING', '当前未绑定有效项目目录。');
+
+    const admission = checkAdmission(payload);
+    if (!admission.ok) return admission;
+
+    if (!pendingMergeCard || pendingMergeCard.mergeCardId !== payload.mergeCardId || pendingMergeCard.mergeCardVersion !== payload.mergeCardVersion) {
+      return fail('STALE_REVISION', '合并确认卡不存在或版本已过期。');
+    }
+    if (pendingMergeCard.bindingEpoch !== (binding.bindingEpoch ?? 0) || pendingMergeCard.modeRevision !== modeState.modeRevision) {
+      return fail('STALE_REVISION', '绑定或协作模式已变化，合并卡已失效。');
+    }
+
+    const coordEntry = getBindingCoordinator(binding);
+    if (!coordEntry) return fail('COORDINATOR_UNAVAILABLE', '无法打开绑定发布协调器。');
+
+    const mergeReceipt = {
+      approved: true,
+      actor: 'owner',
+      mergeCardId: pendingMergeCard.mergeCardId,
+      mergeCardVersion: pendingMergeCard.mergeCardVersion,
+      baselineTreeHash: pendingMergeCard.baselineTreeHash,
+      finalTreeHash: pendingMergeCard.finalTreeHash,
+      spaceId,
+      bindingEpoch: binding.bindingEpoch ?? 0,
+      approvedSensitiveOps: Array.isArray(payload.approvedSensitiveOps) ? payload.approvedSensitiveOps.slice() : [],
+      approvedAt: now(),
+    };
+
+    const apply = typeof applyFn === 'function'
+      ? applyFn
+      : (typeof payload._apply === 'function'
+        ? payload._apply
+        : async () => ({
+            ok: true,
+            receipt: {
+              receiptId: `pub-${pendingMergeCard.mergeCardId}`,
+              treeHash: pendingMergeCard.finalTreeHash,
+              completedAt: now(),
+            },
+          }));
+
+    const pubRes = await publishWithMergeReceipt({
+      coordinator: coordEntry.coordinator,
+      mergeCard: pendingMergeCard,
+      mergeReceipt,
+      apply,
+    });
+
+    if (pubRes && pubRes.ok) {
+      lastLockError = null;
+      lastPublishState = {
+        published: Boolean(pubRes.published),
+        duplicate: Boolean(pubRes.duplicate),
+        receipt: pubRes.receipt || null,
+        publishId: pubRes.publishId || null,
+      };
+    } else if (pubRes && NON_RETRYABLE_LOCK_CODES.has(pubRes.code)) {
+      lastLockError = {
+        code: pubRes.code,
+        detail: pubRes.detail || null,
+        lockedKeys: pubRes.lockedKeys || [],
+        applyingKeys: pubRes.applyingKeys || [],
+        requiresOwnerAction: true,
+      };
+    }
+    emitUpdate();
+    return pubRes;
+  }
+
+  async function unlockPublish(payload = {}, actor = null) {
+    const ipcCheck = validateRoleSplitIpcPayload(payload);
+    if (!ipcCheck.ok) return ipcCheck;
+    if (!actor || actor.role !== 'owner') {
+      return fail(BLOCKER.UNLOCK_FORBIDDEN, '只有老板（owner）能解锁绑定发布锁。');
+    }
+    const binding = getBinding();
+    if (!binding) return fail('INVALID_BINDING', '当前未绑定有效项目目录。');
+    const coordEntry = getBindingCoordinator(binding);
+    if (!coordEntry) return fail('COORDINATOR_UNAVAILABLE', '无法打开绑定发布协调器。');
+
+    // 解锁原因必填，且绝不自动重试，LEGACY_LOCK_NEEDS_MIGRATION / JOURNAL_VERSION_UNSUPPORTED 原样交老板。
+    const res = await coordEntry.coordinator.unlock({
+      actor: 'owner',
+      reason: payload.reason,
+    });
+    if (res && res.ok) {
+      lastLockError = null;
+    } else if (res) {
+      lastLockError = {
+        code: res.code,
+        detail: res.detail || null,
+        lockedKeys: res.lockedKeys || [],
+        requiresOwnerAction: true,
+      };
+    }
+    emitUpdate();
+    return res;
+  }
+
+  function recoverOnRestart(payload = {}) {
+    const admission = checkAdmission(payload);
+    if (!admission.ok) return admission;
+    const binding = getBinding();
+    if (!binding) return fail('INVALID_BINDING', '当前未绑定有效项目目录。');
+    const coordEntry = getBindingCoordinator(binding);
+    if (!coordEntry) return fail('COORDINATOR_UNAVAILABLE', '无法打开绑定发布协调器。');
+
+    const res = recoverStalePublishLock({
+      binding,
+      coordinator: coordEntry.coordinator,
+      lockPath: coordEntry.lockPath,
+      baselineSnapshot: payload.baselineSnapshot || null,
+      probeLockOwner: payload.probeLockOwner || defaultProbeLockOwner,
+      now,
+    });
+    if (!res.ok && NON_RETRYABLE_LOCK_CODES.has(res.code)) {
+      lastLockError = {
+        code: res.code,
+        detail: res.detail || null,
+        lockedKeys: res.lockedKeys || [],
+        applyingKeys: res.applyingKeys || [],
+        requiresOwnerAction: true,
+      };
+    } else if (res.ok) {
+      lastLockError = null;
+    }
+    emitUpdate();
+    return res;
+  }
+
+  return {
+    getState,
+    proposePlan,
+    approvePlan,
+    stageDeltaCard,
+    approveDelta,
+    stageMergeCard,
+    approveMerge,
+    unlockPublish,
+    recoverOnRestart,
+    invalidatePendingOnModeChange,
+    getCoordinatorEntry: () => getBindingCoordinator(getBinding()),
+  };
+}
+
+module.exports = {
+  MAX_CONCURRENT_MODULE_WRITERS,
+  FORBIDDEN_ROLE_SPLIT_IPC_FIELDS,
+  NON_RETRYABLE_LOCK_CODES,
+  validateRoleSplitIpcPayload,
+  bindingPublishPaths,
+  createBindingPublishCoordinator,
+  defaultProbeLockOwner,
+  recoverStalePublishLock,
+  createAdmittedFileToolWriter,
+  verifyFrozenCandidateScope,
+  planExecutionWaves,
+  checkPostFreezeNewEdges,
+  runBlindTesterPhase,
+  decideRoleRecovery,
+  verifyReleaseEvidence,
+  createMergeConfirmationCard,
+  validateMergeReceipt,
+  publishWithMergeReceipt,
+  createRoleSplitController,
+  // re-export for budget helpers convenience
+  openBudgetLedger,
+  buildRoleSplitCardBudget,
+  computeRoleSplitAcceptanceReserve,
+};

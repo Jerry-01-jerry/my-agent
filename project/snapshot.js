@@ -1244,14 +1244,89 @@ function forceRestoreSnapshot(binding, snapshot, { journalPath = null } = {}) {
 }
 
 // 按发布中断前已应用的逆序操作自动回滚工作树至基线快照，并核验完全一致。
-function rollbackPartialPublish(binding, baselineSnapshot, appliedOps = []) {
+// 读取工作树里某个路径的当前状态（用于「中断发布续撤」按哈希对账）。
+function readWorkingFileState(binding, relPath) {
+  const r = readSafeFile(binding, relPath, { maxBytes: 10 * 1024 * 1024, allowProjectMd: false, encoding: null });
+  if (r && r.ok) return { exists: true, sha256: r.sha256, mode: r.mode };
+  const code = r && (r.error || r.code);
+  if (code === 'NOT_FOUND' || code === 'ENOENT') return { exists: false, sha256: null };
+  return { exists: false, sha256: null, error: code || 'READ_FAILED' };
+}
+
+// 判断「日志里记的这一步」在当前工作树里到底处于什么状态：
+//   applied   = 当前内容就是我写进去的（或 delete 后确实不存在）→ 可以撤；
+//   untouched = 当前内容还是基线（add 时不存在）→ 本来就没写，跳过；
+//   conflict  = 既不是基线也不是我写的 → 外部编辑，禁止覆盖。
+function classifyAppliedOp(binding, baselineSnapshot, op) {
+  const relPath = op && op.relPath;
+  if (!relPath) return { ok: true, state: 'untouched' };
+  const cur = readWorkingFileState(binding, relPath);
+  if (cur.error) {
+    return { ok: false, state: 'conflict', relPath, detail: `无法读取 ${relPath}：${cur.error}` };
+  }
+  const written = op.writtenSha256 || null;
+  const baseline = baselineSnapshot && baselineSnapshot.entries && baselineSnapshot.entries[relPath]
+    ? baselineSnapshot.entries[relPath].sha256
+    : null;
+  if (op.op === 'add') {
+    if (!cur.exists) return { ok: true, state: 'untouched', relPath };
+    if (written && cur.sha256 === written) return { ok: true, state: 'applied', relPath };
+    return { ok: false, state: 'conflict', relPath, expected: written, actual: cur.sha256 };
+  }
+  if (op.op === 'modify') {
+    if (!cur.exists) return { ok: false, state: 'conflict', relPath, expected: written, actual: null, reason: 'MISSING' };
+    if (written && cur.sha256 === written) return { ok: true, state: 'applied', relPath };
+    if (baseline && cur.sha256 === baseline) return { ok: true, state: 'untouched', relPath };
+    return { ok: false, state: 'conflict', relPath, expected: written, actual: cur.sha256 };
+  }
+  if (op.op === 'delete') {
+    if (!cur.exists) return { ok: true, state: 'applied', relPath };
+    if (baseline && cur.sha256 === baseline) return { ok: true, state: 'untouched', relPath };
+    return { ok: false, state: 'conflict', relPath, expected: baseline, actual: cur.sha256 };
+  }
+  return { ok: false, state: 'conflict', relPath, reason: 'UNKNOWN_OP' };
+}
+
+function rollbackPartialPublish(binding, baselineSnapshot, appliedOps = [], options = {}) {
+  const { verifyApplied = false, tolerateUnrelatedChanges = false } = options || {};
   const reval = revalidateBinding(binding);
   if (!reval.ok) return { ...reval, restoredCount: 0, removedCount: 0, verified: false };
 
+  // 续撤前置对账：先证明每一步「确实是我写的」，再动一个字节。
+  // 有外部编辑就整体拒绝（locked:true），交给老板决定，不做「差不多」的覆盖。
+  let appliedNow = appliedOps;
+  if (verifyApplied) {
+    const conflicts = [];
+    appliedNow = [];
+    for (const item of appliedOps) {
+      if (!item || !item.relPath) continue;
+      const cls = classifyAppliedOp(binding, baselineSnapshot, item);
+      if (!cls.ok) {
+        conflicts.push({ relPath: cls.relPath, reason: cls.reason || 'EXTERNAL_EDIT', expected: cls.expected || null, actual: cls.actual || null, detail: cls.detail || null });
+        continue;
+      }
+      if (cls.state === 'applied') appliedNow.push(item);
+    }
+    if (conflicts.length > 0) {
+      return {
+        ok: false,
+        error: 'EXTERNAL_EDIT_CONFLICT',
+        detail: `中断发布期间检测到外部编辑（${conflicts.length} 处），已锁定，拒绝覆盖。`,
+        locked: true,
+        conflicts,
+        restoredCount: 0,
+        removedCount: 0,
+        verified: false,
+        skipped: appliedOps.length - appliedNow.length - conflicts.length,
+        externalEdits: [],
+      };
+    }
+  }
+
   let restoredCount = 0;
   let removedCount = 0;
-  for (let i = appliedOps.length - 1; i >= 0; i -= 1) {
-    const item = appliedOps[i];
+  for (let i = appliedNow.length - 1; i >= 0; i -= 1) {
+    const item = appliedNow[i];
     if (!item || !item.relPath) continue;
     if (item.op === 'add') {
       const del = deleteSafeFile(binding, item.relPath, {
@@ -1282,6 +1357,36 @@ function rollbackPartialPublish(binding, baselineSnapshot, appliedOps = []) {
   }
 
   const verify = verifyWorkingTreeMatchesSnapshot(binding, baselineSnapshot, { includeHostMeta: false });
+  if (!verify.ok && tolerateUnrelatedChanges) {
+    // 续撤场景：老板的外部编辑本来就该保留，只要求「本次撤掉的那些路径」回到基线。
+    const opPaths = new Set(appliedNow.map((item) => item && item.relPath).filter(Boolean));
+    const mismatches = verify.mismatches || [];
+    const related = mismatches.filter((item) => opPaths.has(item && item.path));
+    const unrelated = mismatches.filter((item) => !opPaths.has(item && item.path));
+    if (related.length === 0) {
+      return {
+        ok: true,
+        restoredCount,
+        removedCount,
+        verified: false,
+        error: null,
+        detail: null,
+        mismatches: unrelated,
+        externalEdits: unrelated,
+        preservedExternalEdits: unrelated.length,
+      };
+    }
+    return {
+      ok: false,
+      restoredCount,
+      removedCount,
+      verified: false,
+      error: verify.error,
+      detail: `撤销后仍有 ${related.length} 处本应复原的路径不一致。`,
+      mismatches: related,
+      externalEdits: unrelated,
+    };
+  }
   return {
     ok: verify.ok,
     restoredCount,
@@ -1290,6 +1395,7 @@ function rollbackPartialPublish(binding, baselineSnapshot, appliedOps = []) {
     error: verify.ok ? null : verify.error,
     detail: verify.ok ? null : verify.detail,
     mismatches: verify.mismatches || [],
+    externalEdits: [],
   };
 }
 

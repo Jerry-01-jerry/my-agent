@@ -35,6 +35,8 @@ const {
 const { DISABLED_STATUS_TEXT: AUTOCLAW_DISABLED_STATUS_TEXT } = require('./workers/autoclaw');
 const { validateProjectFolder } = require('./project/files');
 const { checkProjectSensitiveFiles } = require('./project/run');
+const { validateRoleSplitIpcPayload } = require('./project/role-run');
+const { rejectUntrustedAdmissionWrite } = require('./project/role-admission');
 const { sanitizeErrorDetail, setQuotaObserver } = require('./providers/chat-completions');
 const { createQuotaService, MIN_POLL_INTERVAL_MS } = require('./providers/quota');
 const { createContextManager, redactText } = require('./context');
@@ -758,6 +760,7 @@ function createProjectMemberIpcBridge(deps) {
       seq: version,
       ...(modeState ? { mode: modeState.mode, modeRevision: modeState.modeRevision } : {}),
       pendingCard,
+      roleSplit: rt?.leader?.getState()?.project?.roleSplit || null,
     });
   }
 
@@ -1197,6 +1200,7 @@ function createProjectMemberIpcBridge(deps) {
       ...(chatRes ? { chat: chatRes.view } : {}),
       openQuestions: taskRes ? extractOpenQuestions(taskRes.view, chatRes?.view) : [],
       pendingCard,
+      roleSplit: pState?.roleSplit || null,
     });
   });
 
@@ -1430,6 +1434,145 @@ function createProjectMemberIpcBridge(deps) {
     return withFriendlyDetail(undone);
   });
 
+  // ── R11-G2 按项目分工（双窗对称认证 IPC，严禁信任预算/准入/回执字段）────────
+  const ROLE_SPLIT_HOST_OWNER = Object.freeze({ id: 'project-owner', role: 'owner' });
+
+  function validateRoleSplitIpc(event, payload = {}, opts = {}) {
+    const pre = validateRoleSplitIpcPayload(payload);
+    if (!pre.ok) return pre;
+    const ctx = validateMemberRequest(event, payload, {
+      allowMain: true,
+      allowLeader: true,
+      requireRequestId: Boolean(opts.requireRequestId),
+      requireHealthyBinding: Boolean(opts.requireHealthyBinding),
+    });
+    if (!ctx.ok) return ctx;
+    if (!ctx.rt?.leader?.projectManager?.getRoleSplitState) {
+      return { ok: false, error: 'ROLE_SPLIT_UNAVAILABLE', detail: '当前运行不支持按项目分工控制面。' };
+    }
+    return ctx;
+  }
+
+  ipc.handle('roleSplit:getState', (event, payload = {}) => {
+    const ctx = validateRoleSplitIpc(event, payload, { requireRequestId: false, requireHealthyBinding: false });
+    if (!ctx.ok) return ctx;
+    return sanitizeOut({ ok: true, spaceId: ctx.spaceId, roleSplit: ctx.rt.leader.projectManager.getRoleSplitState() });
+  });
+
+  ipc.handle('roleSplit:propose', async (event, payload = {}) => {
+    const ctx = validateRoleSplitIpc(event, payload, { requireRequestId: true, requireHealthyBinding: true });
+    if (!ctx.ok) return ctx;
+    const { current, res } = await checkedMemberResult(ctx, () =>
+      ctx.rt.leader.projectManager.proposeRoleSplit({
+        goal: typeof payload.goal === 'string' ? payload.goal : '',
+        tier: typeof payload.tier === 'string' ? payload.tier : 'role_split',
+        tasks: Array.isArray(payload.tasks) ? payload.tasks : [],
+        requiredAdapters: Array.isArray(payload.requiredAdapters) ? payload.requiredAdapters : undefined,
+        testerCalls: Number.isSafeInteger(payload.testerCalls) ? payload.testerCalls : undefined,
+        estimatedCalls: Number.isSafeInteger(payload.estimatedCalls) ? payload.estimatedCalls : undefined,
+        classificationInput: payload.classificationInput && typeof payload.classificationInput === 'object' ? payload.classificationInput : undefined,
+        vendorSelectionInput: payload.vendorSelectionInput && typeof payload.vendorSelectionInput === 'object' ? payload.vendorSelectionInput : undefined,
+      })
+    );
+    if (!current) return staleContext();
+    if (res && res.ok) notifyActiveSubscribers(ctx);
+    return withFriendlyDetail(res);
+  });
+
+  ipc.handle('roleSplit:approvePlan', async (event, payload = {}) => {
+    const ctx = validateRoleSplitIpc(event, payload, { requireRequestId: true, requireHealthyBinding: true });
+    if (!ctx.ok) return ctx;
+    const { current, res } = await checkedMemberResult(ctx, () =>
+      ctx.rt.leader.projectManager.approveRoleSplitPlan(
+        {
+          planId: payload.planId,
+          revision: payload.revision,
+          expectedModeRevision: payload.expectedModeRevision,
+          requiredAdapters: Array.isArray(payload.requiredAdapters) ? payload.requiredAdapters : undefined,
+        },
+        ROLE_SPLIT_HOST_OWNER
+      )
+    );
+    if (!current) return staleContext();
+    if (res && res.ok) notifyActiveSubscribers(ctx);
+    return withFriendlyDetail(res);
+  });
+
+  ipc.handle('roleSplit:approveDelta', async (event, payload = {}) => {
+    const ctx = validateRoleSplitIpc(event, payload, { requireRequestId: true, requireHealthyBinding: true });
+    if (!ctx.ok) return ctx;
+    const { current, res } = await checkedMemberResult(ctx, () =>
+      ctx.rt.leader.projectManager.approveRoleSplitDelta(
+        {
+          deltaId: payload.deltaId,
+          revision: payload.revision,
+          requiredAdapters: Array.isArray(payload.requiredAdapters) ? payload.requiredAdapters : undefined,
+        },
+        ROLE_SPLIT_HOST_OWNER
+      )
+    );
+    if (!current) return staleContext();
+    if (res && res.ok) notifyActiveSubscribers(ctx);
+    return withFriendlyDetail(res);
+  });
+
+  ipc.handle('roleSplit:approveMerge', async (event, payload = {}) => {
+    const ctx = validateRoleSplitIpc(event, payload, { requireRequestId: true, requireHealthyBinding: true });
+    if (!ctx.ok) return ctx;
+    const applyFn = IS_TEST_MODE && typeof global.__TEST_ROLE_SPLIT_APPLY__ === 'function'
+      ? (applyCtx) => global.__TEST_ROLE_SPLIT_APPLY__({ spaceId: ctx.spaceId, ...applyCtx })
+      : null;
+    const { current, res } = await checkedMemberResult(ctx, () =>
+      ctx.rt.leader.projectManager.approveRoleSplitMerge(
+        {
+          mergeCardId: payload.mergeCardId,
+          mergeCardVersion: payload.mergeCardVersion,
+          approvedSensitiveOps: Array.isArray(payload.approvedSensitiveOps) ? payload.approvedSensitiveOps : [],
+          requiredAdapters: Array.isArray(payload.requiredAdapters) ? payload.requiredAdapters : undefined,
+        },
+        ROLE_SPLIT_HOST_OWNER,
+        applyFn
+      )
+    );
+    if (!current) return staleContext();
+    notifyActiveSubscribers(ctx);
+    return withFriendlyDetail(res);
+  });
+
+  ipc.handle('roleSplit:unlockPublish', async (event, payload = {}) => {
+    const ctx = validateRoleSplitIpc(event, payload, { requireRequestId: true, requireHealthyBinding: true });
+    if (!ctx.ok) return ctx;
+    const { current, res } = await checkedMemberResult(ctx, () =>
+      ctx.rt.leader.projectManager.unlockRoleSplitPublish(
+        { reason: payload.reason },
+        ROLE_SPLIT_HOST_OWNER
+      )
+    );
+    if (!current) return staleContext();
+    notifyActiveSubscribers(ctx);
+    return withFriendlyDetail(res);
+  });
+
+  ipc.handle('roleSplit:recover', async (event, payload = {}) => {
+    const ctx = validateRoleSplitIpc(event, payload, { requireRequestId: true, requireHealthyBinding: true });
+    if (!ctx.ok) return ctx;
+    const { current, res } = await checkedMemberResult(ctx, () =>
+      ctx.rt.leader.projectManager.recoverRoleSplitOnRestart({
+        requiredAdapters: Array.isArray(payload.requiredAdapters) ? payload.requiredAdapters : undefined,
+      })
+    );
+    if (!current) return staleContext();
+    notifyActiveSubscribers(ctx);
+    return withFriendlyDetail(res);
+  });
+
+  ipc.handle('roleSplit:writeAdmission', (event) => {
+    const fromMain = checkMainSender(event);
+    const fromLeader = checkLeaderSender(event);
+    if (!fromMain && !fromLeader) return { ok: false, error: 'INVALID_SENDER' };
+    return rejectUntrustedAdmissionWrite(fromLeader ? 'leader-ipc' : 'main-ipc');
+  });
+
   return {
     confirmMember,
     confirmIndependent,
@@ -1502,6 +1645,10 @@ const spacesManager = createSpacesManager({
     quotaService,
     contextManager,
     workerRegistry: sharedWorkerRegistry,
+    getRoleSplitAdmissionConfig: (spaceId) =>
+      IS_TEST_MODE && typeof global.__TEST_ROLE_SPLIT_ADMISSION__ === 'function'
+        ? global.__TEST_ROLE_SPLIT_ADMISSION__(spaceId)
+        : null,
   },
 });
 

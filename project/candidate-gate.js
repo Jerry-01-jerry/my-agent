@@ -490,6 +490,25 @@ function computeCandidateTreeHash(tree) {
   return crypto.createHash('sha256').update(rows.join('')).digest('hex');
 }
 
+// 候选树散列（launcher 冻结口径：rel\0size\0sha256\n，不含 mode）。
+// 集成阶段拿到的是快照 entries（snapshot 口径，含 mode），哈希空间不同，不能直接互比；
+// 用本函数在同一口径下重算，才能和 launcher 冻结的候选树散列对齐。
+function computeCandidateTreeHashFromEntries(entries) {
+  const list = entries instanceof Map ? [...entries.entries()] : Object.entries(entries || {});
+  const rows = [];
+  for (const [relPath, meta] of list) {
+    if (typeof relPath !== 'string' || !relPath || !meta) continue;
+    const hash = meta.sha256 || meta.hash;
+    if (typeof hash !== 'string') continue;
+    if (isHostMetadataPath(relPath)) continue;
+    const parts = relPath.split('/');
+    if (parts.slice(0, -1).some((dir) => DEFAULT_IGNORE_DIRS.includes(dir.toLowerCase()))) continue;
+    rows.push(`${relPath}\0${Number(meta.size) || 0}\0${hash}\n`);
+  }
+  rows.sort();
+  return crypto.createHash('sha256').update(rows.join('')).digest('hex');
+}
+
 // ---------------------------------------------------------------- 凭证扫描
 
 // 只收「名字像密钥」且值够长的环境变量；不读文件、不读 keychain。
@@ -1347,6 +1366,7 @@ module.exports = {
   compareFileEntries,
   detectSensitiveDiffOperations,
   computeCandidateTreeHash,
+  computeCandidateTreeHashFromEntries,
   collectHostSecrets,
   findCredentialLeaks,
   redactText,

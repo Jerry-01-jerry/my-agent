@@ -8,6 +8,7 @@ const path = require('node:path');
 
 const entries = [
   'r9-l9rf', 'r10-contract', 'r10-budget', 'r10-intent', 'r10-select', 'r10-alternatives', 'r10-group', 'project', 'leader',
+  'r11-role-dependencies', 'r11-role-plan', 'r11-role-scope', 'r11-role-tests', 'r11-role-recovery', 'r11-role-integration',
   'round7a', 'round7b', 'round7c', 'round7d', 'round7e', 'round7g', 'round7i',
   'round8a', 'round8a4', 'round8e2', 'round9k',
 ];
