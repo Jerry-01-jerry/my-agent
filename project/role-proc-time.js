@@ -58,7 +58,22 @@ function parseProcStartTime(raw) {
   if (!Number.isInteger(minute) || minute > 59) return null;
   if (!Number.isInteger(second) || second > 60) return null;
   if (!Number.isInteger(year) || year < 1970 || year > 2200) return null;
-  return Date.UTC(year, month, day, hour, minute, second);
+  const epochMs = Date.UTC(year, month, day, hour, minute, second);
+  // R11-GF3 ②：字段范围合法不等于日期存在。Feb 31 / Apr 31 / 2 月 30 日这类「不存在的日期」
+  // 会被 Date.UTC 静默进位（Feb 31 → Mar 3），一旦拿它去比对 pid 启动时刻就会把活锁判死。
+  // 这里用回验：把 epoch 再读回年月日时分秒，逐项与原文相等才算真日期；不等即 null → uncertain。
+  const back = new Date(epochMs);
+  if (
+    back.getUTCFullYear() !== year ||
+    back.getUTCMonth() !== month ||
+    back.getUTCDate() !== day ||
+    back.getUTCHours() !== hour ||
+    back.getUTCMinutes() !== minute ||
+    back.getUTCSeconds() !== second
+  ) {
+    return null;
+  }
+  return epochMs;
 }
 
 /**

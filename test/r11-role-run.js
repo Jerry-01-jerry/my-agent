@@ -1591,6 +1591,401 @@ async function runRoleRunTests(test) {
     assert.equal(ctrl.getState().lastLockError.retryable, true);
   });
 
+  await test('GF3 P2-4 合并卡发布即结案：卡不再算待批、同一张卡重放拿成功回执且只执行一次 apply，换新提案后标题不再沿用旧合并卡', async () => {
+    const dir = makeTemp('r11gf3-merge-');
+    const { ctrl } = makeRoleSplitController(dir);
+    const owner = { role: 'owner', id: 'owner' };
+    const prop = ctrl.proposePlan({ goal: '合并结案', tasks: [{ taskId: 't1', writes: ['src/a.js'] }] });
+    assert.equal(prop.ok, true, JSON.stringify(prop));
+    const appr = ctrl.approvePlan(
+      { planId: prop.card.planId, revision: 1, maxCalls: prop.card.budget.maxCalls },
+      owner
+    );
+    assert.equal(appr.ok, true, JSON.stringify(appr));
+    const finalHash = roleIntegration.sha256Text('f');
+    const staged = ctrl.stageMergeCard({
+      mergeCardId: 'mc-gf3-1',
+      mergeCardVersion: 1,
+      baselineTreeHash: roleIntegration.sha256Text('b'),
+      finalTreeHash: finalHash,
+      ops: [{ op: 'add', relPath: 'src/a.js', beforeHash: null, afterHash: roleIntegration.sha256Text('a') }],
+      sensitiveOps: [],
+    });
+    assert.equal(staged.ok, true, JSON.stringify(staged));
+    assert.ok(ctrl.getState().pendingMergeCard, '发布之前合并卡算待批卡（要占住两窗标题）');
+
+    let applyCalls = 0;
+    const apply = async () => {
+      applyCalls += 1;
+      await new Promise((r) => setTimeout(r, 15));
+      return { ok: true, receipt: { receiptId: 'rcpt-gf3', treeHash: finalHash } };
+    };
+    const first = await ctrl.approveMerge(
+      { mergeCardId: 'mc-gf3-1', mergeCardVersion: 1, approvedSensitiveOps: [] },
+      owner,
+      apply
+    );
+    assert.equal(first.ok, true, JSON.stringify(first));
+    assert.equal(applyCalls, 1);
+
+    const afterPublish = ctrl.getState();
+    assert.equal(afterPublish.pendingMergeCard, null, '发布后合并卡必须结案，不再算待批卡');
+    assert.equal(afterPublish.lastPublishState.mergeCardId, 'mc-gf3-1', '结案留档供「上次合并发布」呈现');
+
+    // 另一窗迟到的同卡重放：成功回执幂等，不再执行 apply
+    const replay = await ctrl.approveMerge(
+      { mergeCardId: 'mc-gf3-1', mergeCardVersion: 1, approvedSensitiveOps: [] },
+      owner,
+      apply
+    );
+    assert.equal(replay.ok, true, `迟到的同卡批准必须回放成功回执：${JSON.stringify(replay)}`);
+    assert.equal(replay.duplicate, true);
+    assert.equal(replay.receipt.receiptId, 'rcpt-gf3');
+    assert.equal(applyCalls, 1, '重放不能再执行一次 apply');
+
+    // 换新计划后：待批的是分工卡，旧合并卡不能再顶在标题上
+    const next = ctrl.proposePlan({ goal: '新计划', tasks: [{ taskId: 'n1' }] });
+    assert.equal(next.ok, true, JSON.stringify(next));
+    assert.equal(ctrl.getState().pendingMergeCard, null, '新提案后旧合并卡不得回到待批位');
+    assert.equal(ctrl.getState().pendingPlanCard.planId, next.card.planId);
+
+    // 别的卡/别的版本仍按过期处理
+    const otherCard = await ctrl.approveMerge(
+      { mergeCardId: 'mc-gf3-2', mergeCardVersion: 1, approvedSensitiveOps: [] },
+      owner,
+      apply
+    );
+    assert.equal(otherCard.ok, false);
+    assert.equal(otherCard.code, 'STALE_REVISION');
+  });
+
+  // ── 5c. R11-GF3 P2：不存在的日期 / tasks:null / 旧差额卡批到新计划 ──────────
+  await test('GF3 P2-1 不存在的日期（2 月 30/31、4 月 31、平年 2 月 29）解析成 null → 探活 uncertain 保留锁；真日期与闰日照常解析', () => {
+    const impossible = [
+      'Sat Feb 31 10:15:42 2026',
+      'Fri Feb 30 10:15:42 2026',
+      'Thu Apr 31 10:15:42 2026',
+      'Sun Nov 31 17:51:01 2026',
+      'Mon Feb 29 10:15:42 2027', // 2027 是平年
+    ];
+    for (const raw of impossible) {
+      assert.equal(roleProcTime.parseProcStartTime(raw), null, `不存在的日期必须解析失败：${raw}`);
+    }
+    // 闰日是真日期，不能被回验误杀
+    assert.equal(roleProcTime.parseProcStartTime('Tue Feb 29 10:15:42 2028'), Date.UTC(2028, 1, 29, 10, 15, 42));
+    assert.equal(roleProcTime.parseProcStartTime('Sun Nov 29 17:51:01 2026'), Date.UTC(2026, 10, 29, 17, 51, 1));
+
+    // ps 吐出「不存在的日期」→ 读不到可比记录 → 探活不确定 → 保留锁（不判死）
+    assert.equal(roleProcTime.readProcessStartTime(process.pid, { exec: () => 'Sat Feb 31 10:15:42 2026' }), null);
+    const bin = makeTemp('r11gf3-feb31-bin-');
+    fs.writeFileSync(path.join(bin, 'ps'), '#!/bin/sh\necho "Sat Feb 31 10:15:42 2026"\n', { mode: 0o755 });
+    const prevPath = process.env.PATH;
+    process.env.PATH = `${bin}:${prevPath}`;
+    try {
+      const probe = roleRun.defaultProbeLockOwner({
+        pid: process.pid,
+        procStartTime: { zone: 'UTC', epochMs: 1 },
+        at: Date.now(),
+      });
+      assert.equal(probe.status, 'uncertain', '解析不出可信启动时刻时绝不能判死');
+    } finally {
+      process.env.PATH = prevPath;
+    }
+  });
+
+  await test('GF3 P2-2 tasks 显式传 null 一律 INVALID_TASKS，只有省略字段才用默认空清单（旧卡不被顶掉）', () => {
+    const dir = makeTemp('r11gf3-null-');
+    const { ctrl } = makeRoleSplitController(dir);
+
+    const omitted = ctrl.proposePlan({ goal: '省略 tasks' });
+    assert.equal(omitted.ok, true, JSON.stringify(omitted));
+    assert.deepEqual(omitted.card.tasks, [], '字段省略才代表没提任务清单');
+    const planIdBefore = ctrl.getState().pendingPlanCard.planId;
+
+    for (const nullish of [null]) {
+      const res = ctrl.proposePlan({ goal: '显式 null', tasks: nullish });
+      assert.equal(res.ok, false, 'tasks:null 不得被当缺省');
+      assert.equal(res.code, 'INVALID_TASKS');
+      assert.equal(res.error, 'INVALID_TASKS');
+    }
+    assert.equal(ctrl.getState().pendingPlanCard.planId, planIdBefore, '被拒的提案不能顶掉当前待批卡');
+
+    // 顺带确认空数组仍是合法「零任务卡」，与被拒的 null 区分开
+    const emptyArr = ctrl.proposePlan({ goal: '空数组', tasks: [] });
+    assert.equal(emptyArr.ok, true, JSON.stringify(emptyArr));
+    assert.deepEqual(emptyArr.card.tasks, []);
+  });
+
+  await test('GF3 P2-3 旧差额卡批到新计划一律 STALE_DELTA：计划一换旧卡即失效，新计划账上不记旧扩权', () => {
+    const dir = makeTemp('r11gf3-stale-');
+    const { ctrl } = makeRoleSplitController(dir);
+    const owner = { role: 'owner', id: 'owner' };
+    const recomputeA = { delta: { addedPaths: ['src/c.js'], addedContracts: [], addedCalls: 1 }, serialOrder: [{ taskId: 't1' }] };
+
+    const planA = ctrl.proposePlan({ goal: '计划 A', tasks: [{ taskId: 't1' }, { taskId: 't2' }] });
+    assert.equal(planA.ok, true, JSON.stringify(planA));
+    const approvedA = ctrl.approvePlan(
+      { planId: planA.card.planId, revision: 1, maxCalls: planA.card.budget.maxCalls },
+      owner
+    );
+    assert.equal(approvedA.ok, true, JSON.stringify(approvedA));
+    const deltaA = ctrl.stageDeltaCard({
+      delta: { addedPaths: ['src/c.js'], addedCalls: 1 },
+      serialOrder: [{ taskId: 't1' }],
+      reason: '计划 A 的扩权',
+      recompute: recomputeA,
+    });
+    assert.equal(deltaA.ok, true, JSON.stringify(deltaA));
+    assert.equal(deltaA.deltaCard.planId, planA.card.planId);
+
+    // 换计划 B：旧差额卡立刻被标失效（卡不删，留审计）
+    const planB = ctrl.proposePlan({ goal: '计划 B', tasks: [{ taskId: 't1' }] });
+    assert.equal(planB.ok, true, JSON.stringify(planB));
+    const staged = ctrl.getState().pendingDeltaCard;
+    assert.ok(staged && staged.invalidated, '计划被替换后旧差额卡必须盖失效标记');
+    assert.equal(staged.invalidated.reason, 'PLAN_REPLACED');
+    assert.equal(staged.invalidated.currentPlanId, planB.card.planId);
+
+    const staleOnNewPending = ctrl.approveDelta({ deltaId: deltaA.deltaCard.deltaId, revision: 1 }, owner);
+    assert.equal(staleOnNewPending.ok, false, '旧计划的差额不能批进新计划');
+    assert.equal(staleOnNewPending.code, 'STALE_DELTA');
+    assert.equal(staleOnNewPending.cardPlanId, planA.card.planId);
+    assert.equal(staleOnNewPending.currentPlanRevision, 1);
+
+    const approvedB = ctrl.approvePlan(
+      { planId: planB.card.planId, revision: 1, maxCalls: planB.card.budget.maxCalls },
+      owner
+    );
+    assert.equal(approvedB.ok, true, JSON.stringify(approvedB));
+    const stateB = ctrl.getState();
+    assert.equal(stateB.approvedPlanCard.planId, planB.card.planId);
+    assert.equal(stateB.approvedPlanCard.revision, 1, '旧差额卡不得推进新计划的修订号');
+    assert.equal(stateB.approvedPlanCard.approvedDelta, undefined, '旧差额不得记进新计划的账本');
+
+    const staleOnNewApproved = ctrl.approveDelta({ deltaId: deltaA.deltaCard.deltaId, revision: 1 }, owner);
+    assert.equal(staleOnNewApproved.ok, false);
+    assert.equal(staleOnNewApproved.code, 'STALE_DELTA', 'planId 对不上就必须 STALE_DELTA，不是 STALE_REVISION');
+
+    // 按当前计划重新暂存 → 仍可正常批准
+    const deltaB = ctrl.stageDeltaCard({
+      delta: { addedPaths: ['src/c.js'], addedCalls: 1 },
+      serialOrder: [{ taskId: 't1' }],
+      reason: '计划 B 的扩权',
+      recompute: recomputeA,
+    });
+    assert.equal(deltaB.ok, true, JSON.stringify(deltaB));
+    assert.equal(deltaB.deltaCard.planId, planB.card.planId);
+    const approvedDeltaB = ctrl.approveDelta({ deltaId: deltaB.deltaCard.deltaId, revision: 1 }, owner);
+    assert.equal(approvedDeltaB.ok, true, JSON.stringify(approvedDeltaB));
+    assert.equal(ctrl.getState().approvedPlanCard.revision, 2);
+  });
+
+  // ── 5.7 R11-GF4 回归：迟到回放全量重验 + 在途结案不误伤 ────────────
+  // 绑定代次与模式版本必须能在用例中途变化（模拟换绑 / 切模式），所以这里不用固定值的 helper。
+  function makeGf4Controller(dir, { sensitiveOps = [] } = {}) {
+    const fix = makeValidAdmissionFixture(dir);
+    const live = { bindingEpoch: 1, mode: 'auto', modeRevision: 0 };
+    const ctrl = roleRun.createRoleSplitController({
+      spaceId: 'sp-gf4',
+      getBinding: () => ({ spaceId: 'sp-gf4', folderId: 'fld-gf4', bindingEpoch: live.bindingEpoch, realPath: dir }),
+      isAutonomyV2Enabled: () => true,
+      getMemberMode: () => ({ mode: live.mode, modeRevision: live.modeRevision }),
+      getAdmissionConfig: () => ({
+        recordPath: fix.recordPath,
+        registryPath: fix.registryPath,
+        acceptanceManifest: fix.acceptanceManifest,
+        installedAdapters: fix.installedAdapters,
+        requiredAdapters: fix.requiredAdapters,
+      }),
+      dataDir: path.join(dir, 'data'),
+    });
+    return { ctrl, live, sensitiveOps };
+  }
+
+  function prepareGf4Merge(ctrl, overrides = {}) {
+    const owner = { role: 'owner', id: 'owner' };
+    const plan = ctrl.proposePlan({ goal: 'GF4 合并', tasks: [{ taskId: 't1', writes: ['src/a.js'] }] });
+    assert.equal(plan.ok, true, JSON.stringify(plan));
+    const approvedPlan = ctrl.approvePlan(
+      { planId: plan.card.planId, revision: 1, maxCalls: plan.card.budget.maxCalls },
+      owner
+    );
+    assert.equal(approvedPlan.ok, true, JSON.stringify(approvedPlan));
+    const baseline = roleIntegration.sha256Text('gf4-baseline');
+    const finalHash = roleIntegration.sha256Text('gf4-final');
+    const staged = ctrl.stageMergeCard({
+      mergeCardId: 'mc-gf4',
+      mergeCardVersion: 1,
+      baselineTreeHash: baseline,
+      finalTreeHash: finalHash,
+      ops: [{ op: 'add', relPath: 'src/a.js', beforeHash: null, afterHash: roleIntegration.sha256Text('a') }],
+      ...overrides,
+    });
+    assert.equal(staged.ok, true, JSON.stringify(staged));
+    return { owner, card: staged.mergeCard, baseline, finalHash };
+  }
+
+  await test('GF4 P2-1 迟到回放必须全量重验：敏感项/绑定代次/模式版本任一不符都不发回执', async () => {
+    const dir = makeTemp('r11gf4-replay-');
+    const { ctrl, live } = makeGf4Controller(dir);
+    const { owner, card, finalHash } = prepareGf4Merge(ctrl, { sensitiveOps: [{ id: 'op-1' }] });
+    let applyCalls = 0;
+    const apply = async () => {
+      applyCalls += 1;
+      return { ok: true, published: true, receipt: { receiptId: 'rcpt-gf4', treeHash: finalHash } };
+    };
+    const base = { mergeCardId: card.mergeCardId, mergeCardVersion: card.mergeCardVersion };
+
+    const first = await ctrl.approveMerge({ ...base, approvedSensitiveOps: ['op-1'] }, owner, apply);
+    assert.equal(first.ok, true, JSON.stringify(first));
+    assert.notEqual(first.replay, true, '首次确认不能被当成回放');
+    assert.equal(applyCalls, 1);
+
+    // ① 少批：敏感项没批齐就不能回放（旧实现照样发原回执）
+    const noOps = await ctrl.approveMerge({ ...base, approvedSensitiveOps: [] }, owner, apply);
+    assert.equal(noOps.ok, false);
+    assert.equal(noOps.code, 'SENSITIVE_OP_UNAPPROVED');
+    // ② 多批：批准集合与原确认不一致也不算原确认
+    const extraOps = await ctrl.approveMerge({ ...base, approvedSensitiveOps: ['op-1', 'op-2'] }, owner, apply);
+    assert.equal(extraOps.ok, false);
+    assert.equal(extraOps.code, 'SENSITIVE_OP_UNAPPROVED');
+    // ③ 换键
+    const wrongOps = await ctrl.approveMerge({ ...base, approvedSensitiveOps: ['op-9'] }, owner, apply);
+    assert.equal(wrongOps.ok, false);
+    assert.equal(wrongOps.code, 'SENSITIVE_OP_UNAPPROVED');
+    assert.equal(applyCalls, 1, '被拒的回放绝不能再触发发布');
+
+    // 原确认逐项一致 → 才回放原回执
+    const replay = await ctrl.approveMerge({ ...base, approvedSensitiveOps: ['op-1'] }, owner, apply);
+    assert.equal(replay.ok, true, JSON.stringify(replay));
+    assert.equal(replay.duplicate, true);
+    assert.equal(replay.replay, true);
+    assert.equal(replay.receipt.receiptId, 'rcpt-gf4');
+    assert.equal(applyCalls, 1, '回放不得二次发布');
+
+    // 换绑：绑定代次一变，缓存里的回执立刻作废
+    live.bindingEpoch = 2;
+    const rebind = await ctrl.approveMerge({ ...base, approvedSensitiveOps: ['op-1'] }, owner, apply);
+    assert.equal(rebind.ok, false);
+    assert.equal(rebind.code, 'STALE_CONTEXT');
+    assert.equal(rebind.cachedBindingEpoch, 1);
+    assert.equal(rebind.currentBindingEpoch, 2);
+
+    // 切模式：模式版本一变同样作废
+    live.bindingEpoch = 1;
+    live.modeRevision = 1;
+    const remode = await ctrl.approveMerge({ ...base, approvedSensitiveOps: ['op-1'] }, owner, apply);
+    assert.equal(remode.ok, false);
+    assert.equal(remode.code, 'STALE_REVISION');
+    assert.equal(remode.cachedModeRevision, 0);
+    assert.equal(remode.currentModeRevision, 1);
+
+    // 复原后仍可回放：证明前面拒的是「条件不符」，不是「一律拒」
+    live.modeRevision = 0;
+    const again = await ctrl.approveMerge({ ...base, approvedSensitiveOps: ['op-1'] }, owner, apply);
+    assert.equal(again.ok, true, JSON.stringify(again));
+    assert.equal(again.duplicate, true);
+    assert.equal(applyCalls, 1);
+  });
+
+  await test('GF4 P2-2 在途结案不许误伤：发布期间换上的新卡不被清、旧卡缓存不复活', async () => {
+    const dir = makeTemp('r11gf4-inflight-');
+    const { ctrl } = makeGf4Controller(dir);
+    const { owner, card, baseline, finalHash } = prepareGf4Merge(ctrl);
+    let applyCalls = 0;
+
+    const inFlight = ctrl.approveMerge(
+      { mergeCardId: card.mergeCardId, mergeCardVersion: card.mergeCardVersion, approvedSensitiveOps: [] },
+      owner,
+      async () => {
+        applyCalls += 1;
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        return { ok: true, published: true, receipt: { receiptId: 'rcpt-gf4-inflight', treeHash: finalHash } };
+      }
+    );
+    await new Promise((resolve) => setTimeout(resolve, 5));
+
+    // 恰在宿主发布在途时，另一窗暂存了新卡 B
+    const stagedB = ctrl.stageMergeCard({
+      mergeCardId: 'mc-gf4-b',
+      mergeCardVersion: 1,
+      baselineTreeHash: baseline,
+      finalTreeHash: finalHash,
+      ops: [{ op: 'add', relPath: 'src/b.js', beforeHash: null, afterHash: roleIntegration.sha256Text('b') }],
+    });
+    assert.equal(stagedB.ok, true, JSON.stringify(stagedB));
+
+    const first = await inFlight;
+    assert.equal(first.ok, true, JSON.stringify(first));
+    assert.equal(applyCalls, 1);
+
+    const state = ctrl.getState();
+    assert.ok(state.pendingMergeCard, '在途完成的旧卡不能把新卡 B 清成 null');
+    assert.equal(state.pendingMergeCard.mergeCardId, 'mc-gf4-b');
+    assert.equal(state.lastPublishState.settled, false);
+    assert.equal(state.lastPublishState.settlementSkippedReason, 'PENDING_CARD_REPLACED');
+
+    // 旧卡迟到的回放走首次路径：STALE_REVISION，且绝不触发发布
+    const replayA = await ctrl.approveMerge(
+      { mergeCardId: card.mergeCardId, mergeCardVersion: card.mergeCardVersion, approvedSensitiveOps: [] },
+      owner,
+      async () => { applyCalls += 1; return { ok: true, published: true }; }
+    );
+    assert.equal(replayA.ok, false);
+    assert.equal(replayA.code, 'STALE_REVISION');
+    assert.equal(applyCalls, 1);
+
+    // B 照常可批、发布后自己结案
+    const bRes = await ctrl.approveMerge(
+      { mergeCardId: 'mc-gf4-b', mergeCardVersion: 1, approvedSensitiveOps: [] },
+      owner,
+      async () => ({ ok: true, published: true, receipt: { receiptId: 'rcpt-gf4-b', treeHash: finalHash } })
+    );
+    assert.equal(bRes.ok, true, JSON.stringify(bRes));
+    assert.equal(ctrl.getState().pendingMergeCard, null);
+    assert.equal(ctrl.getState().lastPublishState.settled, true);
+  });
+
+  await test('GF4 P2-2 模式变更后在途发布结案不重建缓存：迟到的成功回执不再回放', async () => {
+    const dir = makeTemp('r11gf4-mode-');
+    const { ctrl, live } = makeGf4Controller(dir);
+    const { owner, card, finalHash } = prepareGf4Merge(ctrl, { sensitiveOps: [{ id: 'op-1' }] });
+    let applyCalls = 0;
+
+    const inFlight = ctrl.approveMerge(
+      { mergeCardId: card.mergeCardId, mergeCardVersion: card.mergeCardVersion, approvedSensitiveOps: ['op-1'] },
+      owner,
+      async () => {
+        applyCalls += 1;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        return { ok: true, published: true, receipt: { receiptId: 'rcpt-gf4-mode', treeHash: finalHash } };
+      }
+    );
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    // 发布在途时切了协作模式：宿主把整批待批卡作废
+    live.modeRevision = 1;
+    ctrl.invalidatePendingOnModeChange('auto', 1);
+
+    const res = await inFlight;
+    assert.equal(res.ok, true, '已经发出的成功回执照常返回');
+    assert.equal(applyCalls, 1);
+
+    const state = ctrl.getState();
+    assert.equal(state.pendingMergeCard, null, '模式变更已作废整批卡');
+    assert.equal(state.lastPublishState.settled, false);
+    assert.equal(state.lastPublishState.settlementSkippedReason, 'BINDING_OR_MODE_CHANGED');
+
+    // 无缓存 → 迟到回放必须 STALE_REVISION，不能让已作废的回执复活
+    const replay = await ctrl.approveMerge(
+      { mergeCardId: card.mergeCardId, mergeCardVersion: card.mergeCardVersion, approvedSensitiveOps: ['op-1'] },
+      owner,
+      async () => { applyCalls += 1; return { ok: true, published: true }; }
+    );
+    assert.equal(replay.ok, false);
+    assert.equal(replay.code, 'STALE_REVISION');
+    assert.equal(applyCalls, 1);
+  });
+
   // ── 6. 架构原文五条必抓变异 ──────────────────────────────────────
   // M1: 开关关或记录失配仍派工
   const m1Probe = (mod) => {
@@ -1857,7 +2252,555 @@ async function runRoleRunTests(test) {
     return res.releaseEligible === true;
   };
 
-  await test('架构必抓变异（五条 + R11-GF 三条 + R11-GF2 四条：卡面不显示上限/切 TZ 判死/只验实装/证据步数覆盖/差额无复算）全部被捕获，且真实实现自检全拦截', async () => {
+  // M13（R11-GF3 ①）：负责人窗父容器不显示分工卡。变异对象是 leader.html 的显示条件本身；
+  // 这里做静态判据，真机可见性与真实点击由 Electron 集成用例（test/integration.js）独立计数。
+  const m13Probe = (leaderHtml) => {
+    if (typeof leaderHtml !== 'string' || !leaderHtml) return true;
+    const hasShowBranch = /hasAutonomyCard\s*\|\|\s*hasRoleSplitCard/.test(leaderHtml);
+    const hasRevealFn = /function\s+revealRoleSplitOnlyPanel\s*\(/.test(leaderHtml);
+    const hasRevealCall = /revealRoleSplitOnlyPanel\(\)\s*;/.test(leaderHtml);
+    return !(hasShowBranch && hasRevealFn && hasRevealCall);
+  };
+
+  // M14（R11-GF3 ②）：批差额不查 planId / 修订号（旧卡能批进新计划）
+  const m14Probe = (mod) => {
+    const dir = makeTemp('r11gf3-m14-');
+    const fix = makeValidAdmissionFixture(dir);
+    const ctrl = mod.createRoleSplitController({
+      spaceId: 'sp-m14',
+      getBinding: () => ({ spaceId: 'sp-m14', folderId: 'fld-m14', bindingEpoch: 1, realPath: dir }),
+      isAutonomyV2Enabled: () => true,
+      getMemberMode: () => ({ mode: 'auto', modeRevision: 0 }),
+      getAdmissionConfig: () => ({
+        recordPath: fix.recordPath,
+        registryPath: fix.registryPath,
+        acceptanceManifest: fix.acceptanceManifest,
+        installedAdapters: fix.installedAdapters,
+        requiredAdapters: fix.requiredAdapters,
+      }),
+      dataDir: path.join(dir, 'data'),
+    });
+    const owner = { role: 'owner', id: 'owner' };
+    const planA = ctrl.proposePlan({ goal: 'm14-A', tasks: [{ taskId: 't1' }, { taskId: 't2' }] });
+    if (!planA.ok) return false;
+    if (!ctrl.approvePlan({ planId: planA.card.planId, revision: 1, maxCalls: planA.card.budget.maxCalls }, owner).ok) return false;
+    const recompute = { delta: { addedPaths: ['src/c.js'], addedContracts: [], addedCalls: 1 }, serialOrder: [{ taskId: 't1' }] };
+    const delta = ctrl.stageDeltaCard({
+      delta: { addedPaths: ['src/c.js'], addedCalls: 1 },
+      serialOrder: [{ taskId: 't1' }],
+      recompute,
+    });
+    if (!delta.ok) return false;
+    const planB = ctrl.proposePlan({ goal: 'm14-B', tasks: [{ taskId: 't1' }] });
+    if (!planB.ok) return false;
+    if (!ctrl.approvePlan({ planId: planB.card.planId, revision: 1, maxCalls: planB.card.budget.maxCalls }, owner).ok) return false;
+    const res = ctrl.approveDelta({ deltaId: delta.deltaCard.deltaId, revision: 1 }, owner);
+    return Boolean(res && res.ok === true);
+  };
+
+  // M15（R11-GF3 ③）：不存在的日期不回验（Feb 31 被 Date.UTC 悄悄进位后当有效时刻）
+  const m15Probe = (procTimeMod) => procTimeMod.parseProcStartTime('Sat Feb 31 10:15:42 2026') !== null;
+
+  // M16（R11-GF3 ④）：tasks:null 被当缺省（凭空放出一张零任务分工卡）
+  const m16Probe = (mod) => {
+    const dir = makeTemp('r11gf3-m16-');
+    const fix = makeValidAdmissionFixture(dir);
+    const ctrl = mod.createRoleSplitController({
+      spaceId: 'sp-m16',
+      getBinding: () => ({ spaceId: 'sp-m16', folderId: 'fld-m16', bindingEpoch: 1, realPath: dir }),
+      isAutonomyV2Enabled: () => true,
+      getMemberMode: () => ({ mode: 'auto', modeRevision: 0 }),
+      getAdmissionConfig: () => ({
+        recordPath: fix.recordPath,
+        registryPath: fix.registryPath,
+        acceptanceManifest: fix.acceptanceManifest,
+        installedAdapters: fix.installedAdapters,
+        requiredAdapters: fix.requiredAdapters,
+      }),
+      dataDir: path.join(dir, 'data'),
+    });
+    const res = ctrl.proposePlan({ goal: 'm16', tasks: null });
+    return Boolean(res && res.ok === true);
+  };
+
+  // R11-GF4 变异探针的公共夹具：可变的绑定代次/模式版本 + 一张已暂存的合并卡。
+  // R11-I2 ①：带宿主分级证据源的计划控制器夹具。evidenceRef.value 由用例改写，
+  // 用来验证「证据缺失 / 未放行 / 证据跑错卡」三条路径都不写已批状态、不占运行槽。
+  function makeI2GateRig(mod, spaceId, dir, evidenceRef) {
+    const fix = makeValidAdmissionFixture(dir);
+    const ctrl = mod.createRoleSplitController({
+      spaceId,
+      getBinding: () => ({ spaceId, folderId: `fld-${spaceId}`, bindingEpoch: 1, realPath: dir }),
+      isAutonomyV2Enabled: () => true,
+      getMemberMode: () => ({ mode: 'auto', modeRevision: 0 }),
+      getAdmissionConfig: () => ({
+        recordPath: fix.recordPath,
+        registryPath: fix.registryPath,
+        acceptanceManifest: fix.acceptanceManifest,
+        installedAdapters: fix.installedAdapters,
+        requiredAdapters: fix.requiredAdapters,
+      }),
+      getDispatchEvidence: () => evidenceRef.value,
+      dataDir: path.join(dir, 'data'),
+    });
+    const owner = { role: 'owner', id: 'owner' };
+    const proposed = ctrl.proposePlan({ goal: spaceId, tasks: [{ taskId: 't1', writes: ['src/a.js'] }] });
+    if (!proposed || !proposed.ok) return null;
+    return {
+      ctrl,
+      dir,
+      owner,
+      proposed,
+      approve: () => ctrl.approvePlan(
+        { planId: proposed.card.planId, revision: 1, maxCalls: proposed.card.budget.maxCalls },
+        owner
+      ),
+    };
+  }
+
+  await test('R11-I2 ② 敏感项唯一严格入口：对象/混合/空白/额外/缺项在首次与迟到两时点全拒，合法字符串清单只发布一次', async () => {
+    const dir = makeTemp('r11i2-approve-');
+    const { ctrl } = makeGf4Controller(dir);
+    const { owner, card, finalHash } = prepareGf4Merge(ctrl, { sensitiveOps: [{ id: 'op-1' }, { id: 'op-2' }] });
+    let applyCalls = 0;
+    const apply = async () => {
+      applyCalls += 1;
+      return { ok: true, receipt: { receiptId: 'rcpt-i2', treeHash: finalHash } };
+    };
+    const badInputs = [
+      { label: '对象转键', ops: [{ id: 'op-1' }, { id: 'op-2' }] },
+      { label: '混合类型', ops: ['op-1', { id: 'op-2' }] },
+      { label: '空白串', ops: ['op-1', '   '] },
+      { label: '额外项', ops: ['op-1', 'op-2', 'op-3'] },
+      { label: '缺项', ops: ['op-1'] },
+      { label: '空数组', ops: [] },
+      { label: '非数组字符串', ops: 'op-1' },
+      { label: 'null', ops: null },
+    ];
+
+    // 首次时点：全部拒绝，且一次 apply 都不跑、待批卡原样留着。
+    for (const item of badInputs) {
+      const res = await ctrl.approveMerge(
+        { mergeCardId: card.mergeCardId, mergeCardVersion: 1, approvedSensitiveOps: item.ops },
+        owner,
+        apply
+      );
+      assert.equal(res.ok, false, `首次·${item.label} 必须被拒：${JSON.stringify(res)}`);
+      assert.equal(res.code, 'SENSITIVE_OP_UNAPPROVED', `首次·${item.label} 拒绝码不对：${JSON.stringify(res)}`);
+    }
+    assert.equal(applyCalls, 0);
+    assert.equal(ctrl.getState().pendingMergeCard.mergeCardId, card.mergeCardId, '拒批后待批卡必须原样留着');
+
+    // 首次成功时点：乱序 + 重复的字符串清单合法，排序后的键集合进回执，只发布一次。
+    const okRes = await ctrl.approveMerge(
+      { mergeCardId: card.mergeCardId, mergeCardVersion: 1, approvedSensitiveOps: ['op-2', 'op-1', 'op-1'] },
+      owner,
+      apply
+    );
+    assert.equal(okRes.ok, true, JSON.stringify(okRes));
+    assert.equal(okRes.published, true);
+    assert.equal(applyCalls, 1);
+    assert.equal(ctrl.getState().pendingMergeCard, null);
+
+    // 迟到回放时点：同一批非法输入照样全拒（回放不许把对象 id/path 转成键）。
+    for (const item of badInputs) {
+      const res = await ctrl.approveMerge(
+        { mergeCardId: card.mergeCardId, mergeCardVersion: 1, approvedSensitiveOps: item.ops },
+        owner,
+        apply
+      );
+      assert.equal(res.ok, false, `回放·${item.label} 必须被拒：${JSON.stringify(res)}`);
+      assert.equal(res.code, 'SENSITIVE_OP_UNAPPROVED', `回放·${item.label} 拒绝码不对：${JSON.stringify(res)}`);
+      assert.equal(res.replay, true, `回放·${item.label} 必须标记 replay`);
+    }
+    const replay = await ctrl.approveMerge(
+      { mergeCardId: card.mergeCardId, mergeCardVersion: 1, approvedSensitiveOps: ['op-1', 'op-2'] },
+      owner,
+      apply
+    );
+    assert.equal(replay.ok, true, JSON.stringify(replay));
+    assert.equal(replay.replay, true);
+    assert.equal(replay.receipt.receiptId, 'rcpt-i2');
+    assert.equal(applyCalls, 1, '回放不许再执行 apply');
+
+    // 解析器本身：输出排序键集合；无敏感项时缺省等价空数组；带空白的值不裁剪。
+    assert.deepEqual(
+      roleRun.parseApprovedSensitiveOps(['op-2', 'op-1', 'op-1'], [{ id: 'op-1' }, { id: 'op-2' }]).approvedSensitiveOps,
+      ['op-1', 'op-2']
+    );
+    assert.equal(roleRun.parseApprovedSensitiveOps(undefined, []).ok, true);
+    assert.equal(roleRun.parseApprovedSensitiveOps(undefined, [{ id: 'op-1' }]).ok, false);
+    assert.equal(roleRun.parseApprovedSensitiveOps([' op-1 '], [{ id: 'op-1' }]).ok, false, '带空白的值不裁剪，按缺项拒');
+  });
+
+  await test('R11-I2 ③ 结案只归发布赢家：并发第二窗的 duplicate 成功只回原回执，不覆写审计/回放缓存/待批位', async () => {
+    const dir = makeTemp('r11i2-settle-');
+    const { ctrl } = makeGf4Controller(dir);
+    const { owner, card, finalHash } = prepareGf4Merge(ctrl);
+    let applyCalls = 0;
+    const slowApply = async () => {
+      applyCalls += 1;
+      await new Promise((r) => setTimeout(r, 30));
+      return { ok: true, receipt: { receiptId: 'rcpt-winner', treeHash: finalHash } };
+    };
+    const fastApply = async () => {
+      applyCalls += 1;
+      return { ok: true, receipt: { receiptId: 'rcpt-loser', treeHash: finalHash } };
+    };
+    const [a, b] = await Promise.all([
+      ctrl.approveMerge({ mergeCardId: card.mergeCardId, mergeCardVersion: 1, approvedSensitiveOps: [] }, owner, slowApply),
+      (async () => {
+        await new Promise((r) => setTimeout(r, 5));
+        return ctrl.approveMerge({ mergeCardId: card.mergeCardId, mergeCardVersion: 1, approvedSensitiveOps: [] }, owner, fastApply);
+      })(),
+    ]);
+    assert.equal(applyCalls, 1, '同一次发布只允许跑一次 apply');
+    const winner = [a, b].find((r) => r && r.published === true);
+    const loser = [a, b].find((r) => r && r.ok === true && r.published === false && r.duplicate === true);
+    assert.ok(winner, `必须有一个发布赢家：${JSON.stringify({ a, b })}`);
+    assert.ok(loser, `必须有一个重复成功窗：${JSON.stringify({ a, b })}`);
+    assert.equal(loser.receipt.receiptId, 'rcpt-winner', '重复窗必须拿到赢家回执');
+    assert.equal(loser.settlementKey, undefined, '重复窗不许带回结案键');
+
+    const state = ctrl.getState();
+    assert.equal(state.lastPublishState.published, true, '审计不许被重复窗的 published:false 冲掉');
+    assert.equal(state.lastPublishState.duplicate, false);
+    assert.equal(state.lastPublishState.receipt.receiptId, 'rcpt-winner');
+    assert.equal(state.lastPublishState.settled, true);
+    assert.equal(state.lastPublishState.settlementSkippedReason, null);
+    assert.equal(state.lastPublishState.settledBy, 'publish_winner');
+    assert.equal(state.pendingMergeCard, null);
+
+    // 回放缓存记的是赢家发布号：迟到请求回放同一份回执，且不再执行 apply。
+    const replay = await ctrl.approveMerge(
+      { mergeCardId: card.mergeCardId, mergeCardVersion: 1, approvedSensitiveOps: [] },
+      owner,
+      () => { throw new Error('回放不许再执行 apply'); }
+    );
+    assert.equal(replay.ok, true, JSON.stringify(replay));
+    assert.equal(replay.receipt.receiptId, 'rcpt-winner');
+    assert.equal(applyCalls, 1);
+  });
+
+  await test('R11-I2 ① 计划批准：证据缺失/未放行/证据跑卡一律 CLASSIFICATION_INCOMPLETE 不写已批状态；一版计划只认领一次运行', async () => {
+    const dir = makeTemp('r11i2-claim-');
+    const evidenceRef = { value: null };
+    const rig = makeI2GateRig(roleRun, 'sp-i2', dir, evidenceRef);
+    assert.ok(rig, '计划控制器夹具必须可用');
+    const planId = rig.proposed.card.planId;
+
+    // 证据缺失 / 结论 false / 证据绑到别的卡 / 证据读取抛错 —— 都不许写已批状态、不占运行槽。
+    const noEvidence = rig.approve();
+    assert.equal(noEvidence.ok, false, JSON.stringify(noEvidence));
+    assert.equal(noEvidence.code, 'CLASSIFICATION_INCOMPLETE');
+    assert.equal(noEvidence.reason, 'EVIDENCE_UNAVAILABLE');
+
+    evidenceRef.value = { spaceId: 'sp-i2', planId, revision: 1, bindingEpoch: 1, modeRevision: 0, dispatchAllowed: false, needsCompletion: true };
+    const blocked = rig.approve();
+    assert.equal(blocked.ok, false, JSON.stringify(blocked));
+    assert.equal(blocked.code, 'CLASSIFICATION_INCOMPLETE');
+    assert.equal(blocked.reason, 'DISPATCH_NOT_ALLOWED');
+    assert.equal(blocked.dispatchAllowed, false);
+    assert.equal(blocked.needsCompletion, true);
+
+    evidenceRef.value = { spaceId: 'sp-i2', planId: 'rsplan-other', revision: 1, bindingEpoch: 1, modeRevision: 0, dispatchAllowed: true };
+    const stray = rig.approve();
+    assert.equal(stray.ok, false, JSON.stringify(stray));
+    assert.equal(stray.code, 'CLASSIFICATION_INCOMPLETE');
+    assert.equal(stray.reason, 'EVIDENCE_SCOPE_MISMATCH');
+    assert.deepEqual(stray.mismatchedFields, ['planId']);
+
+    evidenceRef.value = { spaceId: 'sp-i2', planId, revision: 1, bindingEpoch: 2, modeRevision: 0, dispatchAllowed: true };
+    const wrongBinding = rig.approve();
+    assert.equal(wrongBinding.reason, 'EVIDENCE_SCOPE_MISMATCH');
+    assert.deepEqual(wrongBinding.mismatchedFields, ['bindingEpoch']);
+
+    let state = rig.ctrl.getState();
+    assert.equal(state.approvedPlanCard, null, '门没开就不许写已批状态');
+    assert.equal(state.pendingPlanCard.planId, planId, '待批卡必须原样留着');
+    assert.deepEqual(state.planRuns, [], '门没开就不许占运行槽');
+    assert.equal(state.planRun, null);
+
+    // 结论放行 → 认领成功，卡上带 claim 与证据来源，运行台账只有一条。
+    evidenceRef.value = { spaceId: 'sp-i2', planId, revision: 1, bindingEpoch: 1, modeRevision: 0, dispatchAllowed: true, tier: 'role_split', needsCompletion: false };
+    const first = rig.approve();
+    assert.equal(first.ok, true, JSON.stringify(first));
+    assert.equal(first.claimState, 'claimed');
+    assert.match(first.claimId, /^rsclaim-/);
+    state = rig.ctrl.getState();
+    assert.equal(state.planRuns.length, 1, JSON.stringify(state.planRuns));
+    assert.equal(state.planRuns[0].state, 'claimed');
+    assert.equal(state.planRuns[0].claimKey, first.claimKey);
+    assert.equal(state.approvedPlanCard.claim.claimId, first.claimId);
+    assert.equal(state.approvedPlanCard.dispatchEvidence.source, 'host');
+    assert.equal(state.approvedPlanCard.dispatchEvidence.dispatchAllowed, true);
+
+    // 第二次点击同一张卡：STALE_REVISION + duplicate + 原 claimId，绝不新建第二条运行槽。
+    const second = rig.approve();
+    assert.equal(second.ok, false, JSON.stringify(second));
+    assert.equal(second.code, 'STALE_REVISION');
+    assert.equal(second.duplicate, true);
+    assert.equal(second.claimId, first.claimId);
+    assert.equal(second.runStarted, false);
+    assert.equal(rig.ctrl.getState().planRuns.length, 1, '第二次点击不许再认领一条运行');
+
+    // 宿主启动写手：第一次推到 dispatched，第二次只报「已派发」，绝不二次启动。
+    const dispatched = rig.ctrl.markPlanDispatched({ planId, revision: 1, claimId: first.claimId });
+    assert.equal(dispatched.ok, true, JSON.stringify(dispatched));
+    assert.equal(dispatched.dispatched, true);
+    assert.equal(dispatched.claimKey, first.claimKey);
+    const again = rig.ctrl.markPlanDispatched({ planId, revision: 1, claimId: first.claimId });
+    assert.equal(again.ok, false, JSON.stringify(again));
+    assert.equal(again.code, 'STALE_REVISION');
+    assert.equal(again.duplicate, true);
+    assert.equal(again.runStarted, true);
+    assert.equal(rig.ctrl.getState().planRuns[0].state, 'dispatched');
+    assert.equal(
+      rig.ctrl.markPlanDispatched({ planId, revision: 1, claimId: 'rsclaim-nope' }).ok,
+      false,
+      '伪造 claimId 不许启动写手'
+    );
+
+    // 新建计划不复活旧运行：重新提案后旧 planId/revision 依旧 STALE_REVISION，台账仍只有一条 dispatched。
+    const reProposed = rig.ctrl.proposePlan({ goal: 'I2 二次提案', tasks: [{ taskId: 't1', writes: ['src/a.js'] }] });
+    assert.equal(reProposed.ok, true, JSON.stringify(reProposed));
+    const stale = rig.ctrl.approvePlan({ planId, revision: 1, maxCalls: rig.proposed.card.budget.maxCalls }, rig.owner);
+    assert.equal(stale.ok, false, JSON.stringify(stale));
+    assert.equal(stale.code, 'STALE_REVISION');
+    state = rig.ctrl.getState();
+    assert.equal(state.planRuns.length, 1, '旧运行槽不许被新提案复活或复制');
+    assert.equal(state.planRuns[0].state, 'dispatched');
+
+    // 模式变更把卡作废：运行台账仍留档（已派发的运行不能因作废被遗忘），旧卡不再可批。
+    rig.ctrl.invalidatePendingOnModeChange('BINDING_OR_MODE_CHANGED');
+    state = rig.ctrl.getState();
+    assert.equal(state.pendingPlanCard, null);
+    assert.equal(state.planRuns.length, 1);
+    const afterInvalidate = rig.approve();
+    assert.equal(afterInvalidate.ok, false);
+    assert.equal(afterInvalidate.code, 'STALE_REVISION');
+  });
+
+  // R11-I2 变异探针：每条探针返回 true = 变异体复现了 bug（即被测断言能抓住它）。
+  const i2m20Probe = async (mod) => {
+    const rig = makeMutantMergeRig(mod, { spaceId: 'i2m20', dir: makeTemp('r11i2-m20-'), sensitiveOps: [{ id: 'op-1' }] });
+    if (!rig) return false;
+    const first = await rig.ctrl.approveMerge(
+      { mergeCardId: rig.cardId, mergeCardVersion: 1, approvedSensitiveOps: ['op-1'] },
+      rig.owner,
+      rig.apply
+    );
+    if (!first || !first.ok) return false;
+    const leak = await rig.ctrl.approveMerge(
+      { mergeCardId: rig.cardId, mergeCardVersion: 1, approvedSensitiveOps: [{ id: 'op-1' }] },
+      rig.owner,
+      rig.apply
+    );
+    return Boolean(leak && leak.ok === true && leak.replay === true);
+  };
+
+  const i2m21Probe = async (mod) => {
+    const rig = makeMutantMergeRig(mod, { spaceId: 'i2m21', dir: makeTemp('r11i2-m21-') });
+    if (!rig) return false;
+    let calls = 0;
+    const slowApply = async () => {
+      calls += 1;
+      await new Promise((r) => setTimeout(r, 30));
+      return { ok: true, receipt: { receiptId: 'rcpt-win', treeHash: rig.finalHash } };
+    };
+    const fastApply = async () => {
+      calls += 1;
+      return { ok: true, receipt: { receiptId: 'rcpt-lose', treeHash: rig.finalHash } };
+    };
+    const [a, b] = await Promise.all([
+      rig.ctrl.approveMerge({ mergeCardId: rig.cardId, mergeCardVersion: 1, approvedSensitiveOps: [] }, rig.owner, slowApply),
+      (async () => {
+        await new Promise((r) => setTimeout(r, 5));
+        return rig.ctrl.approveMerge({ mergeCardId: rig.cardId, mergeCardVersion: 1, approvedSensitiveOps: [] }, rig.owner, fastApply);
+      })(),
+    ]);
+    assert.equal(calls, 1);
+    const winner = [a, b].find((r) => r && r.published === true);
+    if (!winner) return false;
+    const audit = rig.ctrl.getState().lastPublishState;
+    // 变异体：重复窗的 published:false 覆写了赢家结案审计。
+    return Boolean(audit && (audit.published === false || audit.duplicate === true));
+  };
+
+  const i2m22Probe = async (mod) => {
+    const rig = makeMutantMergeRig(mod, { spaceId: 'i2m22', dir: makeTemp('r11i2-m22-') });
+    if (!rig) return false;
+    const slowApply = () => new Promise((resolve) => setTimeout(
+      () => resolve({ ok: true, receipt: { receiptId: 'rcpt-a', treeHash: rig.finalHash } }),
+      40
+    ));
+    const pending = rig.ctrl.approveMerge(
+      { mergeCardId: rig.cardId, mergeCardVersion: 1, approvedSensitiveOps: [] },
+      rig.owner,
+      slowApply
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    const stagedB = rig.ctrl.stageMergeCard({
+      mergeCardId: 'mc-b',
+      mergeCardVersion: 1,
+      baselineTreeHash: rig.baseline,
+      finalTreeHash: roleIntegration.sha256Text('i2m22-b-final'),
+      ops: [{ op: 'add', relPath: 'src/b.js', beforeHash: null, afterHash: roleIntegration.sha256Text('b') }],
+    });
+    if (!stagedB || !stagedB.ok) return false;
+    const res = await pending;
+    if (!res || !res.ok) return false;
+    // 变异体：旧响应把发布期间换上的新卡 B 清掉了。
+    return rig.ctrl.getState().pendingMergeCard === null;
+  };
+
+  const i2m23Probe = async (mod) => {
+    const evidenceRef = { value: null };
+    const rig = makeI2GateRig(mod, 'i2m23', makeTemp('r11i2-m23-'), evidenceRef);
+    if (!rig) return false;
+    // 作用域五项齐全，只把结论设成不放行——这样探针只测 dispatchAllowed 闸门本身。
+    evidenceRef.value = {
+      spaceId: 'i2m23',
+      planId: rig.proposed.card.planId,
+      revision: 1,
+      bindingEpoch: 1,
+      modeRevision: 0,
+      dispatchAllowed: false,
+      needsCompletion: true,
+    };
+    const res = rig.approve();
+    // 变异体：dispatchAllowed !== true 也照批（写已批状态、占运行槽）。
+    return Boolean(res && res.ok === true);
+  };
+
+  await test('R11-I2 变异：回放把对象转键 / 重复成功覆写审计 / 旧响应清新卡 / 未放行也批计划 全部被捕获，真实实现全部拦住', async () => {
+    // 真实实现自检：四条探针都不许复现 bug。
+    assert.equal(await i2m20Probe(roleRun), false, '真实实现：回放不许把对象转键');
+    assert.equal(await i2m21Probe(roleRun), false, '真实实现：重复成功不许覆写结案审计');
+    assert.equal(await i2m22Probe(roleRun), false, '真实实现：旧响应不许清新卡');
+    assert.equal(await i2m23Probe(roleRun), false, '真实实现：未放行不许批计划');
+
+    // M20：回放把对象转键（退回宽容归一）
+    const mut20 = loadRoleRunMutant([
+      ['    const requestedOpsCheck = parseApprovedSensitiveOps(payload.approvedSensitiveOps, rec.sensitiveOps);\n    if (!requestedOpsCheck.ok) return { ...requestedOpsCheck, replay: true };\n    const requestedOps = requestedOpsCheck.approvedSensitiveOps;',
+       '    const requestedOps = normalizeMergeOpKeys(payload.approvedSensitiveOps); // 变异点：回放把对象转键'],
+    ]);
+    assert.equal(await i2m20Probe(mut20), true, 'M20（回放把对象转键）必须被捕获');
+
+    // M21：重复成功覆写审计（不区分赢家、重复窗照写结案状态）
+    const mut21 = loadRoleRunMutant([
+      ['    if (isPublishWinner && settledPublishKeys.has(publishSettlementKey)) {',
+       '    if (false) { // 变异点：重复成功也结案'],
+      ['    if (isPublishWinner) {\n      lastLockError = null;',
+       '    if (pubRes && pubRes.ok) {\n      lastLockError = null;'],
+      ['    } else if (pubRes && pubRes.ok) {\n      // R11-I2 ③（GF4R P3）：重复成功（另一窗已是赢家）只回原回执，一律不动结案审计、\n      // 回放缓存、待批位与 lastLockError——否则败者的 published:false 会把赢家的结案记录冲掉。\n      return pubRes;\n    } else if (pubRes) {',
+       '    } else if (pubRes) {'],
+    ]);
+    assert.equal(await i2m21Probe(mut21), true, 'M21（重复成功覆写审计）必须被捕获');
+
+    // M22：旧响应清新卡（结案不看当前待批卡与作用域）
+    const mut22 = loadRoleRunMutant([
+      ['      const settleHere = Boolean(stillCurrentCard && scopeUnchanged);',
+       '      const settleHere = true; // 变异点：旧响应清新卡'],
+    ]);
+    assert.equal(await i2m22Probe(mut22), true, 'M22（旧响应清新卡）必须被捕获');
+
+    // M23：未放行也批（dispatchAllowed 闸门被拆）
+    const mut23 = loadRoleRunMutant([
+      ["    if (evidence.dispatchAllowed !== true) return notAllowed(evidence, 'DISPATCH_NOT_ALLOWED');",
+       "    if (false) return notAllowed(evidence, 'DISPATCH_NOT_ALLOWED'); // 变异点：未放行也批"],
+    ]);
+    assert.equal(await i2m23Probe(mut23), true, 'M23（未放行也批计划）必须被捕获');
+  });
+
+  function makeMutantMergeRig(mod, { spaceId, dir, sensitiveOps = [] }) {
+    const fix = makeValidAdmissionFixture(dir);
+    const live = { bindingEpoch: 1, mode: 'auto', modeRevision: 0 };
+    const ctrl = mod.createRoleSplitController({
+      spaceId,
+      getBinding: () => ({ spaceId, folderId: `fld-${spaceId}`, bindingEpoch: live.bindingEpoch, realPath: dir }),
+      isAutonomyV2Enabled: () => true,
+      getMemberMode: () => ({ mode: live.mode, modeRevision: live.modeRevision }),
+      getAdmissionConfig: () => ({
+        recordPath: fix.recordPath,
+        registryPath: fix.registryPath,
+        acceptanceManifest: fix.acceptanceManifest,
+        installedAdapters: fix.installedAdapters,
+        requiredAdapters: fix.requiredAdapters,
+      }),
+      dataDir: path.join(dir, 'data'),
+    });
+    const owner = { role: 'owner', id: 'owner' };
+    const finalHash = roleIntegration.sha256Text(`${spaceId}-final`);
+    const baseline = roleIntegration.sha256Text(`${spaceId}-baseline`);
+    const plan = ctrl.proposePlan({ goal: spaceId, tasks: [{ taskId: 't1' }] });
+    if (!plan || !plan.ok) return null;
+    if (!ctrl.approvePlan({ planId: plan.card.planId, revision: 1, maxCalls: plan.card.budget.maxCalls }, owner).ok) return null;
+    const staged = ctrl.stageMergeCard({
+      mergeCardId: `mc-${spaceId}`,
+      mergeCardVersion: 1,
+      baselineTreeHash: baseline,
+      finalTreeHash: finalHash,
+      ops: [{ op: 'add', relPath: 'src/a.js', beforeHash: null, afterHash: roleIntegration.sha256Text('a') }],
+      ...(sensitiveOps.length > 0 ? { sensitiveOps } : {}),
+    });
+    if (!staged || !staged.ok) return null;
+    return {
+      ctrl,
+      live,
+      owner,
+      finalHash,
+      baseline,
+      cardId: `mc-${spaceId}`,
+      receiptId: `rcpt-${spaceId}`,
+      apply: async () => ({ ok: true, published: true, receipt: { receiptId: `rcpt-${spaceId}`, treeHash: finalHash } }),
+    };
+  }
+
+  // M17（R11-GF4 ①）：回放不验敏感项 —— 少批敏感项的迟到请求照样拿回原回执
+  const m17Probe = async (mod) => {
+    const rig = makeMutantMergeRig(mod, { spaceId: 'm17', dir: makeTemp('r11gf4-m17-'), sensitiveOps: [{ id: 'op-1' }] });
+    if (!rig) return false;
+    const first = await rig.ctrl.approveMerge({ mergeCardId: rig.cardId, mergeCardVersion: 1, approvedSensitiveOps: ['op-1'] }, rig.owner, rig.apply);
+    if (!first || !first.ok) return false;
+    const leak = await rig.ctrl.approveMerge({ mergeCardId: rig.cardId, mergeCardVersion: 1, approvedSensitiveOps: [] }, rig.owner, rig.apply);
+    return Boolean(leak && leak.ok === true);
+  };
+
+  // M18（R11-GF4 ①）：回放不验绑定代次 —— 换绑后的迟到请求照样拿回原回执
+  const m18Probe = async (mod) => {
+    const rig = makeMutantMergeRig(mod, { spaceId: 'm18', dir: makeTemp('r11gf4-m18-') });
+    if (!rig) return false;
+    const first = await rig.ctrl.approveMerge({ mergeCardId: rig.cardId, mergeCardVersion: 1, approvedSensitiveOps: [] }, rig.owner, rig.apply);
+    if (!first || !first.ok) return false;
+    rig.live.bindingEpoch = 2;
+    const leak = await rig.ctrl.approveMerge({ mergeCardId: rig.cardId, mergeCardVersion: 1, approvedSensitiveOps: [] }, rig.owner, rig.apply);
+    return Boolean(leak && leak.ok === true);
+  };
+
+  // M19（R11-GF4 ②）：结案无条件清待批卡 —— 在途发布完成把期间新暂存的卡一起清掉
+  const m19Probe = async (mod) => {
+    const rig = makeMutantMergeRig(mod, { spaceId: 'm19', dir: makeTemp('r11gf4-m19-') });
+    if (!rig) return false;
+    const inFlight = rig.ctrl.approveMerge({ mergeCardId: rig.cardId, mergeCardVersion: 1, approvedSensitiveOps: [] }, rig.owner, async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return { ok: true, published: true, receipt: { receiptId: rig.receiptId, treeHash: rig.finalHash } };
+    });
+    await new Promise((resolve) => setTimeout(resolve, 4));
+    const stagedB = rig.ctrl.stageMergeCard({
+      mergeCardId: 'mc-m19-b',
+      mergeCardVersion: 1,
+      baselineTreeHash: rig.baseline,
+      finalTreeHash: rig.finalHash,
+      ops: [{ op: 'add', relPath: 'src/b.js', beforeHash: null, afterHash: roleIntegration.sha256Text('b') }],
+    });
+    if (!stagedB || !stagedB.ok) return false;
+    const first = await inFlight;
+    if (!first || !first.ok) return false;
+    return rig.ctrl.getState().pendingMergeCard === null;
+  };
+
+  await test('架构必抓变异（五条 + R11-GF 三条 + R11-GF2 四条 + R11-GF3 四条 + R11-GF4 三条：父容器隐藏/批差额不查 planId/日期不回验/null 当缺省/回放不验敏感项/回放不验绑定代次/结案无条件清待批卡）全部被捕获，且真实实现自检全拦截', async () => {
     // 真实实现自检
     assert.equal(m1Probe(roleRun), false);
     assert.equal(m2Probe(roleRun), false);
@@ -1871,6 +2814,14 @@ async function runRoleRunTests(test) {
     assert.equal(m10Probe(roleRun), false);
     assert.equal(m11Probe(roleRun), false);
     assert.equal(m12Probe(roleProcTime), false);
+    const leaderHtmlPath = path.join(__dirname, '..', 'leader.html');
+    assert.equal(m13Probe(fs.readFileSync(leaderHtmlPath, 'utf8')), false);
+    assert.equal(m14Probe(roleRun), false);
+    assert.equal(m15Probe(roleProcTime), false);
+    assert.equal(m16Probe(roleRun), false);
+    assert.equal(await m17Probe(roleRun), false);
+    assert.equal(await m18Probe(roleRun), false);
+    assert.equal(await m19Probe(roleRun), false);
 
     // M1
     const mut1 = loadRoleRunMutant([
@@ -1959,6 +2910,63 @@ async function runRoleRunTests(test) {
        'if (false) { // 变异点：缺步数直接放行'],
     ]);
     assert.equal(m8Probe(mut8), true, 'M8（缺步数放行）必须被捕获');
+
+    // M13：负责人窗父容器不显示分工卡（把显示条件里的分工卡分支摘掉）
+    const leaderHtml = fs.readFileSync(leaderHtmlPath, 'utf8');
+    const mut13Html = leaderHtml
+      .replace('if (hasAutonomyCard || hasRoleSplitCard) {', 'if (hasAutonomyCard) { // 变异点：父容器不显示分工卡')
+      .replace(/revealRoleSplitOnlyPanel\(\)\s*;/g, '/* 变异点：不再显式打开父容器 */');
+    assert.notEqual(mut13Html, leaderHtml, 'M13 变异锚点必须命中 leader.html');
+    assert.equal(m13Probe(mut13Html), true, 'M13（父容器不显示分工卡）必须被捕获');
+    assert.equal(m13Probe(leaderHtml.replace(/function\s+revealRoleSplitOnlyPanel\s*\(/, 'function removedReveal(')), true,
+      'M13 变体（缺显式打开父容器的函数）也必须被捕获');
+
+    // M14：批差额不比对 planId / 修订号
+    const mut14 = loadRoleRunMutant([
+      ['    if (\n      pendingDeltaCard.invalidated\n      || !currentApproved',
+       '    if (false && (\n      pendingDeltaCard.invalidated\n      || !currentApproved'],
+      ['      || pendingDeltaCard.planRevision !== currentApproved.revision\n    ) {',
+       '      || pendingDeltaCard.planRevision !== currentApproved.revision\n    )) { // 变异点：批差额不比对 planId/修订号'],
+    ]);
+    assert.equal(m14Probe(mut14), true, 'M14（旧差额卡批到新计划）必须被捕获');
+
+    // M15：不存在的日期不回验
+    const mut15 = loadRoleRunMutant([
+      ["  const back = new Date(epochMs);\n  if (\n    back.getUTCFullYear() !== year ||\n    back.getUTCMonth() !== month ||\n    back.getUTCDate() !== day ||\n    back.getUTCHours() !== hour ||\n    back.getUTCMinutes() !== minute ||\n    back.getUTCSeconds() !== second\n  ) {\n    return null;\n  }",
+       '  // 变异点：不存在的日期不回验'],
+    ], 'role-proc-time.js');
+    assert.equal(m15Probe(mut15), true, 'M15（日期不回验）必须被捕获');
+
+    // M16：tasks:null 当缺省
+    const mut16 = loadRoleRunMutant([
+      ["  if (tasks === undefined) return { ok: true, tasks: [] };\n  if (tasks === null) return fail('INVALID_TASKS', 'tasks 显式传 null 不被当作缺省：请省略该字段或传数组。');",
+       '  if (tasks === undefined || tasks === null) return { ok: true, tasks: [] }; // 变异点：null 当缺省'],
+    ]);
+    assert.equal(m16Probe(mut16), true, 'M16（tasks:null 当缺省）必须被捕获');
+
+    // M17：回放不验敏感项
+    const mut17 = loadRoleRunMutant([
+      // R11-I2 ②：回放侧的严格解析入口先被拆掉（退回对象转键），否则「不验敏感项」还会被它挡住。
+      ['    const requestedOpsCheck = parseApprovedSensitiveOps(payload.approvedSensitiveOps, rec.sensitiveOps);\n    if (!requestedOpsCheck.ok) return { ...requestedOpsCheck, replay: true };\n    const requestedOps = requestedOpsCheck.approvedSensitiveOps;',
+       '    const requestedOps = normalizeMergeOpKeys(payload.approvedSensitiveOps); // 变异点：回放把对象转键'],
+      ['    const receiptCheck = validateMergeReceipt({ mergeCard: replayCard, mergeReceipt: replayReceipt });\n    if (!receiptCheck.ok) return { ...receiptCheck, replay: true };\n    // 逐项一致：多批、少批、换键都不算「原确认」，一律按首次的敏感项拒绝码拒掉。\n    if (!sameStringList(requestedOps, rec.approvedSensitiveOps)) {',
+       '    const receiptCheck = { ok: true }; // 变异点：回放不验敏感项\n    if (false) {'],
+    ]);
+    assert.equal(await m17Probe(mut17), true, 'M17（回放不验敏感项）必须被捕获');
+
+    // M18：回放不验绑定代次
+    const mut18 = loadRoleRunMutant([
+      ['    if (rec.spaceId !== spaceId || rec.bindingEpoch !== (binding.bindingEpoch ?? 0)) {',
+       '    if (false) { // 变异点：回放不验绑定代次'],
+    ]);
+    assert.equal(await m18Probe(mut18), true, 'M18（回放不验绑定代次）必须被捕获');
+
+    // M19：结案无条件清待批卡
+    const mut19 = loadRoleRunMutant([
+      ['      const settleHere = Boolean(stillCurrentCard && scopeUnchanged);',
+       '      const settleHere = true; // 变异点：结案无条件清待批卡'],
+    ]);
+    assert.equal(await m19Probe(mut19), true, 'M19（结案无条件清待批卡）必须被捕获');
   });
 
   // 清理临时目录

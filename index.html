@@ -3421,7 +3421,28 @@
       if (rs && (pPlan || pDelta || pMerge)) {
         memberRoleSplitCard.style.display = 'flex';
         memberRoleSplitApproveBtn.style.display = pPlan ? 'inline-block' : 'none';
-        memberRoleSplitDeltaApproveBtn.style.display = pDelta ? 'inline-block' : 'none';
+        // R11-GF3 ②：计划被替换后旧差额卡已失效（host 侧批准必 STALE_DELTA），不再给批准按钮。
+        memberRoleSplitDeltaApproveBtn.style.display = pDelta && !pDelta.invalidated ? 'inline-block' : 'none';
+        // R11-GF3 ①：标题按「当前待批卡」类型取，优先级＝新分工卡 > 差额卡 > 合并卡；
+        // 已发布（或判重复）的合并卡在宿主侧发布成功即结案撤出待批，改用 lastPublishState 单独一行呈现。
+        const lastPub = rs.lastPublishState || null;
+        const lastPubLine = lastPub && (lastPub.published || lastPub.duplicate)
+          ? `\n上次合并发布：${lastPub.duplicate ? '重复请求（已存在，未重复写入）' : '已发布'}${lastPub.publishId ? ` ｜ publishId：${lastPub.publishId}` : ''}${lastPub.mergeCardId ? ` ｜ 合并卡：${lastPub.mergeCardId}` : ''}`
+          : '';
+        // R11-GF3 ②：失效的旧差额卡无论当前待批的是哪张卡，都要在卡面上说明它已经批不动了。
+        const staleDeltaLine = pDelta && pDelta.invalidated
+          ? `\n已失效：${pDelta.invalidated.reason === 'PLAN_REPLACED' ? '分工计划已被替换' : String(pDelta.invalidated.reason || '不可用')}（请按当前计划重新暂存差额卡）`
+          : '';
+        if (pPlan) {
+          memberRoleSplitTitle.textContent = `R11 按项目分工确认卡（${pPlan.planId} · rev ${pPlan.revision}）`;
+          memberRoleSplitMeta.textContent = `分级：${pPlan.tier} ｜ 目标：${pPlan.goal || ''}\n模式：${pPlan.mode}（rev ${pPlan.modeRevision}）｜ 必需验收预留：${pPlan.budget?.acceptanceReserve?.calls ?? 1} 次${lastPubLine}${staleDeltaLine}`;
+        } else if (pDelta) {
+          memberRoleSplitTitle.textContent = `R11 扩权差额确认卡（${pDelta.deltaId} · rev ${pDelta.revision}）`;
+          memberRoleSplitMeta.textContent = `原因：${pDelta.reason || ''}\n新增路径：${(pDelta.delta?.addedPaths || []).join('、') || '无'} ｜ 追加次数：${pDelta.delta?.addedCalls ?? 0}${staleDeltaLine}${lastPubLine}`;
+        } else if (pMerge) {
+          memberRoleSplitTitle.textContent = `R11 合并发布确认卡（${pMerge.mergeCardId} · v${pMerge.mergeCardVersion}）`;
+          memberRoleSplitMeta.textContent = `基线散列：${pMerge.baselineTreeHash || '-'}\n冻结散列：${pMerge.finalTreeHash || '-'}\n变更数：${(pMerge.ops || []).length} ｜ 敏感操作：${(pMerge.sensitiveOps || []).length}${lastPubLine}${staleDeltaLine}`;
+        }
         memberRoleSplitMergeApproveBtn.style.display = pMerge ? 'inline-block' : 'none';
         // R11-GF2 P1：批准按钮旁必须显示宿主复算的任务数 / 预估调用 / 调用上限 / 验收预留，
         // 且批准 IPC 把同一个上限原样回传（宿主比对不一致即 BUDGET_MISMATCH）。
@@ -3435,16 +3456,6 @@
             memberRoleSplitBudget.textContent = '';
             memberRoleSplitBudget.style.display = 'none';
           }
-        }
-        if (pMerge) {
-          memberRoleSplitTitle.textContent = `R11 合并发布确认卡（${pMerge.mergeCardId} · v${pMerge.mergeCardVersion}）`;
-          memberRoleSplitMeta.textContent = `基线散列：${pMerge.baselineTreeHash || '-'}\n冻结散列：${pMerge.finalTreeHash || '-'}\n变更数：${(pMerge.ops || []).length} ｜ 敏感操作：${(pMerge.sensitiveOps || []).length}`;
-        } else if (pDelta) {
-          memberRoleSplitTitle.textContent = `R11 扩权差额确认卡（${pDelta.deltaId} · rev ${pDelta.revision}）`;
-          memberRoleSplitMeta.textContent = `原因：${pDelta.reason || ''}\n新增路径：${(pDelta.delta?.addedPaths || []).join('、') || '无'} ｜ 追加次数：${pDelta.delta?.addedCalls ?? 0}`;
-        } else if (pPlan) {
-          memberRoleSplitTitle.textContent = `R11 按项目分工确认卡（${pPlan.planId} · rev ${pPlan.revision}）`;
-          memberRoleSplitMeta.textContent = `分级：${pPlan.tier} ｜ 目标：${pPlan.goal || ''}\n模式：${pPlan.mode}（rev ${pPlan.modeRevision}）｜ 必需验收预留：${pPlan.budget?.acceptanceReserve?.calls ?? 1} 次`;
         }
       } else {
         memberRoleSplitCard.style.display = 'none';

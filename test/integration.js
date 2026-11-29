@@ -4641,7 +4641,237 @@ app.whenReady().then(async () => {
       assert.strictEqual(bigApproved.tasks.length, 64);
       assert.strictEqual(bigApproved.approvalEcho.maxCalls, displayedBig);
 
-      // 7) 锁定码处理：BINDING_LOCKED / LEGACY_LOCK_NEEDS_MIGRATION / JOURNAL_VERSION_UNSUPPORTED 交老板不重试
+      // 6c) R11-GF3：① 负责人窗父容器必须显示分工卡、批准按钮必须真实可见可点（用真实点击批卡），
+      //     标题按「当前待批卡」类型取、已发布合并卡单独呈现；② 计划替换后旧差额卡失效且批不动。
+      const leaderGeometry = async () => lwc.executeJavaScript(`(() => {
+        const content = document.getElementById('plan-content');
+        const card = document.getElementById('leader-rolesplit-card');
+        const planBtn = document.getElementById('leader-rolesplit-approve-btn');
+        const deltaBtn = document.getElementById('leader-rolesplit-delta-approve-btn');
+        planBtn.scrollIntoView({ block: 'center' });
+        const rc = content.getBoundingClientRect();
+        const rcard = card.getBoundingClientRect();
+        const rb = planBtn.getBoundingClientRect();
+        const cx = rb.left + rb.width / 2;
+        const cy = rb.top + rb.height / 2;
+        const hit = document.elementFromPoint(cx, cy);
+        return {
+          contentDisplay: getComputedStyle(content).display,
+          contentHeight: rc.height,
+          cardDisplay: getComputedStyle(card).display,
+          cardHeight: rcard.height,
+          planBtnDisplay: getComputedStyle(planBtn).display,
+          planBtnWidth: rb.width,
+          planBtnHeight: rb.height,
+          deltaBtnDisplay: getComputedStyle(deltaBtn).display,
+          hitId: hit ? hit.id : null,
+          cx, cy,
+        };
+      })()`);
+
+      const memberGeometry = async () => wc.executeJavaScript(`(() => {
+        const panel = document.getElementById('member-collab-panel');
+        const card = document.getElementById('member-rolesplit-card');
+        const planBtn = document.getElementById('member-rolesplit-approve-btn');
+        const deltaBtn = document.getElementById('member-rolesplit-delta-approve-btn');
+        planBtn.scrollIntoView({ block: 'center' });
+        const rp = panel.getBoundingClientRect();
+        const rcard = card.getBoundingClientRect();
+        const rb = planBtn.getBoundingClientRect();
+        const cx = rb.left + rb.width / 2;
+        const cy = rb.top + rb.height / 2;
+        const hit = document.elementFromPoint(cx, cy);
+        return {
+          panelDisplay: getComputedStyle(panel).display,
+          panelHeight: rp.height,
+          cardDisplay: getComputedStyle(card).display,
+          cardHeight: rcard.height,
+          planBtnDisplay: getComputedStyle(planBtn).display,
+          planBtnWidth: rb.width,
+          planBtnHeight: rb.height,
+          deltaBtnDisplay: getComputedStyle(deltaBtn).display,
+          hitId: hit ? hit.id : null,
+          cx, cy,
+        };
+      })()`);
+
+      // R11-GF4 ③：回退派发的页面侧脚本。几何是快照，派发发生在「当下」，中间页面可能已经重排、
+      // 按钮被换掉或被遮住；所以派发前重新做一次命中测试，复核「命中的就是指定 id 且宽高 > 0、
+      // 未禁用、可点」，不符直接返回原因码，由调用方判失败——绝不把点击糊到命中的别的元素上。
+      const fallbackDispatchSource = (x, y, expectedId) => `(() => {
+        const expectedId = ${JSON.stringify(expectedId)};
+        const el = document.elementFromPoint(${x}, ${y});
+        if (!el) return 'NO_ELEMENT';
+        if (el.id !== expectedId) return 'HIT_ID_MISMATCH:' + (el.id || el.tagName);
+        const rect = el.getBoundingClientRect();
+        if (!(rect.width > 0 && rect.height > 0)) return 'HIT_NOT_RENDERED:' + rect.width + 'x' + rect.height;
+        if (el.disabled) return 'HIT_DISABLED';
+        const style = getComputedStyle(el);
+        if (style.display === 'none' || style.visibility === 'hidden' || style.pointerEvents === 'none') return 'HIT_NOT_CLICKABLE';
+        el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+        el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+        el.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        return 'DISPATCHED';
+      })()`;
+
+      // 真实点击：先按几何坐标发系统输入事件；合成输入在离屏/隐藏窗口上可能不派发，
+      // 退回对「当下命中测试命中的那个真实可见元素」派发 click——绝不拿 display:none 的按钮充数，
+      // 也不拿命中点上的别的控件充数（expectedId 是强制参数）。
+      const realClick = async (contents, geom, effect, label, expectedId) => {
+        assert.ok(expectedId, '真实点击必须声明目标控件 id');
+        assert.strictEqual(geom.hitId, expectedId,
+          `${label || '点击'}：几何快照的命中元素必须是 ${expectedId}（实际 ${geom.hitId}）`);
+        contents.focus();
+        const x = Math.round(geom.cx);
+        const y = Math.round(geom.cy);
+        contents.sendInputEvent({ type: 'mouseMove', x, y });
+        contents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+        contents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+        try {
+          await waitUntil(effect, 1500);
+          return 'sendInputEvent';
+        } catch (_) {}
+        const dispatched = await contents.executeJavaScript(fallbackDispatchSource(x, y, expectedId));
+        assert.strictEqual(dispatched, 'DISPATCHED',
+          `${label || '点击'}：回退派发必须命中 ${expectedId} 且具备真实尺寸（实际 ${dispatched}）`);
+        await waitUntil(effect, 5000, label || '点击未生效');
+        return 'hit-test-dispatch';
+      };
+
+      const visPlan = await lwc.executeJavaScript(`window.leaderApi.roleSplitPropose(${JSON.stringify({
+        scope: scopeLeaderA2,
+        goal: 'GF3 卡面可见性',
+        tasks: [{ taskId: 'v1' }, { taskId: 'v2' }],
+        requestId: 'g3-vis-plan',
+      })})`);
+      assert.strictEqual(visPlan.ok, true, JSON.stringify(visPlan));
+      await Promise.all([
+        lwc.executeJavaScript(`loadSnapshot(false); loadLeaderMemberView();`),
+        wc.executeJavaScript(`loadMemberCollabView()`),
+      ]);
+      await waitUntil(() => lwc.executeJavaScript(`getComputedStyle(document.getElementById('leader-rolesplit-card')).display !== 'none'`));
+
+      const lg = await leaderGeometry();
+      assert.notStrictEqual(lg.contentDisplay, 'none', '有分工卡时负责人窗 #plan-content 必须可见');
+      assert.ok(lg.contentHeight > 0, `父容器布局矩形必须非 0（实际 ${lg.contentHeight}）`);
+      assert.ok(lg.planBtnWidth > 0 && lg.planBtnHeight > 0, `批准按钮必须有真实尺寸（${lg.planBtnWidth}×${lg.planBtnHeight}）`);
+      assert.strictEqual(lg.hitId, 'leader-rolesplit-approve-btn', '按钮中心命中测试必须落在批准按钮上（不可被遮挡/不可见）');
+      assert.strictEqual(lg.deltaBtnDisplay, 'none', '待批计划卡时差额批准按钮必须收起');
+
+      const leaderTitle = await lwc.executeJavaScript(`document.getElementById('leader-rolesplit-title').textContent`);
+      const leaderMeta = await lwc.executeJavaScript(`document.getElementById('leader-rolesplit-meta').textContent`);
+      assert.ok(leaderTitle.startsWith('R11 按项目分工确认卡'), `待批计划卡必须用分工卡标题（不能沿用旧合并卡标题）：${leaderTitle}`);
+      assert.ok(leaderMeta.includes('上次合并发布'), `已发布合并卡必须与待批卡分开呈现：${leaderMeta}`);
+
+      // R11-GF4 ③ 自证：几何快照里命中元素与期望 id 不符时，回退派发必须当场判失败。
+      // 用同一张卡上的另一个批准按钮构造真实不匹配：命中点是计划批准按钮，期望的是差额批准按钮
+      // （此刻 display:none），派发必须被拒，且不得产生任何点击副作用。
+      const staleGuard = await lwc.executeJavaScript(
+        fallbackDispatchSource(Math.round(lg.cx), Math.round(lg.cy), 'leader-rolesplit-delta-approve-btn')
+      );
+      assert.strictEqual(staleGuard, 'HIT_ID_MISMATCH:leader-rolesplit-approve-btn',
+        `命中元素与期望 id 不符时回退派发必须拒绝（实际 ${staleGuard}）`);
+      assert.strictEqual(pmA.getRoleSplitState().pendingPlanCard.planId, visPlan.card.planId,
+        '被拒绝的回退派发不得产生点击副作用（待批卡必须原封不动）');
+
+      const leaderClickMethod = await realClick(
+        lwc,
+        lg,
+        () => Boolean(pmA.getRoleSplitState().approvedPlanCard && pmA.getRoleSplitState().approvedPlanCard.planId === visPlan.card.planId),
+        '负责人窗真实按钮未批卡',
+        'leader-rolesplit-approve-btn'
+      );
+      assert.strictEqual(pmA.getRoleSplitState().approvedPlanCard.planId, visPlan.card.planId,
+        `真实可见按钮必须能批卡（点击方式：${leaderClickMethod}）`);
+
+      // 成员窗侧同样用真实可见按钮：新提案一张 1 任务卡，由成员窗点批
+      const visPlan2 = await lwc.executeJavaScript(`window.leaderApi.roleSplitPropose(${JSON.stringify({
+        scope: scopeLeaderA2,
+        goal: 'GF3 成员窗可见性',
+        tasks: [{ taskId: 'w1' }],
+        requestId: 'g3-vis-plan-2',
+      })})`);
+      assert.strictEqual(visPlan2.ok, true, JSON.stringify(visPlan2));
+      await Promise.all([
+        lwc.executeJavaScript(`loadSnapshot(false); loadLeaderMemberView();`),
+        wc.executeJavaScript(`loadMemberCollabView()`),
+      ]);
+      await waitUntil(() => wc.executeJavaScript(`getComputedStyle(document.getElementById('member-rolesplit-card')).display !== 'none'`));
+      const mg = await memberGeometry();
+      assert.notStrictEqual(mg.panelDisplay, 'none', '成员窗确认卡面板必须可见');
+      assert.ok(mg.panelHeight > 0 && mg.cardHeight > 0, `成员窗卡片布局矩形必须非 0（${mg.cardHeight}）`);
+      assert.ok(mg.planBtnWidth > 0 && mg.planBtnHeight > 0, `成员窗批准按钮必须真实可见（${mg.planBtnWidth}×${mg.planBtnHeight}）`);
+      assert.strictEqual(mg.hitId, 'member-rolesplit-approve-btn');
+      const memberTitle = await wc.executeJavaScript(`document.getElementById('member-rolesplit-title').textContent`);
+      assert.ok(memberTitle.startsWith('R11 按项目分工确认卡'), `成员窗待批计划卡标题必须按卡类型取：${memberTitle}`);
+      const memberClickMethod = await realClick(
+        wc,
+        mg,
+        () => Boolean(pmA.getRoleSplitState().approvedPlanCard && pmA.getRoleSplitState().approvedPlanCard.planId === visPlan2.card.planId),
+        '成员窗真实按钮未批卡',
+        'member-rolesplit-approve-btn'
+      );
+      assert.strictEqual(pmA.getRoleSplitState().approvedPlanCard.planId, visPlan2.card.planId,
+        `成员窗真实可见按钮必须能批卡（点击方式：${memberClickMethod}）`);
+
+      // ② 计划替换 → 旧差额卡失效：两窗都不给批准按钮，宿主 IPC 也只回 STALE_DELTA
+      const staleDeltaStaged = pmA.stageRoleSplitDeltaCard({
+        reason: 'GF3 旧计划差额',
+        delta: { addedPaths: ['stale.js'], addedCalls: 1 },
+        serialOrder: [{ taskId: 'w1' }],
+        recompute: { delta: { addedPaths: ['stale.js'], addedContracts: [], addedCalls: 1 }, serialOrder: [{ taskId: 'w1' }] },
+      });
+      assert.strictEqual(staleDeltaStaged.ok, true, JSON.stringify(staleDeltaStaged));
+      const replacedPlan = await lwc.executeJavaScript(`window.leaderApi.roleSplitPropose(${JSON.stringify({
+        scope: scopeLeaderA2,
+        goal: 'GF3 计划替换',
+        tasks: [{ taskId: 'x1' }],
+        requestId: 'g3-plan-replaced',
+      })})`);
+      assert.strictEqual(replacedPlan.ok, true, JSON.stringify(replacedPlan));
+      await Promise.all([
+        lwc.executeJavaScript(`loadSnapshot(false); loadLeaderMemberView();`),
+        wc.executeJavaScript(`loadMemberCollabView()`),
+      ]);
+      await waitUntil(() => lwc.executeJavaScript(`getComputedStyle(document.getElementById('leader-rolesplit-card')).display !== 'none'`));
+      const [staleGeoL, staleGeoM] = await Promise.all([leaderGeometry(), memberGeometry()]);
+      assert.strictEqual(staleGeoL.deltaBtnDisplay, 'none', '旧差额卡失效后负责人窗不得再给批准按钮');
+      assert.strictEqual(staleGeoM.deltaBtnDisplay, 'none', '旧差额卡失效后成员窗不得再给批准按钮');
+      const [staleMetaL, staleMetaM] = await Promise.all([
+        lwc.executeJavaScript(`document.getElementById('leader-rolesplit-meta').textContent`),
+        wc.executeJavaScript(`document.getElementById('member-rolesplit-meta').textContent`),
+      ]);
+      const staleDeltaApprove = await lwc.executeJavaScript(`window.leaderApi.roleSplitApproveDelta(${JSON.stringify({
+        scope: scopeLeaderA2,
+        deltaId: staleDeltaStaged.deltaCard.deltaId,
+        revision: staleDeltaStaged.deltaCard.revision,
+        requestId: 'g3-stale-delta',
+      })})`);
+      assert.strictEqual(staleDeltaApprove.ok, false, '旧计划的差额卡不能批');
+      assert.strictEqual(staleDeltaApprove.error, 'STALE_DELTA');
+      assert.strictEqual(pmA.getRoleSplitState().approvedPlanCard.approvedDelta, undefined, '旧差额不得记进新计划');
+      for (const meta of [staleMetaL, staleMetaM]) {
+        assert.ok(meta.includes('已失效'), `失效原因必须显示在卡面：${meta}`);
+      }
+
+      // ⑤ 卡面变异的独立计数（Electron 侧）：把父容器改成 display:none，同一条可见性判据必须报 false
+      const cardDisplayMutation = await lwc.executeJavaScript(`(() => {
+        const content = document.getElementById('plan-content');
+        const btn = document.getElementById('leader-rolesplit-approve-btn');
+        const visible = () => getComputedStyle(content).display !== 'none'
+          && content.getBoundingClientRect().height > 0
+          && btn.getBoundingClientRect().height > 0;
+        const real = visible();
+        const prev = content.style.display;
+        content.style.display = 'none';
+        const mutated = visible();
+        content.style.display = prev;
+        return { real, mutated };
+      })()`);
+      assert.strictEqual(cardDisplayMutation.real, true, '真实实现里父容器必须可见');
+      assert.strictEqual(cardDisplayMutation.mutated, false, '「父容器不显示分工卡」变异必须被同一条判据抓到（Electron 计数=1）');
+
+
       const coordEntry = pmA.getRoleSplitCoordinator();
       coordEntry.coordinator.journal.begin({
         key: 'conflict-k1',

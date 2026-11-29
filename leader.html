@@ -1258,6 +1258,45 @@
     }
   }
 
+  /**
+   * R11-GF3 ①：负责人窗的 #plan-content 原先只在「有 run / 有 draft / 有自主卡」时显示。
+   * 第一张分工卡（pendingPlanCard）出现时父容器仍是 display:none —— 卡片、预算与批准按钮
+   * 全被渲染进不可见容器（布局矩形为 0），老板根本点不到。这里补上「有待批分工卡」这条显示条件。
+   */
+  function roleSplitPendingCards() {
+    const rs = (leaderMemberView && leaderMemberView.roleSplit) || (projectState && projectState.roleSplit) || null;
+    const pPlan = (rs && rs.pendingPlanCard) || null;
+    const pDelta = (rs && rs.pendingDeltaCard) || null;
+    const pMerge = (rs && rs.pendingMergeCard) || null;
+    return { rs, pPlan, pDelta, pMerge, any: Boolean(pPlan || pDelta || pMerge) };
+  }
+
+  function revealRoleSplitOnlyPanel() {
+    if (!isProjectMode() || !planContentEl) return false;
+    const pend = roleSplitPendingCards();
+    if (!pend.any) return false;
+    const projRun = projectState.activeRun || (projectState.draft && !projectState.draft.dispatched ? null : projectState.lastRun);
+    const projDraft = !projRun ? projectState.draft : null;
+    if (projRun || projDraft) return false;
+    if (getComputedStyle(planContentEl).display !== 'none') return false;
+    planContentEl.style.display = 'flex';
+    planContentEl.style.flexDirection = 'column';
+    planContentEl.style.gap = '12px';
+    if (planEmptyEl) planEmptyEl.style.display = 'none';
+    if (planTitleEl) planTitleEl.textContent = '按项目分工待老板确认';
+    if (planMetaEl) planMetaEl.textContent = `当前项目群：${currentSpaceName}`;
+    if (planStatusPill) {
+      planStatusPill.textContent = '待老板确认';
+      planStatusPill.className = 'plan-status-pill';
+    }
+    if (projectConfirmCard) projectConfirmCard.style.display = 'none';
+    if (projectActionBanner) projectActionBanner.style.display = 'none';
+    if (projectRoundsEl) projectRoundsEl.style.display = 'none';
+    if (planNoticeEl) planNoticeEl.style.display = 'none';
+    if (planIssuesEl) planIssuesEl.style.display = 'none';
+    return true;
+  }
+
   function renderPlanPanel() {
     renderProjectBar();
     renderFolderSuggestionCard();
@@ -1270,13 +1309,15 @@
       const projRun = projectState.activeRun || (projectState.draft && !projectState.draft.dispatched ? null : projectState.lastRun);
       const projDraft = !projRun ? projectState.draft : null;
       const hasAutonomyCard = Boolean(projectState.independentDraft || projectState.pendingDraftingCard || projectState.pendingClarification);
+      // R11-GF3 ①：只有分工卡（无 run / 无 draft / 无自主卡）时也必须把 #plan-content 打开。
+      const hasRoleSplitCard = roleSplitPendingCards().any;
 
       if (!projRun && !projDraft) {
         projectConfirmCard.style.display = 'none';
         projectActionBanner.style.display = 'none';
         projectRoundsEl.style.display = 'none';
         planTasksEl.textContent = '';
-        if (hasAutonomyCard) {
+        if (hasAutonomyCard || hasRoleSplitCard) {
           planEmptyEl.style.display = 'none';
           planContentEl.style.display = 'flex';
           planContentEl.style.flexDirection = 'column';
@@ -1285,7 +1326,9 @@
             ? `独立方案对比草案（${projectState.independentDraft.count} 份）`
             : projectState.pendingClarification
               ? '等待方向澄清'
-              : '等待付费授权确认';
+              : projectState.pendingDraftingCard
+                ? '等待付费授权确认'
+                : '按项目分工待老板确认';
           planMetaEl.textContent = `当前项目群：${currentSpaceName}`;
           planStatusPill.textContent = '待老板确认';
           planStatusPill.className = 'plan-status-pill';
@@ -2944,7 +2987,9 @@
       if (activeProject && rs && (pPlan || pDelta || pMerge)) {
         leaderRoleSplitCard.style.display = 'flex';
         leaderRoleSplitApproveBtn.style.display = pPlan ? 'inline-block' : 'none';
-        leaderRoleSplitDeltaApproveBtn.style.display = pDelta ? 'inline-block' : 'none';
+        // R11-GF3 ②：计划被替换后旧差额卡已失效（host 侧批准必 STALE_DELTA），这里不再给批准按钮。
+        const deltaApprovable = Boolean(pDelta && !pDelta.invalidated);
+        leaderRoleSplitDeltaApproveBtn.style.display = deltaApprovable ? 'inline-block' : 'none';
         leaderRoleSplitMergeApproveBtn.style.display = pMerge ? 'inline-block' : 'none';
         // R11-GF2 P1：批准按钮旁显示宿主复算的任务数 / 预估调用 / 调用上限 / 验收预留。
         if (leaderRoleSplitBudget) {
@@ -2958,16 +3003,28 @@
             leaderRoleSplitBudget.style.display = 'none';
           }
         }
-        if (pMerge) {
-          leaderRoleSplitTitle.textContent = `R11 合并发布确认卡（${pMerge.mergeCardId} · v${pMerge.mergeCardVersion}）`;
-          leaderRoleSplitMeta.textContent = `基线散列：${pMerge.baselineTreeHash || '-'}\n冻结散列：${pMerge.finalTreeHash || '-'}\n变更数：${(pMerge.ops || []).length} ｜ 敏感操作：${(pMerge.sensitiveOps || []).length}`;
+        // R11-GF3 ①：标题按「当前待批卡」类型取，优先级＝新分工卡 > 差额卡 > 合并卡；
+        // 已经发布（或判重复）的合并卡在宿主侧发布成功即结案撤出待批，改用 lastPublishState 单独一行呈现。
+        const lastPub = rs.lastPublishState || null;
+        const lastPubLine = lastPub && (lastPub.published || lastPub.duplicate)
+          ? `\n上次合并发布：${lastPub.duplicate ? '重复请求（已存在，未重复写入）' : '已发布'}${lastPub.publishId ? ` ｜ publishId：${lastPub.publishId}` : ''}${lastPub.mergeCardId ? ` ｜ 合并卡：${lastPub.mergeCardId}` : ''}`
+          : '';
+        // R11-GF3 ②：失效的旧差额卡无论当前待批的是哪张卡，都要在卡面上说明它已经批不动了。
+        const staleDeltaLine = pDelta && pDelta.invalidated
+          ? `\n已失效：${pDelta.invalidated.reason === 'PLAN_REPLACED' ? '分工计划已被替换' : String(pDelta.invalidated.reason || '不可用')}（请按当前计划重新暂存差额卡）`
+          : '';
+        if (pPlan) {
+          leaderRoleSplitTitle.textContent = `R11 按项目分工确认卡（${pPlan.planId} · rev ${pPlan.revision}）`;
+          leaderRoleSplitMeta.textContent = `分级：${pPlan.tier} ｜ 目标：${pPlan.goal || ''}\n模式：${pPlan.mode}（rev ${pPlan.modeRevision}）｜ 必需验收预留：${pPlan.budget?.acceptanceReserve?.calls ?? 1} 次${lastPubLine}${staleDeltaLine}`;
         } else if (pDelta) {
           leaderRoleSplitTitle.textContent = `R11 扩权差额确认卡（${pDelta.deltaId} · rev ${pDelta.revision}）`;
-          leaderRoleSplitMeta.textContent = `原因：${pDelta.reason || ''}\n新增路径：${(pDelta.delta?.addedPaths || []).join('、') || '无'} ｜ 追加次数：${pDelta.delta?.addedCalls ?? 0}`;
-        } else if (pPlan) {
-          leaderRoleSplitTitle.textContent = `R11 按项目分工确认卡（${pPlan.planId} · rev ${pPlan.revision}）`;
-          leaderRoleSplitMeta.textContent = `分级：${pPlan.tier} ｜ 目标：${pPlan.goal || ''}\n模式：${pPlan.mode}（rev ${pPlan.modeRevision}）｜ 必需验收预留：${pPlan.budget?.acceptanceReserve?.calls ?? 1} 次`;
+          leaderRoleSplitMeta.textContent = `原因：${pDelta.reason || ''}\n新增路径：${(pDelta.delta?.addedPaths || []).join('、') || '无'} ｜ 追加次数：${pDelta.delta?.addedCalls ?? 0}${staleDeltaLine}${lastPubLine}`;
+        } else if (pMerge) {
+          leaderRoleSplitTitle.textContent = `R11 合并发布确认卡（${pMerge.mergeCardId} · v${pMerge.mergeCardVersion}）`;
+          leaderRoleSplitMeta.textContent = `基线散列：${pMerge.baselineTreeHash || '-'}\n冻结散列：${pMerge.finalTreeHash || '-'}\n变更数：${(pMerge.ops || []).length} ｜ 敏感操作：${(pMerge.sensitiveOps || []).length}${lastPubLine}${staleDeltaLine}`;
         }
+        // R11-GF3 ①：负责人窗里分工卡本身是唯一待办时，父容器 #plan-content 也必须是可见的。
+        revealRoleSplitOnlyPanel();
       } else {
         leaderRoleSplitCard.style.display = 'none';
         if (leaderRoleSplitBudget) {

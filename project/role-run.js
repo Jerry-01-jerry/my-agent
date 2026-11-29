@@ -1065,16 +1065,146 @@ function validateMergeReceipt({ mergeCard, mergeReceipt } = {}) {
   if (mergeReceipt.spaceId !== mergeCard.spaceId || mergeReceipt.bindingEpoch !== mergeCard.bindingEpoch) {
     return fail('MERGE_RECEIPT_SCOPE_MISMATCH', '合并回执与当前群绑定不匹配。');
   }
-  if (Array.isArray(mergeCard.sensitiveOps) && mergeCard.sensitiveOps.length > 0) {
-    const approvedSet = new Set(Array.isArray(mergeReceipt.approvedSensitiveOps) ? mergeReceipt.approvedSensitiveOps : []);
-    for (const op of mergeCard.sensitiveOps) {
-      const opKey = typeof op === 'string' ? op : (op && (op.id || op.path));
-      if (!opKey || !approvedSet.has(opKey)) {
-        return fail('SENSITIVE_OP_UNAPPROVED', `敏感操作尚未获老板逐项批准：${String(opKey || 'unknown')}`);
-      }
+  // R11-I2 ②（GF4R P2）：敏感项校验只走 parseApprovedSensitiveOps 这一个严格入口。
+  // 旧实现直接字符串匹配、迟到反馈时还把请求对象 id/path 转成键，等于替调用方补键，
+  // 于是对象入参也能过门。现在首次 / 并发 / 回放三条路径共用同一解析。
+  const approvedOps = parseApprovedSensitiveOps(mergeReceipt.approvedSensitiveOps, mergeCard.sensitiveOps);
+  if (!approvedOps.ok) return approvedOps;
+  return { ok: true, approvedSensitiveOps: approvedOps.approvedSensitiveOps };
+}
+
+// R11-I2 ②（GF4R P2）：批准项的**唯一**解析入口。首次批准、并发第二窗、迟到回放都走这里，
+// 任何路径都不得把请求里的对象（{id}/{path}）当键转过来。
+//   合法：非空白字符串数组；缺省（undefined）只在卡上没有敏感项时等价于空数组。
+//   非法：非数组（对象/字符串/数字/null）、数组内含非字符串或空白串、卡外额外项、卡内缺项。
+// 返回的是「已校验并按字典序排序」的键集合，宿主只拿它跟卡上的可信键比较。
+const SENSITIVE_OP_REASONS = Object.freeze({
+  NON_ARRAY: 'NON_ARRAY',
+  NON_STRING: 'NON_STRING',
+  BLANK_STRING: 'BLANK_STRING',
+  UNKNOWN_CARD_KEY: 'UNKNOWN_CARD_KEY',
+  MISSING: 'MISSING',
+  EXTRA: 'EXTRA',
+});
+
+// 卡上的敏感项由宿主生成（{id,path} 或键字符串），这里取的是它们的**可信键**。
+function trustedSensitiveOpKeys(sensitiveOps) {
+  const keys = [];
+  const unknown = [];
+  for (const op of Array.isArray(sensitiveOps) ? sensitiveOps : []) {
+    let key = null;
+    if (typeof op === 'string') key = op.trim() ? op : null;
+    else if (isPlainRecord(op) && typeof op.id === 'string' && op.id.trim()) key = op.id;
+    else if (isPlainRecord(op) && typeof op.path === 'string' && op.path.trim()) key = op.path;
+    if (key === null) {
+      unknown.push(op);
+      continue;
     }
+    if (!keys.includes(key)) keys.push(key);
   }
-  return { ok: true };
+  return { keys, unknown };
+}
+
+function parseApprovedSensitiveOps(input, sensitiveOps) {
+  const trusted = trustedSensitiveOpKeys(sensitiveOps);
+  const cardKeys = trusted.keys.slice().sort();
+  if (trusted.unknown.length > 0) {
+    return fail('SENSITIVE_OP_UNAPPROVED', '合并卡上的敏感项缺少可信键（id/path），无法逐项核对，拒绝批准。', {
+      reason: SENSITIVE_OP_REASONS.UNKNOWN_CARD_KEY,
+      missingSensitiveOps: cardKeys,
+      extraSensitiveOps: [],
+    });
+  }
+  const values = input === undefined ? [] : input;
+  if (!Array.isArray(values)) {
+    return fail('SENSITIVE_OP_UNAPPROVED', '批准项必须是敏感项键的字符串数组（不接受对象键转换）。', {
+      reason: SENSITIVE_OP_REASONS.NON_ARRAY,
+      receivedType: input === null ? 'null' : typeof input,
+      missingSensitiveOps: cardKeys,
+      extraSensitiveOps: [],
+    });
+  }
+  const approved = [];
+  for (let i = 0; i < values.length; i += 1) {
+    const item = values[i];
+    if (typeof item !== 'string') {
+      return fail('SENSITIVE_OP_UNAPPROVED', `批准项第 ${i + 1} 项不是字符串（${item === null ? 'null' : typeof item}），拒绝批准。`, {
+        reason: SENSITIVE_OP_REASONS.NON_STRING,
+        index: i,
+        missingSensitiveOps: cardKeys,
+        extraSensitiveOps: [],
+      });
+    }
+    if (!item.trim()) {
+      return fail('SENSITIVE_OP_UNAPPROVED', `批准项第 ${i + 1} 项是空白字符串，拒绝批准。`, {
+        reason: SENSITIVE_OP_REASONS.BLANK_STRING,
+        index: i,
+        missingSensitiveOps: cardKeys,
+        extraSensitiveOps: [],
+      });
+    }
+    // 重复键折叠；值本身不做裁剪（' op-1 ' 不等于卡上的 'op-1'，按缺项 + 额外项拒）。
+    if (!approved.includes(item)) approved.push(item);
+  }
+  const approvedSet = new Set(approved);
+  const missing = cardKeys.filter((key) => !approvedSet.has(key));
+  const cardSet = new Set(cardKeys);
+  const extra = approved.filter((key) => !cardSet.has(key)).sort();
+  if (missing.length > 0 || extra.length > 0) {
+    return fail(
+      'SENSITIVE_OP_UNAPPROVED',
+      missing.length > 0
+        ? `敏感操作尚未获老板逐项批准：${missing.join('、') || 'unknown'}`
+        : `批准项包含卡上不存在的敏感操作：${extra.join('、')}`,
+      {
+        reason: missing.length > 0 ? SENSITIVE_OP_REASONS.MISSING : SENSITIVE_OP_REASONS.EXTRA,
+        missingSensitiveOps: missing,
+        extraSensitiveOps: extra,
+      }
+    );
+  }
+  return { ok: true, approvedSensitiveOps: cardKeys };
+}
+
+// R11-GF4 ①：合并回放缓存只记「原确认内容」的指纹，不记「允许谁回放」。
+// 迟到请求必须重跑一遍首次的敏感项 / 群绑定 / 模式版本校验，逐项一致才回放原回执。
+// R11-I2 ②：这个归一函数只用于**卡侧/审计侧的可信键**，不再用于把请求入参转键。
+function normalizeMergeOpKeys(list) {
+  return trustedSensitiveOpKeys(list).keys.slice().sort();
+}
+
+// 指纹字段一个都不能少：缺任一字段就说明缓存不可信，宁可当过期也不回放回执。
+const MERGE_REPLAY_FINGERPRINT_FIELDS = Object.freeze([
+  'mergeCardId',
+  'mergeCardVersion',
+  'publishKey',
+  'planId',
+  'planRevision',
+  'spaceId',
+  'bindingEpoch',
+  'modeRevision',
+  'baselineTreeHash',
+  'finalTreeHash',
+  'sensitiveOps',
+  'approvedSensitiveOps',
+]);
+
+function mergeConfirmationDigest(record) {
+  const r = record || {};
+  return sha256Text(JSON.stringify({
+    mergeCardId: r.mergeCardId ?? null,
+    mergeCardVersion: r.mergeCardVersion ?? null,
+    publishKey: r.publishKey ?? null,
+    planId: r.planId ?? null,
+    planRevision: r.planRevision ?? null,
+    spaceId: r.spaceId ?? null,
+    bindingEpoch: r.bindingEpoch ?? null,
+    modeRevision: r.modeRevision ?? null,
+    baselineTreeHash: r.baselineTreeHash ?? null,
+    finalTreeHash: r.finalTreeHash ?? null,
+    sensitiveOps: normalizeMergeOpKeys(r.sensitiveOps),
+    approvedSensitiveOps: normalizeMergeOpKeys(r.approvedSensitiveOps),
+  }));
 }
 
 /**
@@ -1168,7 +1298,11 @@ function normalizeRelTaskPath(raw) {
  * R11-GF P2-3：入卡前校验任务形状。G3 会照卡派工，卡上字段必须是宿主可执行的类型与去重结果。
  */
 function normalizeRoleSplitTasks(tasks) {
-  if (tasks === undefined || tasks === null) return { ok: true, tasks: [] };
+  // R11-GF3 ③：只有「字段省略」才代表「老板没提任务清单」可以用默认空清单。
+  // 显式传 null 是调用方明确给了一个非数组值（含 IPC 传 null / 前端把未填写序列化成 null），
+  // 一律按形状错误拒，绝不悄悄当成"没传"——否则卡上会凭空出现一张零任务分工卡。
+  if (tasks === undefined) return { ok: true, tasks: [] };
+  if (tasks === null) return fail('INVALID_TASKS', 'tasks 显式传 null 不被当作缺省：请省略该字段或传数组。');
   if (!Array.isArray(tasks)) return fail('INVALID_TASKS', 'tasks 必须是数组。');
   if (tasks.length > 64) return fail('INVALID_TASKS', 'tasks 数量超过单卡上限（64）。');
   const seen = new Set();
@@ -1344,6 +1478,9 @@ function createRoleSplitController({
   getMemberMode = () => ({ mode: 'auto', modeRevision: 0 }),
   getAdmissionConfig = () => null,
   dataDir = null,
+  // R11-I2 ①：宿主分级证据源（I1 接线）。返回 { dispatchAllowed, needsCompletion, spaceId,
+  // planId, revision, bindingEpoch, modeRevision }；仍返回同步值，宿主在这里读自己算好的结论。
+  getDispatchEvidence = null,
   now = Date.now,
   onEvent = () => {},
 } = {}) {
@@ -1353,9 +1490,18 @@ function createRoleSplitController({
   let approvedPlanCard = null;
   let pendingDeltaCard = null;
   let pendingMergeCard = null;
+  // R11-GF3 ①：已发布合并卡的结案记录。卡本身发布即失效（不再算待批卡），但两窗并发点同一个
+  // 发布的第二窗必须拿到与第一窗一致的成功回执，所以按发布记录做幂等回放。
+  let lastMergeCard = null;
   let lastPublishState = null;
   let lastLockError = null;
   const coordinatorsByBinding = new Map();
+  // R11-I2 ③（GF4R P3）：结案账本。键 = 卡标识@版本#发布号，保证同一次发布只结一次案；
+  // 并发的第二窗拿到 duplicate 成功只回原回执，不许覆写审计、回放缓存、待批位或错误状态。
+  const settledPublishKeys = new Set();
+  // R11-I2 ①：计划运行认领账本。键 = spaceId+bindingEpoch+modeRevision+planId+revision，
+  // 一版计划只能被认领一次；第二次点击返回 STALE_REVISION（带上占位 claimId 与 runStarted）。
+  const planRuns = new Map();
 
   function getBindingCoordinator(binding) {
     if (!binding || !dataDir) return null;
@@ -1373,6 +1519,195 @@ function createRoleSplitController({
     return m && typeof m.mode === 'string'
       ? { mode: m.mode, modeRevision: Number.isSafeInteger(m.modeRevision) ? m.modeRevision : 0 }
       : { mode: 'auto', modeRevision: 0 };
+  }
+
+  // R11-I2 ①：派发闸门。dispatchAllowed !== true 时禁止写已批状态、禁止占运行槽。
+  // 证据源由宿主注入（I1 接线）；未注入时以提案时宿主分类器写在卡上的结论为准；卡上也没有
+  // 结论（旧宿主 / 未接分类）保持原行为，接入证据源后该兼容分支自然失效。
+  function resolvePlanDispatchGate(card, binding, modeState) {
+    const compact = (source) => ({
+      policyVersion: source && source.policyVersion ? source.policyVersion : null,
+      tier: source && source.tier ? source.tier : null,
+      fastTrackKind: source && source.fastTrackKind ? source.fastTrackKind : null,
+      dispatchAllowed: source ? source.dispatchAllowed === true : null,
+      needsCompletion: source ? source.needsCompletion === true : null,
+    });
+    const notAllowed = (source, reason) => fail(
+      'CLASSIFICATION_INCOMPLETE',
+      '计划分级未允许派发（dispatchAllowed !== true），补齐分类/验收后重新提案。',
+      {
+        dispatchAllowed: false,
+        needsCompletion: Boolean(source && source.needsCompletion),
+        reason,
+        classification: compact(source || {}),
+      }
+    );
+
+    const provider = typeof getDispatchEvidence === 'function' ? getDispatchEvidence : null;
+    if (!provider) {
+      const cardSide = isPlainRecord(card && card.classification) ? card.classification : null;
+      if (cardSide && typeof cardSide.dispatchAllowed === 'boolean') {
+        if (cardSide.dispatchAllowed !== true) return notAllowed(cardSide, 'DISPATCH_NOT_ALLOWED');
+        return { ok: true, classification: compact(cardSide), evidenceSource: 'card' };
+      }
+      return { ok: true, classification: cardSide ? compact(cardSide) : null, evidenceSource: 'legacy' };
+    }
+
+    let evidence = null;
+    try {
+      evidence = provider({
+        spaceId,
+        planId: card.planId,
+        revision: card.revision,
+        bindingEpoch: card.bindingEpoch ?? null,
+        modeRevision: card.modeRevision ?? null,
+        binding,
+        modeState,
+      });
+    } catch (err) {
+      return fail('CLASSIFICATION_INCOMPLETE', `宿主分级证据读取失败：${err && err.message ? err.message : String(err)}`, {
+        reason: 'EVIDENCE_UNAVAILABLE',
+      });
+    }
+    if (!isPlainRecord(evidence)) {
+      return fail('CLASSIFICATION_INCOMPLETE', '宿主没有给出可用的分级证据，拒绝派发。', { reason: 'EVIDENCE_UNAVAILABLE' });
+    }
+    // R11-I2F ①：证据必须绑定同一张卡与同一作用域——五个自有字段（spaceId/planId/revision/
+    // bindingEpoch/modeRevision）**全部必须存在**且与当前作用域精确相等。缺任一项即「证据无法
+    // 证明自己属于这张卡」，按作用域不符拒；跳过 undefined 的写法等于给旧证据开口子。
+    // modeRevision 允许 0（合法值），精确相等比较不看真假。
+    const expectedScope = {
+      spaceId: spaceId ?? null,
+      planId: card.planId,
+      revision: card.revision,
+      bindingEpoch: card.bindingEpoch ?? null,
+      modeRevision: card.modeRevision ?? null,
+    };
+    const missingFields = [];
+    const mismatchedFields = [];
+    for (const field of ['spaceId', 'planId', 'revision', 'bindingEpoch', 'modeRevision']) {
+      const value = evidence[field];
+      if (value === undefined) missingFields.push(field);
+      else if (value !== expectedScope[field]) mismatchedFields.push(field);
+    }
+    if (missingFields.length > 0 || mismatchedFields.length > 0) {
+      const parts = [];
+      if (missingFields.length > 0) parts.push(`缺 ${missingFields.join('、')}`);
+      if (mismatchedFields.length > 0) parts.push(`不符 ${mismatchedFields.join('、')}`);
+      return fail('CLASSIFICATION_INCOMPLETE', `分级证据与当前计划卡作用域不一致（${parts.join('；')}），拒绝派发。`, {
+        reason: 'EVIDENCE_SCOPE_MISMATCH',
+        missingFields,
+        mismatchedFields,
+        expectedScope,
+        evidenceScope: {
+          spaceId: evidence.spaceId === undefined ? null : evidence.spaceId,
+          planId: evidence.planId === undefined ? null : evidence.planId,
+          revision: evidence.revision === undefined ? null : evidence.revision,
+          bindingEpoch: evidence.bindingEpoch === undefined ? null : evidence.bindingEpoch,
+          modeRevision: evidence.modeRevision === undefined ? null : evidence.modeRevision,
+        },
+      });
+    }
+    if (evidence.dispatchAllowed !== true) return notAllowed(evidence, 'DISPATCH_NOT_ALLOWED');
+    return { ok: true, classification: compact(evidence), evidenceSource: 'host' };
+  }
+
+  // R11-I2 ①：运行认领。键 = spaceId+bindingEpoch+modeRevision+planId+revision；
+  // 同一版计划（planId+revision）无论作用域如何都只能认领一次，已认领即 STALE_REVISION。
+  function planRunKey(card) {
+    return JSON.stringify([
+      spaceId ?? null,
+      card.bindingEpoch ?? null,
+      card.modeRevision ?? null,
+      card.planId,
+      card.revision,
+    ]);
+  }
+
+  function planRunState() {
+    return [...planRuns.values()]
+      .map((r) => ({ ...r }))
+      .sort((a, b) => (a.claimedAt - b.claimedAt) || String(a.claimId).localeCompare(String(b.claimId)));
+  }
+
+  function findPlanRun({ claimId, planId, revision } = {}) {
+    if (claimId) {
+      for (const rec of planRuns.values()) if (rec.claimId === claimId) return rec;
+      return null;
+    }
+    if (!planId) return null;
+    for (const rec of planRuns.values()) {
+      if (rec.planId === planId && (revision === undefined || rec.revision === revision)) return rec;
+    }
+    return null;
+  }
+
+  function claimPlanRun(card) {
+    const claimKey = planRunKey(card);
+    const existing = planRuns.get(claimKey) || findPlanRun({ planId: card.planId, revision: card.revision });
+    if (existing) {
+      return fail(
+        'STALE_REVISION',
+        existing.state === 'dispatched'
+          ? '这一版计划已经派发过运行，第二次点击不再启动写手；请等首轮结果或改 modeRevision 重提。'
+          : '这一版计划已被另一个窗口认领、正在派发；第二次点击不再启动写手。',
+        {
+          duplicate: true,
+          staleRevision: true,
+          runStarted: existing.state === 'dispatched',
+          claimId: existing.claimId,
+          claimKey: existing.claimKey,
+          claimedAt: existing.claimedAt,
+        }
+      );
+    }
+    const record = {
+      claimId: `rsclaim-${now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`,
+      claimKey,
+      spaceId: spaceId ?? null,
+      planId: card.planId,
+      revision: card.revision,
+      bindingEpoch: card.bindingEpoch ?? null,
+      modeRevision: card.modeRevision ?? null,
+      state: 'claimed',
+      claimedAt: now(),
+      startedAt: null,
+    };
+    planRuns.set(claimKey, record);
+    return { ok: true, claimId: record.claimId, claimKey, claim: { ...record } };
+  }
+
+  // 宿主真正启动写手时调用一次；第二次调用只报「已派发」，绝不重复启动。
+  function markPlanDispatched({ planId, revision, claimId } = {}) {
+    const rec = findPlanRun({ claimId, planId, revision });
+    if (!rec) {
+      return fail('STALE_REVISION', '没有对应的运行认领记录，拒绝启动写手。', {
+        duplicate: false,
+        runStarted: false,
+        claimId: claimId || null,
+      });
+    }
+    if (rec.state === 'dispatched') {
+      return fail('STALE_REVISION', '这次运行已经派发过，不再二次启动写手。', {
+        duplicate: true,
+        runStarted: true,
+        claimId: rec.claimId,
+        claimKey: rec.claimKey,
+        planId: rec.planId,
+        revision: rec.revision,
+      });
+    }
+    rec.state = 'dispatched';
+    rec.startedAt = now();
+    return {
+      ok: true,
+      dispatched: true,
+      claimId: rec.claimId,
+      claimKey: rec.claimKey,
+      planId: rec.planId,
+      revision: rec.revision,
+      planRun: { ...rec },
+    };
   }
 
   // R11-GF P1-2：准入范围只认宿主配置。渲染进程提交的 requiredAdapters 不再参与判定
@@ -1420,6 +1755,9 @@ function createRoleSplitController({
       pendingMergeCard: pendingMergeCard ? structuredClone(pendingMergeCard) : null,
       lastPublishState: lastPublishState ? structuredClone(lastPublishState) : null,
       lastLockError: lastLockError ? structuredClone(lastLockError) : null,
+      // R11-I2 ①：运行认领台账（一版计划一条，dispatched 即写手已启动）。
+      planRun: approvedPlanCard && approvedPlanCard.claim ? structuredClone(approvedPlanCard.claim) : null,
+      planRuns: planRunState(),
     };
   }
 
@@ -1433,10 +1771,27 @@ function createRoleSplitController({
     return snapshotState();
   }
 
+  /**
+   * R11-GF3 ②：差额卡与「暂存时那张已批准计划」绑死。
+   * 计划一换（新提案 / 新批准计划），旧差额卡立刻盖上失效标记：卡不删（老板要看得到为什么失效），
+   * 但批准时一律 STALE_DELTA，绝不把旧计划的扩权差额记到新计划账上。
+   */
+  function markDeltaCardStale(reason, planId, planRevision) {
+    if (!pendingDeltaCard) return;
+    if (pendingDeltaCard.planId === planId && pendingDeltaCard.planRevision === planRevision) return;
+    pendingDeltaCard.invalidated = {
+      reason,
+      currentPlanId: planId || null,
+      currentPlanRevision: Number.isInteger(planRevision) ? planRevision : null,
+      invalidatedAt: now(),
+    };
+  }
+
   function invalidatePendingOnModeChange(nextMode, nextModeRevision) {
     pendingPlanCard = null;
     pendingDeltaCard = null;
     pendingMergeCard = null;
+    lastMergeCard = null;
     if (nextMode === 'independent') {
       approvedPlanCard = null;
     }
@@ -1489,6 +1844,16 @@ function createRoleSplitController({
       modeRevision: modeState.modeRevision,
       goal: typeof payload.goal === 'string' ? payload.goal.trim() : '',
       tier: classification ? classification.tier : (payload.tier || 'role_split'),
+      // R11-I2 ①：卡上存宿主分类摘要（含 dispatchAllowed），批准时据此判定能否占运行槽。
+      // 这是宿主算出来的结论，不是渲染进程回传的字段。
+      classification: classification ? {
+        policyVersion: classification.policyVersion,
+        tier: classification.tier,
+        fastTrackKind: classification.fastTrackKind,
+        dispatchAllowed: classification.dispatchAllowed === true,
+        needsCompletion: classification.needsCompletion === true,
+        requiresSerialByOpaqueDependency: classification.requiresSerialByOpaqueDependency === true,
+      } : null,
       tasks: normalizedTasks.tasks,
       budget: hostBudget,
       implVersion: admission.implVersion,
@@ -1497,6 +1862,8 @@ function createRoleSplitController({
       admissionSummary: admissionSummary(admission),
       createdAt: now(),
     };
+    // R11-GF3 ②：新提案等于换计划，旧差额卡必须失效（否则会把旧计划的差额批进新计划）。
+    markDeltaCardStale('PLAN_REPLACED', pendingPlanCard.planId, pendingPlanCard.revision);
     emitUpdate();
     return { ok: true, card: structuredClone(pendingPlanCard) };
   }
@@ -1518,6 +1885,25 @@ function createRoleSplitController({
     if (!admission.ok) return admission;
 
     if (!pendingPlanCard || pendingPlanCard.planId !== payload.planId || pendingPlanCard.revision !== payload.revision) {
+      // R11-I2 ①：卡已经不在了，但如果这一版计划已经认领过运行，必须把占位 claim 报出来，
+      // 否则第二次点击只会看到「卡不存在」，界面分不清「过期」和「已被另一窗派发」。
+      const priorClaim = findPlanRun({ planId: payload.planId, revision: payload.revision });
+      if (priorClaim) {
+        return fail(
+          'STALE_REVISION',
+          priorClaim.state === 'dispatched'
+            ? '这一版计划已经派发过运行，第二次点击不再启动写手；请等首轮结果或改 modeRevision 重提。'
+            : '这一版计划已被另一个窗口认领、正在派发；第二次点击不再启动写手。',
+          {
+            duplicate: true,
+            staleRevision: true,
+            runStarted: priorClaim.state === 'dispatched',
+            claimId: priorClaim.claimId,
+            claimKey: priorClaim.claimKey,
+            claimedAt: priorClaim.claimedAt,
+          }
+        );
+      }
       return fail('STALE_REVISION', '分工确认卡不存在或版本已过期。');
     }
     if (payload.expectedModeRevision !== undefined && payload.expectedModeRevision !== modeState.modeRevision) {
@@ -1574,16 +1960,41 @@ function createRoleSplitController({
       );
     }
 
+    // R11-I2 ①：顺序固定为「分级证据 → 原子认领 → 写已批状态」。
+    // 证据不足或已被另一窗认领时，既不写已批状态也不占运行槽，待批卡原样留着刷新后可重试。
+    const dispatchGate = resolvePlanDispatchGate(pendingPlanCard, binding, modeState);
+    if (!dispatchGate.ok) return dispatchGate;
+    const runClaim = claimPlanRun(pendingPlanCard);
+    if (!runClaim.ok) return runClaim;
+
     approvedPlanCard = {
       ...structuredClone(pendingPlanCard),
       budget: hostBudget,
       approvalEcho: { maxCalls: echoedMaxCalls },
+      // R11-I2 ①：卡上带认领标识；宿主启动写手时调 markPlanDispatched 推到 dispatched。
+      claim: {
+        claimId: runClaim.claimId,
+        claimKey: runClaim.claimKey,
+        state: 'claimed',
+        claimedAt: runClaim.claim.claimedAt,
+      },
+      dispatchEvidence: dispatchGate.classification
+        ? { ...dispatchGate.classification, source: dispatchGate.evidenceSource }
+        : null,
       approvedAt: now(),
       approvedBy: actor.id || 'owner',
     };
     pendingPlanCard = null;
+    // R11-GF3 ②：批准了另一张计划，则旧计划的差额卡同样失效。
+    markDeltaCardStale('PLAN_REPLACED', approvedPlanCard.planId, approvedPlanCard.revision);
     emitUpdate();
-    return { ok: true, card: structuredClone(approvedPlanCard) };
+    return {
+      ok: true,
+      card: structuredClone(approvedPlanCard),
+      claimId: runClaim.claimId,
+      claimKey: runClaim.claimKey,
+      claimState: 'claimed',
+    };
   }
 
   function stageDeltaCard({ delta, serialOrder, reason, recompute } = {}) {
@@ -1681,6 +2092,27 @@ function createRoleSplitController({
     if (pendingDeltaCard.bindingEpoch !== (binding.bindingEpoch ?? 0) || pendingDeltaCard.modeRevision !== modeState.modeRevision) {
       return fail('STALE_REVISION', '绑定或协作模式已变化，差额卡已失效。');
     }
+    // R11-GF3 ②：差额卡只对「暂存时那张已批准计划」有效。比较 planId 与修订号，
+    // 对不上（计划被替换、或计划修订号已被别的差额推进过）= 旧卡，一律 STALE_DELTA。
+    const currentApproved = approvedPlanCard;
+    if (
+      pendingDeltaCard.invalidated
+      || !currentApproved
+      || pendingDeltaCard.planId !== currentApproved.planId
+      || pendingDeltaCard.planRevision !== currentApproved.revision
+    ) {
+      return fail(
+        'STALE_DELTA',
+        '差额卡对应的分工计划已被替换（planId / 修订号对不上），请按当前计划重新暂存差额卡。',
+        {
+          cardPlanId: pendingDeltaCard.planId || null,
+          cardPlanRevision: Number.isInteger(pendingDeltaCard.planRevision) ? pendingDeltaCard.planRevision : null,
+          currentPlanId: currentApproved ? currentApproved.planId : null,
+          currentPlanRevision: currentApproved && Number.isInteger(currentApproved.revision) ? currentApproved.revision : null,
+          invalidatedReason: pendingDeltaCard.invalidated ? pendingDeltaCard.invalidated.reason : null,
+        }
+      );
+    }
     // 暂存时已与 C1 复算对齐；批准前再核一次卡内数字，卡被改写就批不了。
     const cardHost = pendingDeltaCard.hostRecompute || null;
     const cardDelta = pendingDeltaCard.delta || {};
@@ -1728,6 +2160,89 @@ function createRoleSplitController({
     return { ok: true, mergeCard: structuredClone(card) };
   }
 
+  /**
+   * R11-GF4 ①：已结案合并卡的迟到回放。
+   * 缓存里只有「原确认内容」的指纹，回放不是「看到卡号就发回执」：先重建首次那张卡与回执，
+   * 重跑与首次完全相同的 validateMergeReceipt 门禁（敏感项、树散列、群作用域、绑定代次），
+   * 再逐项比对原批准集合与指纹摘要；任一项对不上就按首次路径的拒绝码拒绝，绝不发回执。
+   */
+  function replaySettledMerge(payload, modeState, binding) {
+    const rec = lastMergeCard || {};
+    const missing = MERGE_REPLAY_FINGERPRINT_FIELDS.filter((f) => rec[f] === undefined || rec[f] === null);
+    if (missing.length > 0 || !rec.confirmationDigest) {
+      return fail(
+        'STALE_REVISION',
+        `合并回放记录缺少确认指纹（${missing.join(', ') || 'confirmationDigest'}），按过期处理，请重新暂存合并卡。`,
+        { replay: true, missingFields: missing }
+      );
+    }
+    if (rec.confirmationDigest !== mergeConfirmationDigest(rec)) {
+      return fail('STALE_REVISION', '合并回放记录指纹对不上（缓存被改写），按过期处理，请重新暂存合并卡。', { replay: true });
+    }
+    // 绑定/群作用域变了：首次路径也拿不到这张卡，回放同样作废。
+    if (rec.spaceId !== spaceId || rec.bindingEpoch !== (binding.bindingEpoch ?? 0)) {
+      return fail('STALE_CONTEXT', '群绑定已变化，迟到的合并回执不再回放。', {
+        replay: true,
+        cachedSpaceId: rec.spaceId ?? null,
+        currentSpaceId: spaceId ?? null,
+        cachedBindingEpoch: rec.bindingEpoch ?? null,
+        currentBindingEpoch: binding.bindingEpoch ?? 0,
+      });
+    }
+    if (rec.modeRevision !== modeState.modeRevision) {
+      return fail('STALE_REVISION', '协作模式已变化，迟到的合并回执不再回放。', {
+        replay: true,
+        cachedModeRevision: rec.modeRevision,
+        currentModeRevision: modeState.modeRevision,
+      });
+    }
+    // R11-I2 ②（GF4R P2）：迟到回放与首次共用严格解析——对象键、混合类型、空白串、
+    // 卡外额外项与卡内缺项都在这里拒掉，绝不替调用方把 {id}/{path} 转成键。
+    const requestedOpsCheck = parseApprovedSensitiveOps(payload.approvedSensitiveOps, rec.sensitiveOps);
+    if (!requestedOpsCheck.ok) return { ...requestedOpsCheck, replay: true };
+    const requestedOps = requestedOpsCheck.approvedSensitiveOps;
+    const replayCard = {
+      mergeCardId: rec.mergeCardId,
+      mergeCardVersion: rec.mergeCardVersion,
+      spaceId: rec.spaceId,
+      bindingEpoch: rec.bindingEpoch,
+      baselineTreeHash: rec.baselineTreeHash,
+      finalTreeHash: rec.finalTreeHash,
+      sensitiveOps: rec.sensitiveOps,
+    };
+    const replayReceipt = {
+      approved: true,
+      actor: 'owner',
+      mergeCardId: rec.mergeCardId,
+      mergeCardVersion: rec.mergeCardVersion,
+      baselineTreeHash: rec.baselineTreeHash,
+      finalTreeHash: rec.finalTreeHash,
+      spaceId: rec.spaceId,
+      bindingEpoch: rec.bindingEpoch,
+      approvedSensitiveOps: requestedOps,
+    };
+    const receiptCheck = validateMergeReceipt({ mergeCard: replayCard, mergeReceipt: replayReceipt });
+    if (!receiptCheck.ok) return { ...receiptCheck, replay: true };
+    // 逐项一致：多批、少批、换键都不算「原确认」，一律按首次的敏感项拒绝码拒掉。
+    if (!sameStringList(requestedOps, rec.approvedSensitiveOps)) {
+      return fail('SENSITIVE_OP_UNAPPROVED', '迟到请求批准的敏感项与原确认不一致，不回放回执，请重新暂存合并卡。', {
+        replay: true,
+        requestedSensitiveOps: requestedOps,
+        confirmedSensitiveOps: rec.approvedSensitiveOps.slice(),
+      });
+    }
+    // R11-I2F ②：迟到回放是「只回原回执」的读操作。这里不许清 lastLockError，也不许改
+    // lastPublishState / lastMergeCard / pendingMergeCard——否则一次幂等重放会把界面上的
+    // 锁定错误（如 NOTHING_TO_UNLOCK）抹掉，制造「状态自己好了」的假象。
+    return {
+      ok: true,
+      duplicate: true,
+      replay: true,
+      receipt: rec.receipt || null,
+      publishId: rec.publishId || null,
+    };
+  }
+
   async function approveMerge(payload = {}, actor = null, applyFn = null) {
     const ipcCheck = validateRoleSplitIpcPayload(payload, 'approveMerge');
     if (!ipcCheck.ok) return ipcCheck;
@@ -1744,12 +2259,26 @@ function createRoleSplitController({
     const admission = checkAdmission(payload);
     if (!admission.ok) return admission;
 
+    // R11-GF3 ①：已经发布结案的同一张合并卡，第二窗再来点按幂等回放成功回执（不能报「卡不存在」）。
+    // R11-GF4 ①：回放必须先过与首次相同的敏感项 / 绑定 / 模式校验，见 replaySettledMerge。
+    if (
+      !pendingMergeCard
+      && lastMergeCard
+      && lastMergeCard.mergeCardId === payload.mergeCardId
+      && lastMergeCard.mergeCardVersion === payload.mergeCardVersion
+    ) {
+      return replaySettledMerge(payload, modeState, binding);
+    }
     if (!pendingMergeCard || pendingMergeCard.mergeCardId !== payload.mergeCardId || pendingMergeCard.mergeCardVersion !== payload.mergeCardVersion) {
       return fail('STALE_REVISION', '合并确认卡不存在或版本已过期。');
     }
     if (pendingMergeCard.bindingEpoch !== (binding.bindingEpoch ?? 0) || pendingMergeCard.modeRevision !== modeState.modeRevision) {
       return fail('STALE_REVISION', '绑定或协作模式已变化，合并卡已失效。');
     }
+
+    // R11-GF3 ①：先抓住这张卡。发布是异步的，另一窗并发点同一张卡时会在 await 期间把
+    // pendingMergeCard 结案置空，之后再读它就会抛「Cannot read properties of null」。
+    const mergeCard = pendingMergeCard;
 
     const coordEntry = getBindingCoordinator(binding);
     if (!coordEntry) return fail('COORDINATOR_UNAVAILABLE', '无法打开绑定发布协调器。');
@@ -1765,31 +2294,101 @@ function createRoleSplitController({
     const mergeReceipt = {
       approved: true,
       actor: 'owner',
-      mergeCardId: pendingMergeCard.mergeCardId,
-      mergeCardVersion: pendingMergeCard.mergeCardVersion,
-      baselineTreeHash: pendingMergeCard.baselineTreeHash,
-      finalTreeHash: pendingMergeCard.finalTreeHash,
+      mergeCardId: mergeCard.mergeCardId,
+      mergeCardVersion: mergeCard.mergeCardVersion,
+      baselineTreeHash: mergeCard.baselineTreeHash,
+      finalTreeHash: mergeCard.finalTreeHash,
       spaceId,
       bindingEpoch: binding.bindingEpoch ?? 0,
-      approvedSensitiveOps: Array.isArray(payload.approvedSensitiveOps) ? payload.approvedSensitiveOps.slice() : [],
+      // R11-I2 ②：原样下发，由 validateMergeReceipt → parseApprovedSensitiveOps 统一严格解析。
+      // 这里不许再做「非数组就降级成 []」的容错，否则对象入参会被悄悄洗成空数组。
+      approvedSensitiveOps: payload.approvedSensitiveOps,
       approvedAt: now(),
     };
 
     const pubRes = await publishWithMergeReceipt({
       coordinator: coordEntry.coordinator,
-      mergeCard: pendingMergeCard,
+      mergeCard,
       mergeReceipt,
       apply,
     });
 
-    if (pubRes && pubRes.ok) {
+    // R11-I2 ③（GF4R P3）：先判定「谁才是真正的发布赢家」。
+    // publishOnce 保证同键只有一个赢家（published:true && duplicate!==true）；其余窗口拿到的是
+    // duplicate 成功回执。结案审计只属于赢家，且按 卡标识@版本#发布号 只结一次。
+    const isPublishWinner = Boolean(
+      pubRes && pubRes.ok === true && pubRes.published === true && pubRes.duplicate !== true
+    );
+    const publishSettlementKey = isPublishWinner
+      ? `${mergeCard.mergeCardId}@v${mergeCard.mergeCardVersion}#${pubRes.publishId || 'no-publish-id'}`
+      : null;
+    if (isPublishWinner && settledPublishKeys.has(publishSettlementKey)) {
+      // 同一次发布已经结过案：审计以首结为准，这里只把原回执交回去。
+      return pubRes;
+    }
+    if (isPublishWinner) {
       lastLockError = null;
+      // R11-GF4 ②：结案（清待批卡 + 建回放缓存）只在「当前待批卡仍是进入时那张卡，且绑定代次 /
+      // 模式版本没变」时成立。在途发布期间别的窗可能已经暂存了新卡 B，或宿主已用模式变更作废了
+      // 整批卡；此时清空会误伤 B、重建缓存会让已失效的回执复活。成功回执本身照常返回、照常留审计。
+      const stillCurrentCard = pendingMergeCard
+        && pendingMergeCard === mergeCard
+        && pendingMergeCard.mergeCardId === mergeCard.mergeCardId
+        && pendingMergeCard.mergeCardVersion === mergeCard.mergeCardVersion;
+      const bindingAfterPublish = typeof getBinding === 'function' ? getBinding() : null;
+      const modeStateAfterPublish = currentModeState();
+      const scopeUnchanged = Boolean(bindingAfterPublish)
+        && mergeCard.bindingEpoch === (bindingAfterPublish.bindingEpoch ?? 0)
+        && mergeCard.modeRevision === modeStateAfterPublish.modeRevision;
+      const settleHere = Boolean(stillCurrentCard && scopeUnchanged);
+      settledPublishKeys.add(publishSettlementKey);
       lastPublishState = {
         published: Boolean(pubRes.published),
         duplicate: Boolean(pubRes.duplicate),
         receipt: pubRes.receipt || null,
         publishId: pubRes.publishId || null,
+        settlementKey: publishSettlementKey,
+        settledBy: 'publish_winner',
+        settledAt: now(),
+        // R11-GF3 ①：已发布（含被判重复）的合并卡结案留档，供两窗单独呈现「上次合并发布」。
+        mergeCardId: mergeCard.mergeCardId || null,
+        mergeCardVersion: mergeCard.mergeCardVersion || null,
+        planId: mergeCard.planId || null,
+        settled: settleHere,
+        // 两个原因可能同时成立（模式变更把整批卡清空，自然也就不是「当前那张卡」了）；
+        // 作用域失效是更强的原因，优先报它。
+        settlementSkippedReason: settleHere
+          ? null
+          : (!scopeUnchanged ? 'BINDING_OR_MODE_CHANGED' : 'PENDING_CARD_REPLACED'),
       };
+      if (settleHere) {
+        // R11-GF3 ①：合并卡一旦真正发布就不能再算"待批卡"。旧实现不清，下一次提案后两窗仍把
+        // 旧合并卡当当前待批卡渲染标题，把新分工卡（预算与批准按钮）藏在「合并发布确认卡」标题下。
+        // R11-GF4 ①：缓存带上原确认内容指纹 + 绑定代次 + 模式版本，迟到回放要逐项重验。
+        lastMergeCard = {
+          mergeCardId: mergeCard.mergeCardId,
+          mergeCardVersion: mergeCard.mergeCardVersion,
+          publishKey: mergeCard.publishKey || null,
+          planId: mergeCard.planId || null,
+          planRevision: mergeCard.planRevision === undefined ? null : mergeCard.planRevision,
+          spaceId: mergeCard.spaceId === undefined ? null : mergeCard.spaceId,
+          bindingEpoch: mergeCard.bindingEpoch === undefined ? null : mergeCard.bindingEpoch,
+          modeRevision: mergeCard.modeRevision === undefined ? null : mergeCard.modeRevision,
+          baselineTreeHash: mergeCard.baselineTreeHash || null,
+          finalTreeHash: mergeCard.finalTreeHash || null,
+          sensitiveOps: normalizeMergeOpKeys(mergeCard.sensitiveOps),
+          approvedSensitiveOps: normalizeMergeOpKeys(mergeReceipt.approvedSensitiveOps),
+          receipt: lastPublishState.receipt,
+          publishId: lastPublishState.publishId,
+          settlementKey: lastPublishState.settlementKey,
+        };
+        lastMergeCard.confirmationDigest = mergeConfirmationDigest(lastMergeCard);
+        pendingMergeCard = null;
+      }
+    } else if (pubRes && pubRes.ok) {
+      // R11-I2 ③（GF4R P3）：重复成功（另一窗已是赢家）只回原回执，一律不动结案审计、
+      // 回放缓存、待批位与 lastLockError——否则败者的 published:false 会把赢家的结案记录冲掉。
+      return pubRes;
     } else if (pubRes) {
       // R11-GF P3-3：任何失败都必须改写 lastLockError，否则 PUBLISH_FAILED / PUBLISH_IN_PROGRESS
       // 之后快照里还留着上一次的锁错误，界面会读成「还在锁着」。
@@ -1874,6 +2473,9 @@ function createRoleSplitController({
     getState,
     proposePlan,
     approvePlan,
+    // R11-I2 ①：宿主启动写手后调用一次，第二次只报「已派发」；也用于读认领台账。
+    markPlanDispatched,
+    getPlanRuns: () => planRunState(),
     stageDeltaCard,
     approveDelta,
     stageMergeCard,
@@ -1912,6 +2514,10 @@ module.exports = {
   createMergeConfirmationCard,
   validateMergeReceipt,
   publishWithMergeReceipt,
+  // R11-I2 ②：批准项的唯一严格解析入口（首次 / 并发 / 迟到回放共用）。
+  parseApprovedSensitiveOps,
+  trustedSensitiveOpKeys,
+  SENSITIVE_OP_REASONS,
   createRoleSplitController,
   // re-export for budget helpers convenience
   openBudgetLedger,
