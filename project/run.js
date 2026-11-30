@@ -10446,18 +10446,56 @@ function createProjectManager(deps = {}) {
 
   // 写手传输层：注入的只是**传输**（模型/CLI 那一步），宿主的私有副本、租约、回显凭证、
   // 写前拦截、写后复算都在这里（生产代码）完成。
-  function roleSplitWriterTransport() {
-    if (deps && typeof deps.roleSplitWriterTransport === 'function') return deps.roleSplitWriterTransport;
-    if (typeof global.__TEST_ROLE_SPLIT_WRITER_TRANSPORT__ === 'function') {
-      return global.__TEST_ROLE_SPLIT_WRITER_TRANSPORT__;
+  //
+  // R11-I5A2：生产默认按卡面 toolId 从 workers 的适配器目录取真实适配器（不再只认注入与
+  // 全局后门）。目录里一件写手都没有 → 返回 null，上层如实报 WRITER_TRANSPORT_UNAVAILABLE。
+  function roleSplitWorkerAdapters() {
+    try {
+      return require('../workers');
+    } catch (_) {
+      return null;
     }
-    return null;
   }
 
-  function roleSplitBlindTestDriver() {
+  function roleSplitWriterTransport() {
+    if (deps && typeof deps.roleSplitWriterTransport === 'function') return deps.roleSplitWriterTransport;
+    const workers = roleSplitWorkerAdapters();
+    const available = workers && typeof workers.listRoleSplitAdapters === 'function'
+      ? workers.listRoleSplitAdapters({ kind: 'writer' })
+      : [];
+    if (available.length === 0) return null;
+    return async ({ call, request } = {}) => {
+      const adapter = typeof workers.getRoleSplitAdapter === 'function'
+        ? workers.getRoleSplitAdapter(call && call.toolId)
+        : null;
+      if (!adapter) {
+        return {
+          ok: false,
+          code: 'WRITER_TRANSPORT_UNAVAILABLE',
+          detail: `卡面写手工具 ${(call && call.toolId) || 'unknown'} 没有登记在适配器目录里。`,
+        };
+      }
+      return adapter.invoke({ call, request });
+    };
+  }
+
+  // 盲测驱动：同样从适配器目录按卡面测试员 toolId 取，且必须是登记了 tester_text_channel 的测试适配器。
+  function roleSplitBlindTestDriver(tester) {
     if (deps && typeof deps.roleSplitBlindTest === 'function') return deps.roleSplitBlindTest;
-    if (typeof global.__TEST_ROLE_SPLIT_BLIND_TEST__ === 'function') return global.__TEST_ROLE_SPLIT_BLIND_TEST__;
-    return null;
+    const toolId = tester && typeof tester.toolId === 'string' ? tester.toolId.trim() : '';
+    if (!toolId) return null;
+    const workers = roleSplitWorkerAdapters();
+    const adapter = workers && typeof workers.getRoleSplitAdapter === 'function'
+      ? workers.getRoleSplitAdapter(toolId)
+      : null;
+    if (!adapter || adapter.kind !== 'tester' || !adapter.capabilities.includes('tester_text_channel')) return null;
+    return async ({ card, tester: testerPick, waves, writerResults }) => adapter.invoke({
+      call: { callId: `${(card && card.planId) || 'plan'}:blind`, toolId, model: adapter.model },
+      tester: testerPick,
+      card,
+      waves,
+      writerResults,
+    });
   }
 
   function safeRoleSplitSegment(raw) {
@@ -10741,17 +10779,35 @@ function createProjectManager(deps = {}) {
           goal: card.goal || '',
           task,
           sandboxDir,
+          baselineDir,
+          bindingId: binding.bindingId || binding.realPath,
           allowedPaths: writes,
           toolId: pick.toolId,
           waveIndex,
+          instruction: `${card.goal || ''}${card.goal ? '\n' : ''}任务 ${task.taskId}：只改 ${writes.join('、') || '（空）'}`,
         },
       });
       if (!invoked.ok) return invoked;
       const response = invoked.response || {};
+      // R11-I5A2：写手怎么写都行，宿主只认「私有副本 ↔ 基线副本」的真实差异。
+      // 自报 edits 只用来做写前拦截，实际写集一律以差异为准（改了没报也会现形）。
       const applied = applyRoleSplitEdits({ sandboxDir, allowedPaths: writes, edits: response.edits });
       if (!applied.ok) return applied;
+      const diff = roleExecution.diffTrees(baselineDir, sandboxDir, { ignoreDirs: ['.git', 'node_modules', '.my-agent'] });
+      if (!diff || diff.ok !== true) {
+        return { ok: false, code: (diff && diff.code) || 'TREE_DIFF_FAILED', detail: (diff && diff.detail) || '写后真实差异不可用。' };
+      }
+      const scoped = roleExecution.assertWriterScope({
+        changedPaths: diff.changedPaths,
+        allowedPaths: writes,
+        symlinks: diff.symlinks,
+      });
+      if (!scoped.ok) {
+        return { ...scoped, diff: { added: diff.added, modified: diff.modified, deleted: diff.deleted } };
+      }
+      const actualPaths = diff.changedPaths.slice().sort();
       const baselineHashes = {};
-      for (const rel of applied.actualPaths) {
+      for (const rel of actualPaths) {
         const abs = path.join(baselineDir, ...rel.split('/'));
         try {
           baselineHashes[rel] = fs.existsSync(abs)
@@ -10761,7 +10817,8 @@ function createProjectManager(deps = {}) {
           baselineHashes[rel] = null;
         }
       }
-      ledger.close({ leaseId: granted.lease.leaseId, generation: granted.lease.generation, frozenHash: applied.treeHash });
+      const finalTreeHash = roleSplitTreeHash(sandboxDir);
+      ledger.close({ leaseId: granted.lease.leaseId, generation: granted.lease.generation, frozenHash: finalTreeHash });
       return {
         ok: true,
         taskId: task.taskId,
@@ -10769,11 +10826,12 @@ function createProjectManager(deps = {}) {
         sandboxDir,
         callId: call.callId,
         transportFingerprint: invoked.transportFingerprint,
-        actualPaths: applied.actualPaths,
+        actualPaths,
+        diff: { added: diff.added, modified: diff.modified, deleted: diff.deleted },
         baselinePaths,
         baselineDir,
         baselineHashes,
-        treeHash: applied.treeHash,
+        treeHash: finalTreeHash,
       };
     };
 
@@ -10902,7 +10960,7 @@ function createProjectManager(deps = {}) {
           detail: '卡上没有登记 tester_text_channel 的测试位工具，拒绝派发盲测。',
         };
       }
-      const driver = roleSplitBlindTestDriver();
+      const driver = roleSplitBlindTestDriver(tester);
       if (!driver) {
         return {
           ok: false,
@@ -11012,10 +11070,6 @@ function createProjectManager(deps = {}) {
     if (!hit) return null;
     const { promise, ...rest } = hit;
     return { ...rest, settled: hit.settled === true || !promise };
-  }
-
-  if (typeof global !== 'undefined') {
-    global.__TEST_ROLE_SPLIT_RUN_STATE__ = (claimId) => getRoleSplitRunState(claimId);
   }
 
   return {

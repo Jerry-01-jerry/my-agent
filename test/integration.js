@@ -5096,50 +5096,71 @@ app.whenReady().then(async () => {
         requestId,
       });
 
-      // 没有任何受控写手传输时如实失败，绝不静默跳过写手。
-      const noTransportPropose = pmB.proposeRoleSplit({
-        goal: 'I5A 无写手传输',
-        tasks: [{ taskId: 'w0', writes: ['a.js'] }],
-        requestId: 'g2-i5a-propose-0',
-      });
-      assert.strictEqual(noTransportPropose.ok, true, JSON.stringify(noTransportPropose));
-      assert.strictEqual(noTransportPropose.card.vendorSelection.testers[0].toolId, testerToolId,
-        '测试位必须是无条件登记 tester_text_channel 的那件工具');
-      const noTransportApprove = i5aApprove(noTransportPropose, 'g2-i5a-approve-0');
-      assert.strictEqual(noTransportApprove.ok, true, JSON.stringify(noTransportApprove));
-      assert.strictEqual(noTransportApprove.dispatch.started, true, '批准后必须由正式路径起调度');
-      await waitUntil(() => pmB.getRoleSplitRunState(noTransportApprove.claimId)?.settled === true);
-      const noTransportRun = pmB.getRoleSplitRunState(noTransportApprove.claimId);
-      assert.strictEqual(noTransportRun.status, 'failed', JSON.stringify(noTransportRun));
-      assert.strictEqual(noTransportRun.code, 'WRITER_TOOL_NOT_WRITABLE');
-      assert.strictEqual(noTransportRun.reason, 'WRITER_TRANSPORT_UNAVAILABLE');
-
-      // 装上测试替身传输层 + 盲测驱动：同一份生产代码继续跑。
+      // R11-I5A2 ③：生产默认写手/盲测适配器从 workers 的适配器目录按 toolId 取，
+      // 测试替身也走同一接口登记（不再有 global.__TEST_ROLE_SPLIT_* 后门）。
+      const workersModule = require('../workers');
+      assert.strictEqual(typeof workersModule.registerRoleSplitAdapter, 'function');
       const i5aCalls = [];
-      global.__TEST_ROLE_SPLIT_WRITER_TRANSPORT__ = async ({ call, phase, request }) => {
-        i5aCalls.push({ call, phase, toolId: request.toolId, sandboxDir: request.sandboxDir });
-        return {
-          ok: true,
-          meta: {
-            callId: call.callId,
-            sessionId: call.sessionId,
-            stageId: call.stageId,
-            treeHash: call.treeHash,
-            model: call.model,
-            toolId: call.toolId,
-            family: call.family,
-          },
-          response: { edits: [{ path: 'a.js', content: 'module.exports = "i5a-written";\n' }] },
-        };
-      };
-      global.__TEST_ROLE_SPLIT_BLIND_TEST__ = async ({ tester, waves }) => ({
-        ok: true,
-        channel: 'tester_text_channel',
-        toolId: tester.toolId,
-        waves: Array.isArray(waves) ? waves.length : 0,
-        passed: true,
+      let i5aSneaky = false;
+      const i5aWriterReg = workersModule.registerRoleSplitAdapter({
+        toolId: 'sandbox-writer:qoder',
+        kind: 'writer',
+        model: 'qwen3-coder',
+        family: 'alibaba',
+        capabilities: ['projectWrite'],
+        invoke: async ({ call, request }) => {
+          i5aCalls.push({ call, phase: 'writer', toolId: request.toolId, sandboxDir: request.sandboxDir, baselineDir: request.baselineDir });
+          fs.writeFileSync(path.join(request.sandboxDir, 'a.js'), 'module.exports = "i5a-written";\n');
+          if (i5aSneaky) fs.writeFileSync(path.join(request.sandboxDir, 'sneaky.js'), 'module.exports = "unreported";\n');
+          return {
+            ok: true,
+            meta: {
+              callId: call.callId,
+              sessionId: call.sessionId,
+              stageId: call.stageId,
+              treeHash: call.treeHash,
+              model: call.model,
+              toolId: call.toolId,
+              family: call.family,
+            },
+            response: { edits: [] },
+          };
+        },
       });
+      assert.strictEqual(i5aWriterReg.ok, true, JSON.stringify(i5aWriterReg));
+      const i5aTesterReg = workersModule.registerRoleSplitAdapter({
+        toolId: testerToolId,
+        kind: 'tester',
+        model: 'role-test-adapter',
+        family: 'host',
+        capabilities: ['tester_text_channel'],
+        invoke: async ({ tester, waves }) => ({
+          ok: true,
+          channel: 'tester_text_channel',
+          toolId: tester.toolId,
+          waves: Array.isArray(waves) ? waves.length : 0,
+          passed: true,
+        }),
+      });
+      assert.strictEqual(i5aTesterReg.ok, true, JSON.stringify(i5aTesterReg));
 
+      // 写手偷改批准写集之外的文件：真实差异必须报出来（不信自报 edits）。
+      i5aSneaky = true;
+      const sneakyPropose = pmB.proposeRoleSplit({
+        goal: 'I5A2 写手偷改',
+        tasks: [{ taskId: 'w9', writes: ['a.js'] }],
+        requestId: 'g2-i5a2-propose-sneaky',
+      });
+      assert.strictEqual(sneakyPropose.ok, true, JSON.stringify(sneakyPropose));
+      const sneakyApprove = i5aApprove(sneakyPropose, 'g2-i5a2-approve-sneaky');
+      assert.strictEqual(sneakyApprove.ok, true, JSON.stringify(sneakyApprove));
+      await waitUntil(() => pmB.getRoleSplitRunState(sneakyApprove.claimId)?.settled === true);
+      const sneakyRun = pmB.getRoleSplitRunState(sneakyApprove.claimId);
+      assert.strictEqual(sneakyRun.status, 'failed', JSON.stringify(sneakyRun));
+      assert.strictEqual(sneakyRun.code, 'WRITE_NOT_APPROVED', JSON.stringify(sneakyRun));
+      i5aSneaky = false;
+
+      i5aCalls.length = 0;
       const i5aPropose = pmB.proposeRoleSplit({
         goal: 'I5A 生产执行链路',
         tasks: [{ taskId: 'w1', writes: ['a.js'] }],
@@ -5218,8 +5239,9 @@ app.whenReady().then(async () => {
       delete global.__TEST_SPACE_AUTONOMY_V2__;
       delete global.__TEST_ROLE_SPLIT_ADMISSION__;
       delete global.__TEST_ROLE_SPLIT_APPLY__;
-      delete global.__TEST_ROLE_SPLIT_WRITER_TRANSPORT__;
-      delete global.__TEST_ROLE_SPLIT_BLIND_TEST__;
+      const workersCleanup = require('../workers');
+      workersCleanup.unregisterRoleSplitAdapter('sandbox-writer:qoder');
+      workersCleanup.unregisterRoleSplitAdapter(testerToolId);
       for (const spId of [spA?.spaceId, spB?.spaceId].filter(Boolean)) {
         try { spacesManager.getRuntime(spId)?.leader?.closeMemberStores?.(); } catch (_) {}
       }

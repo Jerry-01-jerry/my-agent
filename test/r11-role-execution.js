@@ -181,10 +181,56 @@ async function runRoleExecutionTests(test) {
       },
     }));
     assert.equal(res.ok, false, JSON.stringify(res));
-    assert.equal(res.code, 'WRITER_FAILED');
+    // 整轮中止的结论保留，但「为什么停」必须原样带上（I5A2 收口）。
+    assert.equal(res.code, 'ADAPTER_INVOKE_FAILED', JSON.stringify(res));
+    assert.equal(res.writerCode, 'ADAPTER_INVOKE_FAILED');
+    assert.equal(res.failedTaskId, 't1');
     assert.equal(calls.length, 1, '归因必须收到一次失败输入');
-    assert.equal(calls[0].code, 'WRITER_FAILED');
+    assert.equal(calls[0].code, 'ADAPTER_INVOKE_FAILED');
     assert.equal(res.attribution.action, 'retry_writer');
+  });
+
+  await test('R11-I5A2 ① 真实差异：新增/修改/删除全部算出来，.git 与 node_modules 不看', async () => {
+    const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'i5a2-diff-'));
+    const base = path.join(dir, 'base');
+    const cand = path.join(dir, 'cand');
+    fs.mkdirSync(path.join(base, '.git'), { recursive: true });
+    fs.mkdirSync(path.join(cand, '.git'), { recursive: true });
+    fs.writeFileSync(path.join(base, 'a.js'), 'a=1\n');
+    fs.writeFileSync(path.join(cand, 'a.js'), 'a=2\n');
+    fs.writeFileSync(path.join(base, 'keep.js'), 'k\n');
+    fs.writeFileSync(path.join(cand, 'keep.js'), 'k\n');
+    fs.writeFileSync(path.join(base, 'gone.js'), 'g\n');
+    fs.writeFileSync(path.join(cand, 'new.js'), 'n\n');
+    fs.writeFileSync(path.join(base, '.git', 'HEAD'), 'x\n');
+    fs.writeFileSync(path.join(cand, '.git', 'HEAD'), 'y\n');
+    const diff = roleExecution.diffTrees(base, cand);
+    assert.equal(diff.ok, true, JSON.stringify(diff));
+    assert.deepEqual(diff.added, ['new.js']);
+    assert.deepEqual(diff.modified, ['a.js']);
+    assert.deepEqual(diff.deleted, ['gone.js']);
+    assert.deepEqual(diff.changedPaths, ['new.js', 'a.js', 'gone.js']);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  await test('R11-I5A2 ① 真实差异越界即拒：写手改了没报也拦，符号链接一并拒', async () => {
+    const outside = roleExecution.assertWriterScope({
+      changedPaths: ['src/a.js', 'src/sneaky.js'],
+      allowedPaths: ['src/a.js'],
+    });
+    assert.equal(outside.ok, false, JSON.stringify(outside));
+    assert.equal(outside.code, 'WRITE_NOT_APPROVED');
+    assert.deepEqual(outside.paths, ['src/sneaky.js']);
+    const link = roleExecution.assertWriterScope({
+      changedPaths: ['src/a.js'],
+      allowedPaths: ['src/a.js'],
+      symlinks: ['src/evil-link'],
+    });
+    assert.equal(link.ok, false, JSON.stringify(link));
+    assert.equal(link.code, 'WRITE_NOT_APPROVED');
+    assert.deepEqual(link.symlinks, ['src/evil-link']);
+    const clean = roleExecution.assertWriterScope({ changedPaths: ['src/a.js'], allowedPaths: ['src/a.js'] });
+    assert.equal(clean.ok, true, JSON.stringify(clean));
   });
 
   // ── 变异探针：每条只改 role-execution.js 的一个点，同一条用例必须把它抓出来 ──
@@ -237,6 +283,31 @@ async function runRoleExecutionTests(test) {
     }));
     return Boolean(res && res.attribution);
   };
+  const diffSeesAdded = async (mod) => {
+    const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'i5a2-mut-diff-'));
+    const base = path.join(dir, 'base');
+    const cand = path.join(dir, 'cand');
+    fs.mkdirSync(base, { recursive: true });
+    fs.mkdirSync(cand, { recursive: true });
+    fs.writeFileSync(path.join(base, 'a.js'), 'a=1\n');
+    fs.writeFileSync(path.join(cand, 'a.js'), 'a=2\n');
+    fs.writeFileSync(path.join(cand, 'new.js'), 'n\n');
+    const diff = mod.diffTrees(base, cand);
+    fs.rmSync(dir, { recursive: true, force: true });
+    return { added: diff.added, modified: diff.modified };
+  };
+  const scopeBlocksOutside = async (mod) => {
+    const res = mod.assertWriterScope({ changedPaths: ['src/a.js', 'src/x.js'], allowedPaths: ['src/a.js'] });
+    return { ok: res.ok, code: res.code || null };
+  };
+  const writerCodePreserved = async (mod) => {
+    const res = await mod.runRoleSplitExecution(baseOptions({
+      tasks: [singleTask],
+      approvedPaths: ['src/a.js'],
+      startWriter: async () => ({ ok: false, code: 'WRITE_NOT_APPROVED', detail: '越界' }),
+    }));
+    return res.code;
+  };
   const blindRecorded = async (mod) => {
     const res = await mod.runRoleSplitExecution(baseOptions({
       tasks: [singleTask],
@@ -281,9 +352,30 @@ async function runRoleExecutionTests(test) {
       replacements: [['    blindTest: blind,', '    blindTest: null, // 变异点：盲测结果不落账']],
       probe: blindRecorded,
     },
+    {
+      name: '真实差异看不到新增文件',
+      replacements: [['    if (!base.files.has(rel)) {\n      added.push(rel);\n      continue;\n    }',
+        '    if (!base.files.has(rel)) {\n      continue; // 变异点：新增文件不算改动\n    }']],
+      probe: diffSeesAdded,
+    },
+    {
+      name: '真实差异看不到内容变化',
+      replacements: [['    if (base.files.get(rel) !== hash) modified.push(rel);', '    if (false) modified.push(rel); // 变异点：内容变化不算改动']],
+      probe: diffSeesAdded,
+    },
+    {
+      name: '越界写不按真实差异拦',
+      replacements: [['  const outside = paths.filter((rel) => !allowed.has(rel));', '  const outside = []; // 变异点：不查越界']],
+      probe: scopeBlocksOutside,
+    },
+    {
+      name: '写手失败码被整轮中止盖掉',
+      replacements: [["        code: firstCode && firstCode !== 'WRITER_FAILED' ? firstCode : 'WRITER_FAILED',", "        code: 'WRITER_FAILED', // 变异点：盖掉具体失败码"]],
+      probe: writerCodePreserved,
+    },
   ];
 
-  await test('R11-I5A 变异探针：执行编排的 6 个关键保证逐条注入，全部被同一条用例捕获', async () => {
+  await test('R11-I5A/I5A2 变异探针：执行编排与真实差异的 10 个关键保证逐条注入，全部被同一条用例捕获', async () => {
     const captured = [];
     const missed = [];
     for (const mutant of mutants) {

@@ -8,7 +8,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 
 const candidateMod = require('../bin/candidate.cjs');
 const runMod = require('../bin/run.cjs');
@@ -238,6 +238,29 @@ process.stdin.on('end', () => {
 
     const capturedStdin = fs.readFileSync(stdinDump, 'utf8');
     assert.equal(capturedStdin, maliciousPrompt, 'exact prompt bytes must arrive on stdin');
+
+    // Direct bridge call with wrapped spawnFn to assert actual spawn options passed by candidate.cjs
+    const capturedSpawnCalls = [];
+    const wrappedSpawn = (cmd, args, options) => {
+      capturedSpawnCalls.push({ cmd, args: [...args], options: { ...options } });
+      return spawn(cmd, args, options);
+    };
+    const directRes = await candidateMod.runCandidateInvocation({
+      candidateLabel: 'codex',
+      prompt: maliciousPrompt,
+      caseId: 'P01_SPAWN_OPTS',
+      candidatesPath,
+      sidecarDir,
+      spawnFn: wrappedSpawn,
+    });
+    assert.equal(directRes.ok, true, directRes.errorDetail);
+    assert.equal(directRes.finalText, 'SAFE_OK');
+    assert.equal(capturedSpawnCalls.length, 1, 'bridge must invoke spawnFn exactly once');
+    assert.equal(capturedSpawnCalls[0].options.shell, false, 'bridge must pass shell: false to spawn');
+    assert.equal(capturedSpawnCalls[0].options.detached, true, 'bridge must pass detached: true to spawn');
+    assert.equal(capturedSpawnCalls[0].cmd, stubCli, 'bridge must spawn registered cliPath');
+    assert.ok(!capturedSpawnCalls[0].args.join(' ').includes('pwned.txt'), 'prompt text must never enter argv');
+    assert.equal(fs.existsSync(pwnMarker), false, 'shell metacharacters must never execute');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

@@ -26,13 +26,140 @@ const {
   verifyReleaseEvidence,
   MAX_CONCURRENT_MODULE_WRITERS,
 } = require('./role-run');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
 const { parseTestCommand } = require('./test-runner');
 const hostEvidence = require('./role-host-evidence');
 
-const ROLE_EXECUTION_VERSION = 'r11-i4.1';
+const ROLE_EXECUTION_VERSION = 'r11-i5a2.1';
+const DEFAULT_DIFF_IGNORE_DIRS = Object.freeze(['.git', 'node_modules', '.my-agent']);
 
 function fail(code, detail, extra = {}) {
   return { ok: false, code, error: code, detail, ...extra };
+}
+
+// ---------------------------------------------------------------------------
+// R11-I5A2：写手产出以**真实文件差异**为准（不信写手自报 edits）。
+//
+// 写手在 C2 私有副本里怎么改都行，宿主只认「私有副本 ↔ 它的基线副本」的内容差异：
+// 改了什么、加了什么、删了什么、动了符号链接，全部由这里算出来。写手偷偷改批准写集
+// 之外的文件，必然在这里现形。
+// ---------------------------------------------------------------------------
+
+function hashFile(absolute) {
+  try {
+    return crypto.createHash('sha256').update(fs.readFileSync(absolute)).digest('hex');
+  } catch (_) {
+    return null;
+  }
+}
+
+function scanTree(root, { ignoreDirs = DEFAULT_DIFF_IGNORE_DIRS } = {}) {
+  const ignore = new Set(ignoreDirs || []);
+  const files = new Map();
+  const symlinks = [];
+  const walk = (absolute, rel) => {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(absolute, { withFileTypes: true });
+    } catch (_) {
+      return;
+    }
+    for (const entry of entries) {
+      if (ignore.has(entry.name)) continue;
+      const childAbs = path.join(absolute, entry.name);
+      const childRel = rel ? `${rel}/${entry.name}` : entry.name;
+      if (entry.isSymbolicLink()) {
+        symlinks.push(childRel);
+        continue;
+      }
+      if (entry.isDirectory()) {
+        walk(childAbs, childRel);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      files.set(childRel, hashFile(childAbs));
+    }
+  };
+  walk(root, '');
+  return { files, symlinks };
+}
+
+/**
+ * 基线副本 vs 写后副本的真实差异。
+ * 返回 { ok, changed:[{path, kind}], added:[], modified:[], deleted:[], symlinks:[] }。
+ * 只要一边读不了就整体失败（不许把「读不到」当成「没改」）。
+ */
+function diffTrees(baselineDir, candidateDir, options = {}) {
+  if (typeof baselineDir !== 'string' || !baselineDir || typeof candidateDir !== 'string' || !candidateDir) {
+    return fail('TREE_DIFF_INVALID', '差异比对需要基线目录与写后目录两个绝对路径。');
+  }
+  let baseStat = null;
+  let candStat = null;
+  try {
+    baseStat = fs.statSync(baselineDir);
+    candStat = fs.statSync(candidateDir);
+  } catch (err) {
+    return fail('TREE_DIFF_UNREADABLE', `目录不可读：${(err && err.message) || String(err)}`);
+  }
+  if (!baseStat.isDirectory() || !candStat.isDirectory()) {
+    return fail('TREE_DIFF_INVALID', '差异比对的两个路径都必须是目录。');
+  }
+  const base = scanTree(baselineDir, options);
+  const cand = scanTree(candidateDir, options);
+  const added = [];
+  const modified = [];
+  const deleted = [];
+  for (const [rel, hash] of cand.files) {
+    if (!base.files.has(rel)) {
+      added.push(rel);
+      continue;
+    }
+    if (base.files.get(rel) !== hash) modified.push(rel);
+  }
+  for (const rel of base.files.keys()) {
+    if (!cand.files.has(rel)) deleted.push(rel);
+  }
+  added.sort();
+  modified.sort();
+  deleted.sort();
+  const changed = [
+    ...added.map((rel) => ({ path: rel, kind: 'added' })),
+    ...modified.map((rel) => ({ path: rel, kind: 'modified' })),
+    ...deleted.map((rel) => ({ path: rel, kind: 'deleted' })),
+  ];
+  return {
+    ok: true,
+    changed,
+    changedPaths: changed.map((item) => item.path),
+    added,
+    modified,
+    deleted,
+    symlinks: [...base.symlinks, ...cand.symlinks],
+  };
+}
+
+/**
+ * 真实差异必须落在批准写集内：写手自报的 edits 不参与范围判定。
+ * 符号链接一律算越界（沙盒里出现链接就是异常）。
+ */
+function assertWriterScope({ changedPaths, allowedPaths, symlinks = [] } = {}) {
+  const allowed = new Set((Array.isArray(allowedPaths) ? allowedPaths : []).map((item) => String(item).replace(/\\/g, '/')));
+  const paths = Array.isArray(changedPaths) ? changedPaths.map((item) => String(item).replace(/\\/g, '/')) : [];
+  const outside = paths.filter((rel) => !allowed.has(rel));
+  const links = (Array.isArray(symlinks) ? symlinks : []).filter((rel) => !allowed.has(String(rel)));
+  if (links.length > 0) {
+    return fail('WRITE_NOT_APPROVED', `写后副本里出现符号链接：${links.slice(0, 5).join('、')}`, {
+      paths: outside, symlinks: links,
+    });
+  }
+  if (outside.length > 0) {
+    return fail('WRITE_NOT_APPROVED', `写手改动了批准写集之外的文件（以真实差异为准）：${outside.slice(0, 5).join('、')}`, {
+      paths: outside,
+    });
+  }
+  return { ok: true, paths, outside: [] };
 }
 
 function isPlainRecord(value) {
@@ -243,10 +370,15 @@ async function executeRoleSplitRun({
     writerResults.push(...settled);
     if (failed.length > 0) {
       emit({ type: 'wave-failed', waveIndex, failed: failed.map((f) => f.taskId) });
+      // 写手失败的具体码（WRITE_NOT_APPROVED / TESTER_CHANNEL_MISSING / SCOPE_VIOLATION …）必须
+      // 原样带到上层：整轮中止的结论不能盖掉「为什么停」。
+      const firstCode = (failed[0] && (failed[0].code || failed[0].error)) || null;
       return {
         ok: false,
-        code: 'WRITER_FAILED',
-        error: 'WRITER_FAILED',
+        code: firstCode && firstCode !== 'WRITER_FAILED' ? firstCode : 'WRITER_FAILED',
+        error: firstCode || 'WRITER_FAILED',
+        writerCode: firstCode,
+        failedTaskId: (failed[0] && failed[0].taskId) || null,
         detail: `第 ${waveIndex} 波有写手失败，整轮中止（不冻结、不发布）。`,
         stage: 'writers',
         started: true,
@@ -471,6 +603,8 @@ async function executeRoleSplitRun({
 
 module.exports = {
   ROLE_EXECUTION_VERSION,
+  diffTrees,
+  assertWriterScope,
   hostExpectedSteps,
   createExecutionEchoInvoker,
   runRoleSplitExecution,

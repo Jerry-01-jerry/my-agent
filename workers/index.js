@@ -470,6 +470,195 @@ function buildQoderDispatchCapability(cliVersion, admission) {
   };
 }
 
+// ---------------------------------------------------------------------------
+// R11-I5A2：角色分工执行的适配器目录（生产默认写手 / 盲测通道）
+//
+// I5A 把调用链接进了 project/run.js，但生产默认写手传输只认 deps 注入和
+// global.__TEST_* 后门 —— 正式环境批准后永远 WRITER_TRANSPORT_UNAVAILABLE。
+// 这里给出一份**按 toolId 取真实适配器**的目录：生产路径直接查表，测试替身也
+// 通过同一接口登记（走适配器接口，不再靠全局后门）。
+// ---------------------------------------------------------------------------
+
+const ROLE_SPLIT_ADAPTERS = new Map();
+
+function normalizeRoleSplitAdapter(input) {
+  if (!input || typeof input !== 'object') {
+    return { ok: false, error: 'INVALID_ROLE_SPLIT_ADAPTER', detail: '适配器必须是对象。' };
+  }
+  const toolId = typeof input.toolId === 'string' ? input.toolId.trim() : '';
+  if (!toolId) {
+    return { ok: false, error: 'INVALID_ROLE_SPLIT_ADAPTER', detail: '适配器必须有非空 toolId。' };
+  }
+  const kind = input.kind === 'tester' ? 'tester' : (input.kind === 'writer' ? 'writer' : null);
+  if (!kind) {
+    return { ok: false, error: 'INVALID_ROLE_SPLIT_ADAPTER', detail: `适配器 ${toolId} 的 kind 只能是 writer 或 tester。` };
+  }
+  if (typeof input.invoke !== 'function') {
+    return { ok: false, error: 'INVALID_ROLE_SPLIT_ADAPTER', detail: `适配器 ${toolId} 必须实现 invoke()。` };
+  }
+  const capabilities = Array.isArray(input.capabilities)
+    ? [...new Set(input.capabilities.map((item) => String(item)).filter(Boolean))].sort()
+    : [];
+  if (kind === 'writer' && !capabilities.includes('projectWrite')) {
+    return { ok: false, error: 'INVALID_ROLE_SPLIT_ADAPTER', detail: `写手适配器 ${toolId} 必须声明 projectWrite 能力。` };
+  }
+  if (kind === 'tester' && !capabilities.includes('tester_text_channel')) {
+    return { ok: false, error: 'INVALID_ROLE_SPLIT_ADAPTER', detail: `测试适配器 ${toolId} 必须声明 tester_text_channel 能力。` };
+  }
+  return {
+    ok: true,
+    adapter: {
+      toolId,
+      kind,
+      model: input.model || null,
+      family: input.family || null,
+      label: input.label || toolId,
+      capabilities,
+      invoke: input.invoke,
+      registeredAt: Date.now(),
+    },
+  };
+}
+
+function registerRoleSplitAdapter(input) {
+  const normalized = normalizeRoleSplitAdapter(input);
+  if (!normalized.ok) return normalized;
+  const replaced = ROLE_SPLIT_ADAPTERS.has(normalized.adapter.toolId);
+  ROLE_SPLIT_ADAPTERS.set(normalized.adapter.toolId, normalized.adapter);
+  return { ok: true, toolId: normalized.adapter.toolId, replaced, kind: normalized.adapter.kind };
+}
+
+function unregisterRoleSplitAdapter(toolId) {
+  const key = typeof toolId === 'string' ? toolId.trim() : '';
+  if (!key) return { ok: false, error: 'INVALID_ROLE_SPLIT_ADAPTER', detail: 'toolId 不能为空。' };
+  return { ok: true, removed: ROLE_SPLIT_ADAPTERS.delete(key) };
+}
+
+function listRoleSplitAdapters({ kind = null, capability = null } = {}) {
+  const items = [...ROLE_SPLIT_ADAPTERS.values()];
+  return items.filter((adapter) => {
+    if (kind && adapter.kind !== kind) return false;
+    if (capability && !adapter.capabilities.includes(capability)) return false;
+    return true;
+  }).map((adapter) => ({ ...adapter }));
+}
+
+function readTextTree(root, rel, out, ignore) {
+  let entries = [];
+  try {
+    entries = fs.readdirSync(path.join(root, rel), { withFileTypes: true });
+  } catch (_) {
+    return;
+  }
+  for (const entry of entries) {
+    if (ignore.has(entry.name)) continue;
+    const childRel = rel ? `${rel}/${entry.name}` : entry.name;
+    if (entry.isSymbolicLink()) continue;
+    if (entry.isDirectory()) {
+      readTextTree(root, childRel, out, ignore);
+      continue;
+    }
+    if (!entry.isFile()) continue;
+    try {
+      out.set(childRel, fs.readFileSync(path.join(root, ...childRel.split('/')), 'utf8'));
+    } catch (_) {
+      /* 二进制或读不动就跳过：由宿主侧真实差异复算兜底 */
+    }
+  }
+  return out;
+}
+
+function diffFrozenToEdits(baselineDir, frozenDir) {
+  const ignore = new Set(['.git', 'node_modules', '.my-agent']);
+  const base = readTextTree(baselineDir, '', new Map(), ignore);
+  const cand = readTextTree(frozenDir, '', new Map(), ignore);
+  const edits = [];
+  for (const [rel, text] of cand) {
+    if (!base.has(rel) || base.get(rel) !== text) edits.push({ path: rel, content: text });
+  }
+  return edits;
+}
+
+let builtinQoderRoleSplitWriter = null;
+function getBuiltinQoderRoleSplitWriter() {
+  if (builtinQoderRoleSplitWriter === null) {
+    try {
+      builtinQoderRoleSplitWriter = createQoderSandboxWriter({});
+    } catch (_) {
+      builtinQoderRoleSplitWriter = false;
+    }
+  }
+  return builtinQoderRoleSplitWriter || null;
+}
+
+function buildQoderRoleSplitAdapter() {
+  return {
+    toolId: 'sandbox-writer:qoder',
+    kind: 'writer',
+    label: EXPERIMENTAL_QODER_WRITER_META.label,
+    model: EXPERIMENTAL_QODER_WRITER_META.model || QODER_DEFAULT_MODEL,
+    family: EXPERIMENTAL_QODER_WRITER_META.family,
+    capabilities: ['projectWrite'],
+    invoke: async ({ call = {}, request = {} } = {}) => {
+      const writer = getBuiltinQoderRoleSplitWriter();
+      if (!writer || typeof writer.runSandboxedWriteAndFreeze !== 'function') {
+        return { ok: false, code: 'WRITER_ADAPTER_UNAVAILABLE', detail: 'Qoder 沙盒写手未就绪，拒绝派发。' };
+      }
+      const run = await writer.runSandboxedWriteAndFreeze({
+        runId: call.callId || 'role-split',
+        binding: {
+          spaceId: call.spaceId || null,
+          folderId: request.bindingId || null,
+          realPath: request.baselineDir || request.sandboxDir,
+        },
+        instruction: request.instruction || '',
+        model: call.model || QODER_DEFAULT_MODEL,
+      });
+      if (!run || run.ok !== true) {
+        return {
+          ok: false,
+          code: (run && run.error) || 'WRITER_ADAPTER_FAILED',
+          detail: (run && run.detail) || 'Qoder 沙盒写手执行失败。',
+        };
+      }
+      const edits = diffFrozenToEdits(run.baselineDir, run.frozen && run.frozen.stagingDir);
+      if (typeof run.cleanup === 'function') {
+        try {
+          await run.cleanup();
+        } catch (_) { /* 清理失败不影响本轮结论 */ }
+      }
+      return {
+        ok: true,
+        meta: {
+          callId: call.callId,
+          sessionId: call.sessionId,
+          stageId: call.stageId,
+          treeHash: call.treeHash,
+          model: call.model || QODER_DEFAULT_MODEL,
+          toolId: 'sandbox-writer:qoder',
+          family: EXPERIMENTAL_QODER_WRITER_META.family,
+          adapterId: 'qoder-sandbox-writer',
+        },
+        response: { edits },
+      };
+    },
+  };
+}
+
+/**
+ * 按 toolId 取适配器。Qoder 经典写手按需装配（不预建 launcher，保持启动轻量）。
+ */
+function getRoleSplitAdapter(toolId) {
+  const key = typeof toolId === 'string' ? toolId.trim() : '';
+  if (!key) return null;
+  const registered = ROLE_SPLIT_ADAPTERS.get(key);
+  if (registered) return { ...registered };
+  if (key === 'sandbox-writer:qoder') {
+    return normalizeRoleSplitAdapter(buildQoderRoleSplitAdapter()).adapter || null;
+  }
+  return null;
+}
+
 function createWorkerRegistry({
   codexOptions = {},
   qoderOptions = {},
@@ -673,6 +862,10 @@ module.exports = {
   buildQoderDispatchCapability,
   collectAdapterCatalogEntries,
   resolveModelVendorPolicy,
+  registerRoleSplitAdapter,
+  unregisterRoleSplitAdapter,
+  listRoleSplitAdapters,
+  getRoleSplitAdapter,
   listMemberModelDescriptors,
   createWorkerRegistry,
 };
