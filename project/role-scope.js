@@ -1064,6 +1064,7 @@ function createWriteAuthorizer({ ledger, leaseId, generation, stage = null, now 
       const operation = request.operation === 'create' ? 'add' : request.operation === 'replace' ? 'modify' : request.operation;
       const allowed = (entry.operation === 'add' && operation === 'add' && entry.path === normalized.path)
         || (entry.operation === 'modify' && operation === 'modify' && entry.path === normalized.path)
+        || (entry.operation === 'delete' && operation === 'delete' && entry.path === normalized.path)
         || (entry.operation === 'chmod' && operation === 'modify' && entry.path === normalized.path)
         || (entry.operation === 'move' && operation === 'add' && entry.toPath === normalized.path);
       if (!allowed) {

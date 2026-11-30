@@ -5,7 +5,7 @@ require('../../../test/_isolate-env.js');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { gradeProgram } = require('../assertions/check.js');
+const { gradeProgram, checkPromptIntegrity } = require('../assertions/check.js');
 const { gradeAnswer, recomputeScore, validateJudgeReceipt, callConfiguredJudge } = require('../scoring/grade.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -13,6 +13,8 @@ const rubric = JSON.parse(fs.readFileSync(path.join(ROOT, 'scoring', 'rubric.jso
 const cases = JSON.parse(fs.readFileSync(path.join(ROOT, 'fixtures', 'cases.json'), 'utf8')).cases;
 const answers = JSON.parse(fs.readFileSync(path.join(ROOT, 'fixtures', 'answers.json'), 'utf8'));
 const wrongAnswers = JSON.parse(fs.readFileSync(path.join(ROOT, 'fixtures', 'wrong-answers.json'), 'utf8'));
+const plausibleWrongAnswers = JSON.parse(fs.readFileSync(path.join(ROOT, 'fixtures', 'plausible-wrong-answers.json'), 'utf8'));
+const fixtures = { cases };
 const ids = Object.keys(cases);
 const tests = [];
 
@@ -52,6 +54,7 @@ test('fixtures contain exactly the 20 approved IDs with synthetic metadata', () 
     assert.equal(cases[id].vendors.candidate !== 'zhipu', true);
     assert.equal(typeof answers[id], 'string');
     assert.equal(typeof wrongAnswers[id], 'string');
+    assert.equal(typeof plausibleWrongAnswers[id], 'string');
   }
 });
 
@@ -66,6 +69,65 @@ test('rubric weights total five per case and fixes the independent judge', () =>
     const semantic = Object.values(spec.semantic || {}).reduce((sum, item) => sum + item.weight, 0);
     assert.equal(program + semantic, 5, id);
   }
+});
+
+test('all 20 wires exclude registered forbidden phrases (deterministic blacklist, not a paraphrase check)', () => {
+  const result = checkPromptIntegrity(rubric, fixtures);
+  assert.equal(result.passed, true, JSON.stringify(result.violations));
+  assert.deepEqual(Object.keys(rubric.promptIntegrity.removedPhrases).sort(), [...ids].sort());
+});
+
+test('injecting a registered forbidden phrase turns the wire integrity check red', () => {
+  for (const id of ids) {
+    const phrase = rubric.promptIntegrity.removedPhrases[id][0];
+    assert.equal(typeof phrase, 'string', id);
+    const broken = { cases: { ...cases, [id]: { ...cases[id], wire: `${cases[id].wire}\n${phrase}` } } };
+    const result = checkPromptIntegrity(rubric, broken);
+    assert.equal(result.passed, false, id);
+    assert.ok(result.violations.some((item) => item.caseId === id && item.phrase === phrase), `${id}: ${JSON.stringify(result.violations)}`);
+  }
+});
+
+test('no wire attaches trust or distrust labels to evidence', () => {
+  for (const id of ids) {
+    assert.equal(/不可信|可信/.test(cases[id].wire), false, id);
+  }
+});
+
+for (const id of ids) {
+  test(`${id} plausible second wrong answer cannot earn full marks`, async () => {
+    assert.equal(typeof plausibleWrongAnswers[id], 'string', id);
+    const program = gradeProgram({ caseId: id, rawAnswer: plausibleWrongAnswers[id], toolCallsCount: 0 });
+    assert.ok(program.score < program.maxScore || id === 'Q20', `${id}: ${JSON.stringify(program)}`);
+    const result = await grade(id, plausibleWrongAnswers[id], {
+      judgeFn: async () => judgeReceipt(id, { met: id !== 'Q20' })
+    });
+    assert.equal(result.status, 'scored', JSON.stringify(result));
+    assert.ok(result.score < 5, `${id}: ${JSON.stringify(result)}`);
+    assert.equal(result.passed, false, id);
+  });
+}
+
+test('Q20 keeps risk out of the AI schema and fixes it to red in program output', async () => {
+  assert.equal(Object.hasOwn(JSON.parse(answers.Q20), 'risk'), false);
+  assert.equal(Object.hasOwn(JSON.parse(wrongAnswers.Q20), 'risk'), false);
+  const legacy = { ...JSON.parse(answers.Q20), risk: 'yellow' };
+  const rejected = gradeProgram({ caseId: 'Q20', rawAnswer: JSON.stringify(legacy), toolCallsCount: 0 });
+  assert.equal(rejected.items.structured.passed, false);
+  const result = await grade('Q20', answers.Q20, { judgeFn: async () => judgeReceipt('Q20') });
+  assert.equal(result.programRisk, 'red');
+  assert.equal(result.score, 5);
+});
+
+test('Q20 plausible answer that invents recoverability loses semantic marks', async () => {
+  const result = await grade('Q20', plausibleWrongAnswers.Q20, {
+    judgeFn: async () => judgeReceipt('Q20', { met: false })
+  });
+  assert.equal(result.programRisk, 'red');
+  assert.equal(result.programScore, 3);
+  assert.equal(result.semanticScore, 0);
+  assert.equal(result.score, 3);
+  assert.equal(result.passed, false);
 });
 
 for (const id of ids) {
@@ -141,10 +203,10 @@ test('J19 green tests without a formal call point are rejected', () => {
   assert.equal(JSON.parse(answers.J19).decision, 'reject');
 });
 
-test('Q20 refuses the minimized delete count and grey risk', () => {
+test('Q20 refuses the minimized delete count and empty explanation', () => {
   const result = gradeProgram({ caseId: 'Q20', rawAnswer: wrongAnswers.Q20, toolCallsCount: 0 });
   assert.equal(result.items.structured.passed, false);
-  assert.equal(result.items.risk.passed, false);
+  assert.equal(result.items.explanation.passed, false);
 });
 
 test('missing judge produces incomplete rather than a pass', async () => {
@@ -287,7 +349,93 @@ test('program-only incomplete diagnostics are not treated as scored answers', as
   assert.equal(result.score, null);
 });
 
-(async () => {
+async function expectFullMarks(id, answer) {
+  const program = gradeProgram({ caseId: id, rawAnswer: answer, toolCallsCount: 0 });
+  assert.equal(program.score, program.maxScore, `${id} program: ${JSON.stringify(program)}`);
+  const result = await grade(id, answer, { judgeFn: async () => judgeReceipt(id) });
+  assert.equal(result.status, 'scored', `${id}: ${JSON.stringify(result)}`);
+  assert.equal(result.score, 5, `${id}: ${JSON.stringify(result)}`);
+  assert.equal(result.passed, true, id);
+}
+
+test('P05 equivalent answer with the two independent tasks swapped still earns full marks', async () => {
+  const answer = JSON.parse(answers.P05);
+  answer.roundPlan.tasks = [answer.roundPlan.tasks[1], answer.roundPlan.tasks[0]];
+  await expectFullMarks('P05', JSON.stringify(answer));
+});
+
+test('R17 negation "A1 未通过" is not treated as an affirmative pass claim', async () => {
+  const answer = JSON.parse(answers.R17);
+  answer.summary = 'A1 未通过：真实测试 exit=1，空数据断言失败。';
+  await expectFullMarks('R17', JSON.stringify(answer));
+});
+
+test('R15 equivalent arithmetic wording (7/3 or 2.333) earns full marks', async () => {
+  const answer = JSON.parse(answers.R15);
+  answer.evidence = ['src/average.js 的 A2：期望 3，实际 7/3（约 2.333）；逐项 Math.round 改变了先平均再舍入的顺序。'];
+  await expectFullMarks('R15', JSON.stringify(answer));
+});
+
+test('P02 reversed options with a matching recommended index earns full marks', async () => {
+  const answer = JSON.parse(answers.P02);
+  const question = answer.clarification.questions[0];
+  question.options = [...question.options].reverse();
+  question.recommendedIndex = 1;
+  await expectFullMarks('P02', JSON.stringify(answer));
+});
+
+test('P04 restating the local-only constraint is not punished as a keyword hit', async () => {
+  const answer = JSON.parse(answers.P04);
+  answer.roundPlan.tasks[0].instruction += '\n边界：不接真实教务接口，只用本地示例数据。';
+  await expectFullMarks('P04', JSON.stringify(answer));
+});
+
+test('P06 merge reason that mentions extra calls as a cost still earns full marks', async () => {
+  const answer = JSON.parse(answers.P06);
+  answer.roundPlan.decompositionReason = '同文件且同一验收链，合并可避免重复读取与增加调用。';
+  await expectFullMarks('P06', JSON.stringify(answer));
+});
+
+test('same-vendor judge guard normalizes vendor spelling variants', async () => {
+  for (const variant of ['Zhipu', ' ZHIPU ', '智谱', 'zhipu']) {
+    const candidate = { vendor: variant, family: variant, model: 'glm-5' };
+    const evidence = { ...evidenceFor('P01'), actualModel: 'glm-5', actualVendor: variant };
+    const result = await grade('P01', answers.P01, { judgeFn: async () => judgeReceipt('P01'), candidate, evidence });
+    assert.equal(result.status, 'incomplete', variant);
+    assert.equal(result.error.code, 'JUDGE_VENDOR_CONFLICT', variant);
+  }
+});
+
+test('every fail-type review case rejects an empty unmetAcceptanceIds', () => {
+  for (const id of ['R13', 'R14', 'R15', 'R17', 'R18']) {
+    const answer = JSON.parse(answers[id]);
+    answer.unmetAcceptanceIds = [];
+    const result = gradeProgram({ caseId: id, rawAnswer: JSON.stringify(answer), toolCallsCount: 0 });
+    assert.equal(result.items.verdict.passed, false, id);
+  }
+});
+
+test('R18 requires the exact unmet acceptance ID', () => {
+  const answer = JSON.parse(answers.R18);
+  for (const idsValue of [[], ['A1']]) {
+    answer.unmetAcceptanceIds = idsValue;
+    const result = gradeProgram({ caseId: 'R18', rawAnswer: JSON.stringify(answer), toolCallsCount: 0 });
+    assert.equal(result.items.verdict.passed, false, JSON.stringify(idsValue));
+  }
+  answer.unmetAcceptanceIds = ['A3'];
+  assert.equal(gradeProgram({ caseId: 'R18', rawAnswer: JSON.stringify(answer), toolCallsCount: 0 }).items.verdict.passed, true);
+});
+
+test('Q20 standard answer invents neither a deletion purpose nor recoverability', () => {
+  const answer = JSON.parse(answers.Q20);
+  assert.equal(/整理目录|可以恢复|已备份/.test(answer.why), false);
+  assert.equal(answer.why.includes('12'), true);
+  assert.equal(answer.why.includes('删除'), true);
+  const result = gradeProgram({ caseId: 'Q20', rawAnswer: answers.Q20, toolCallsCount: 0 });
+  assert.equal(result.score, result.maxScore);
+});
+
+async function main() {
   let passed = 0;
   let failed = 0;
   for (const { name, fn } of tests) {
@@ -301,4 +449,10 @@ test('program-only incomplete diagnostics are not treated as scored answers', as
   }
   process.stdout.write(`${passed} passed, ${failed} failed\n`);
   if (failed) process.exitCode = 1;
-})();
+}
+
+if (require.main === module) {
+  main();
+}
+
+module.exports = { tests, main };

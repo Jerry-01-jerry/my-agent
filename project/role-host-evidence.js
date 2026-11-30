@@ -132,6 +132,11 @@ const ROLE_GROUP_BY_CALL = Object.freeze({
 // 的（例如 Copilot：family uncertain、默认模型 auto、厂商策略对 auto 返回 vendorKnown:false），
 // 一律按未核实处理。
 const UNVERIFIED_VENDOR_FAMILIES = new Set(['uncertain', 'unknown']);
+// R11-I5A3 ②（P2-1）：回显只认适配器传输层的实际值。内置 Qoder 适配器把请求模型回填成
+// meta.model（workers/index.js:615、:637–640 的 call.model → meta.model），它的「回显」按定义
+// 就是 request-backfill，永远过不了 verifyActualEcho。选人层直接排除，不等运行阶段偶然的
+// 「写手列表为空」把它挡掉（那个门槛只要有别的写手登记就消失了）。
+const HOST_REQUEST_BACKFILL_TOOLS = new Set(['sandbox-writer:qoder']);
 // R11-I5A ⑦：目录里的模型也必须过厂商策略。之前只信 family 字符串，`model: 'auto'`
 // （resolveModelVendorPolicy 返回 vendorKnown:false）能被写成 openai 混进候选池。
 let resolveModelVendorPolicyFn = null;
@@ -156,10 +161,34 @@ function modelVendorPolicy(model) {
 // R11-I4H ②：盲测通道能力，由 role-admission 的适配器登记声明。
 const TESTER_CHANNEL_CAPABILITY = 'tester_text_channel';
 
+let getRoleSplitAdapterFn = null;
+function runtimeRoleSplitAdapter(toolId) {
+  if (!getRoleSplitAdapterFn) {
+    try {
+      const workers = require('../workers');
+      getRoleSplitAdapterFn = typeof workers.getRoleSplitAdapter === 'function'
+        ? workers.getRoleSplitAdapter
+        : null;
+    } catch (_) {
+      getRoleSplitAdapterFn = null;
+    }
+  }
+  if (!getRoleSplitAdapterFn) return null;
+  try {
+    return getRoleSplitAdapterFn(toolId) || null;
+  } catch (_) {
+    return null;
+  }
+}
+
 function isVerifiedVendorEntry(entry) {
   const family = entry && typeof entry.family === 'string' ? entry.family.trim().toLowerCase() : '';
   if (!family || UNVERIFIED_VENDOR_FAMILIES.has(family)) return false;
   if (entry && entry.vendorUncertain === true) return false;
+  // R11-I5A4（P2-1）：回显必定是请求回填的工具没有资格进任何角色池。
+  if (entry && entry.echoBackfill === true) return false;
+  const toolId = entry && typeof entry.toolId === 'string' ? entry.toolId.trim() : '';
+  if (toolId && HOST_REQUEST_BACKFILL_TOOLS.has(toolId)) return false;
   return true;
 }
 
@@ -399,11 +428,28 @@ function verifyVendorSelection({ selection, registryEntries } = {}) {
     registry: reg,
   });
   if (!picked.ok) return picked;
+  // R11-I5A4（P2-1）：selectRoleVendors 不保留原始 model 字段；这里把原始选角里的真实模型名
+  // 保留到冻结选角上（仅在原条目提供非空字符串 model 时附加，避免破坏无 model 老夹具的指纹），
+  // 供回显复验时把 Qwen4-Max 等目录模型名注册进别名表。
+  const preserveModel = (groupName, list) => {
+    const rawList = Array.isArray(selection[groupName]) ? selection[groupName] : [];
+    const modelByRoleId = new Map();
+    for (const raw of rawList) {
+      if (isPlainRecord(raw) && typeof raw.roleId === 'string' && raw.roleId.trim()
+        && typeof raw.model === 'string' && raw.model.trim()) {
+        modelByRoleId.set(raw.roleId.trim(), raw.model.trim());
+      }
+    }
+    return list.map((p) => {
+      const model = modelByRoleId.get(p.roleId);
+      return model ? { ...p, model } : { ...p };
+    });
+  };
   const frozen = {
-    writers: picked.selection.writers.map((p) => ({ ...p })),
-    testers: picked.selection.testers.map((p) => ({ ...p })),
-    reviewers: picked.selection.reviewers.map((p) => ({ ...p })),
-    contributors: picked.selection.contributors.map((p) => ({ ...p })),
+    writers: preserveModel('writers', picked.selection.writers),
+    testers: preserveModel('testers', picked.selection.testers),
+    reviewers: preserveModel('reviewers', picked.selection.reviewers),
+    contributors: preserveModel('contributors', picked.selection.contributors),
   };
   return {
     ok: true,
@@ -428,7 +474,12 @@ function normalizeCatalogEntries(catalogs) {
     // 但只有「自动选厂」（auto/fusion，厂商根本无法核实）才直接判未核实——旧目录里
     // qoder-pro / glm-4.7-flash 这类别名写成字符串本身仍指向确定厂商，不能一刀切杀掉。
     const policy = modelVendorPolicy(model);
-    const vendorUncertain = raw.vendorUncertain === true || policy.isAuto === true;
+    // R11-I5A3 ⑤（P2-5）：厂商策略说「厂商没核实」（vendorKnown:false，例如 space-bunny
+    // 的 vendor:unknown / isAuto:false）就不能进池；过去只看 isAuto，space-bunny 能混进来。
+    const vendorUncertain = raw.vendorUncertain === true
+      || policy.vendorKnown === false
+      || policy.isAuto === true;
+    const echoBackfill = HOST_REQUEST_BACKFILL_TOOLS.has(toolId) || raw.echoBackfill === true;
     const vendorPolicy = {
       vendor: policy.vendor || null,
       vendorKnown: policy.vendorKnown !== false,
@@ -451,6 +502,7 @@ function normalizeCatalogEntries(catalogs) {
       }
       existing.capabilities = [...new Set([...existing.capabilities, ...capabilities])].sort();
       existing.vendorUncertain = existing.vendorUncertain === true || vendorUncertain;
+      existing.echoBackfill = existing.echoBackfill === true || echoBackfill;
       existing.vendorPolicy = existing.vendorPolicy || vendorPolicy;
       existing.kind = existing.kind || (typeof raw.kind === 'string' ? raw.kind : null);
       continue;
@@ -462,6 +514,7 @@ function normalizeCatalogEntries(catalogs) {
       model,
       family,
       vendorUncertain,
+      echoBackfill,
       vendorPolicy,
       capabilities,
     });
@@ -528,14 +581,28 @@ function bindSelectionToAdapterEvidence({ selection, adapterEvidence } = {}) {
   // R11-I4G ② 控制器兜底：宿主万一递来一件「复核工具当写手」的选角，这里也必须拒。
   // 目录条目带能力表（projectWrite / review）；查不到条目就不插手，交给下面的未绑定分支。
   const catalogById = new Map();
+  const echoBackfillToolIds = new Set(HOST_REQUEST_BACKFILL_TOOLS);
+  for (const [toolId, meta] of Object.entries(verified)) {
+    if (meta && meta.echoBackfill === true) echoBackfillToolIds.add(toolId);
+  }
   const catalogInput = Array.isArray(adapterEvidence.catalogs) ? adapterEvidence.catalogs : [];
   for (const raw of catalogInput) {
     if (!isPlainRecord(raw) || typeof raw.toolId !== 'string') continue;
+    const trimmedId = raw.toolId.trim();
     const capabilities = Array.isArray(raw.capabilities)
       ? raw.capabilities.filter((cap) => typeof cap === 'string')
       : [];
-    catalogById.set(raw.toolId.trim(), capabilities);
+    catalogById.set(trimmedId, capabilities);
+    if (raw.echoBackfill === true) echoBackfillToolIds.add(trimmedId);
   }
+  const assertNotEchoBackfill = (group, roleId, toolId) => {
+    if (!toolId || !echoBackfillToolIds.has(toolId)) return null;
+    return fail(
+      'UNKNOWN_VENDOR',
+      `选角里 ${roleId || '(未署名)'} 指向的 ${toolId} 只能做请求模型回填（echoBackfill），不能进入分工选角。`,
+      { reason: 'ECHO_BACKFILL_ONLY', roleId, group, toolId }
+    );
+  };
   const assertRoleCapability = (group, roleId, toolId) => {
     if (group !== 'writers' || !toolId || !catalogById.has(toolId)) return null;
     const capabilities = catalogById.get(toolId);
@@ -609,6 +676,8 @@ function bindSelectionToAdapterEvidence({ selection, adapterEvidence } = {}) {
             { reason: 'SELECTION_TOOL_NOT_ADMITTED', roleId, group, toolId: detail.toolId }
           );
         }
+        const backfillFailure = assertNotEchoBackfill(group, roleId, detail.toolId);
+        if (backfillFailure) return backfillFailure;
         const capabilityFailure = assertRoleCapability(group, roleId, detail.toolId);
         if (capabilityFailure) return capabilityFailure;
         const testerFailure = assertTesterChannel(group, roleId, detail.toolId);
@@ -621,6 +690,8 @@ function bindSelectionToAdapterEvidence({ selection, adapterEvidence } = {}) {
         missing.push({ roleId, group, toolId });
         continue;
       }
+      const fallbackBackfillFailure = assertNotEchoBackfill(group, roleId, toolId);
+      if (fallbackBackfillFailure) return fallbackBackfillFailure;
       const fallbackCapabilityFailure = assertRoleCapability(group, roleId, toolId);
       if (fallbackCapabilityFailure) return fallbackCapabilityFailure;
       const fallbackTesterFailure = assertTesterChannel(group, roleId, toolId);
@@ -1332,7 +1403,12 @@ function buildRoleVendorEvidence({ registry, installedAdapters, requiredAdapters
   const writable = verifiedOnly.filter(canWrite);
   const reviewable = verifiedOnly.filter(canReview);
   const refusedVendors = sorted.filter((entry) => !isVerifiedVendorEntry(entry))
-    .map((entry) => ({ toolId: entry.toolId, family: entry.family }));
+    .map((entry) => ({
+      toolId: entry.toolId,
+      family: entry.family,
+      reason: entry.echoBackfill === true ? 'ECHO_BACKFILL_ONLY' : 'VENDOR_UNVERIFIED',
+      ...(entry.vendorPolicy ? { vendorPolicy: entry.vendorPolicy } : {}),
+    }));
   if (writable.length === 0) {
     return fail('SELECTION_ROLE_CAPABILITY_MISSING', '宿主没有任何具备写能力的已装工具，拒绝出卡：这样的选角派下去写手一定跑不动。', {
       reason: 'WRITER_TOOL_NOT_WRITABLE',
@@ -1360,16 +1436,46 @@ function buildRoleVendorEvidence({ registry, installedAdapters, requiredAdapters
       && Array.isArray(meta.capabilities)
       && meta.capabilities.includes(TESTER_CHANNEL_CAPABILITY))
     .map(([toolId, meta]) => {
-      const model = typeof meta.model === 'string' && meta.model.trim() ? meta.model.trim() : toolId;
-      const family = typeof meta.family === 'string' && meta.family.trim() ? meta.family.trim().toLowerCase() : 'host';
-      const policy = modelVendorPolicy(model);
+      // R11-I5A4（P2-5）：测试通道模型解析顺序：已装记录 → 目录条目 → 已注册运行时适配器元数据。
+      // 严禁用 toolId 顶替缺失模型绕过 vendorKnown:false——未声明模型一律按 vendorUncertain:true 拒入池。
+      const catalogEntry = catalog.entries.find((entry) => entry && entry.toolId === toolId) || null;
+      const runtimeAdapter = runtimeRoleSplitAdapter(toolId);
+      const declaredModel = (typeof meta.model === 'string' && meta.model.trim())
+        ? meta.model.trim()
+        : (catalogEntry && typeof catalogEntry.model === 'string' && catalogEntry.model.trim())
+          ? catalogEntry.model.trim()
+          : (runtimeAdapter && typeof runtimeAdapter.model === 'string' && runtimeAdapter.model.trim())
+            ? runtimeAdapter.model.trim()
+            : '';
+      const rawFamily = (typeof meta.family === 'string' && meta.family.trim())
+        ? meta.family.trim()
+        : (catalogEntry && typeof catalogEntry.family === 'string' && catalogEntry.family.trim())
+          ? catalogEntry.family.trim()
+          : (runtimeAdapter && typeof runtimeAdapter.family === 'string' && runtimeAdapter.family.trim())
+            ? runtimeAdapter.family.trim()
+            : 'host';
+      const family = rawFamily.toLowerCase();
+      const policy = declaredModel
+        ? modelVendorPolicy(declaredModel)
+        : { vendor: null, vendorKnown: false, isAuto: false };
+      const vendorUncertain = meta.vendorUncertain === true
+        || Boolean(catalogEntry && catalogEntry.vendorUncertain === true)
+        || declaredModel === ''
+        || policy.vendorKnown === false
+        || policy.isAuto === true
+        || UNVERIFIED_VENDOR_FAMILIES.has(family);
+      const echoBackfill = HOST_REQUEST_BACKFILL_TOOLS.has(toolId)
+        || meta.echoBackfill === true
+        || Boolean(catalogEntry && catalogEntry.echoBackfill === true)
+        || Boolean(runtimeAdapter && runtimeAdapter.echoBackfill === true);
       return {
         toolId,
         kind: 'tester',
-        model,
+        model: declaredModel || toolId,
+        modelMissing: declaredModel === '',
         family,
-        // auto/fusion 这类「让模型自己挑厂」的通道一律不入池：它的家族是自报的。
-        vendorUncertain: meta.vendorUncertain === true || policy.isAuto === true,
+        vendorUncertain,
+        echoBackfill,
         vendorPolicy: {
           vendor: policy.vendor || null,
           vendorKnown: policy.vendorKnown !== false,
@@ -1378,11 +1484,17 @@ function buildRoleVendorEvidence({ registry, installedAdapters, requiredAdapters
         capabilities: [TESTER_CHANNEL_CAPABILITY],
       };
     });
-  // R11-I5A ⑦：通道工具的模型也要过厂商策略（auto / uncertain 一律不入池）。
-  const testerChannels = channelCandidates.filter((entry) => entry.vendorUncertain !== true);
+  // R11-I5A4（P2-1 / P2-5）：测试通道同样必须过 echoBackfill 与已核实模型检查。
+  const testerChannels = channelCandidates.filter((entry) => entry.vendorUncertain !== true && entry.echoBackfill !== true);
   const refusedChannels = channelCandidates
-    .filter((entry) => entry.vendorUncertain === true)
-    .map((entry) => ({ toolId: entry.toolId, family: entry.family }));
+    .filter((entry) => entry.vendorUncertain === true || entry.echoBackfill === true)
+    .map((entry) => ({
+      toolId: entry.toolId,
+      family: entry.family,
+      reason: entry.echoBackfill === true
+        ? 'ECHO_BACKFILL_ONLY'
+        : (entry.modelMissing ? 'TESTER_MODEL_MISSING' : 'VENDOR_UNVERIFIED'),
+    }));
   // R11-I5A ⑥：测试位**无条件**必须是登记了 tester_text_channel 的工具——不再「声明才强制」，
   // 也不再从复核池回退。一件通道都没有就不出卡。
   if (testerChannels.length === 0) {

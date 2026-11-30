@@ -8,6 +8,7 @@ require('./_isolate-env');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const Module = require('node:module');
+const os = require('node:os');
 const path = require('node:path');
 
 const roleExecution = require('../project/role-execution');
@@ -391,6 +392,236 @@ async function runRoleExecutionTests(test) {
     assert.equal(missed.length, 0, `这些变异没被捕获：${missed.join('；')}`);
     assert.equal(captured.length, mutants.length, '变异计数必须与注入条数一致');
   });
+
+  // ── R11-I5A4（P2-2 外部依赖套件 4 条 + 多沙盒合并依赖图回归）──────────────────
+  await test('R11-I5A4 P2-2 外部依赖套件（4 条）：新增普通文件放行；改 package.json 依赖/新增未解析外部包/两者同时触发差额卡', async () => {
+    const roleDeps = require('../project/role-dependencies');
+    const roleRun = require('../project/role-run');
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'r11-i5a4-extdeps-'));
+    try {
+      const baseDir = path.join(tmpRoot, 'base');
+      fs.mkdirSync(baseDir, { recursive: true });
+      fs.writeFileSync(path.join(baseDir, 'package.json'), JSON.stringify({
+        name: 'ext-deps-proj',
+        version: '1.0.0',
+        dependencies: { existing: '^1.0.0' },
+      }, null, 2));
+      fs.writeFileSync(path.join(baseDir, 'a.js'), 'module.exports = 1;\n');
+      const baselineGraph = roleDeps.buildDependencyGraph({ root: baseDir, entries: ['a.js'] });
+
+      // D1（阳性对照）：新增普通批准源文件 fresh.js（只带来 resolution-input 边，无外部依赖）→ 不误报差额卡
+      const cand1 = path.join(tmpRoot, 'cand1');
+      fs.cpSync(baseDir, cand1, { recursive: true });
+      fs.writeFileSync(path.join(cand1, 'fresh.js'), 'module.exports = 2;\n');
+      const g1 = roleDeps.buildDependencyGraph({ root: cand1, entries: ['a.js', 'fresh.js'] });
+      const r1 = roleRun.checkPostFreezeNewEdges({
+        waveTasks: [{ taskId: 't1', writes: ['fresh.js'], entries: ['fresh.js'] }],
+        baselineGraph,
+        candidateGraph: g1,
+        approvedPaths: ['a.js', 'fresh.js'],
+        candidateActualPaths: ['fresh.js'],
+        baselineDir: baseDir,
+        candidateDirs: [cand1],
+      });
+      assert.equal(r1.ok, true, `D1 新增普通批准源文件不得误报：${JSON.stringify(r1)}`);
+
+      // D2：写手修改 package.json 新增依赖（即使未改动 JS 代码）→ 触发差额卡（manifest-dependency-changed）
+      const cand2 = path.join(tmpRoot, 'cand2');
+      fs.cpSync(baseDir, cand2, { recursive: true });
+      fs.writeFileSync(path.join(cand2, 'package.json'), JSON.stringify({
+        name: 'ext-deps-proj',
+        version: '1.0.0',
+        dependencies: { existing: '^1.0.0', 'left-pad': '^1.3.0' },
+      }, null, 2));
+      const g2 = roleDeps.buildDependencyGraph({ root: cand2, entries: ['a.js'] });
+      const r2 = roleRun.checkPostFreezeNewEdges({
+        waveTasks: [{ taskId: 't1', writes: ['package.json'], entries: ['a.js'] }],
+        baselineGraph,
+        candidateGraph: g2,
+        approvedPaths: ['a.js', 'package.json'],
+        candidateActualPaths: ['package.json'],
+        baselineDir: baseDir,
+        candidateDirs: [cand2],
+      });
+      assert.equal(r2.ok, false, 'D2 改 package.json 新增依赖必须拦截');
+      assert.equal(r2.needsDeltaCard, true);
+      assert.ok(r2.manifestDependencyChanges.some((c) => c.package === 'left-pad' && c.status === 'added'), JSON.stringify(r2));
+
+      // D3：写手在批准文件 a.js 里新增未解析外部包引用 require('left-pad') → 触发差额卡（added-external-dependency）
+      const cand3 = path.join(tmpRoot, 'cand3');
+      fs.cpSync(baseDir, cand3, { recursive: true });
+      fs.writeFileSync(path.join(cand3, 'a.js'), "const lp = require('left-pad');\nmodule.exports = lp;\n");
+      const g3 = roleDeps.buildDependencyGraph({ root: cand3, entries: ['a.js'] });
+      const r3 = roleRun.checkPostFreezeNewEdges({
+        waveTasks: [{ taskId: 't1', writes: ['a.js'], entries: ['a.js'] }],
+        baselineGraph,
+        candidateGraph: g3,
+        approvedPaths: ['a.js'],
+        candidateActualPaths: ['a.js'],
+        baselineDir: baseDir,
+        candidateDirs: [cand3],
+      });
+      assert.equal(r3.ok, false, 'D3 新增未解析外部包引用必须拦截');
+      assert.equal(r3.needsDeltaCard, true);
+      assert.ok(r3.addedUnresolvedPackages.some((p) => p.specifier === 'left-pad' && p.from === 'a.js'), JSON.stringify(r3));
+
+      // D4：同时改 package.json 依赖且代码新增未解析外部包引用 → 两类变化均被记录并触发差额卡
+      const cand4 = path.join(tmpRoot, 'cand4');
+      fs.cpSync(baseDir, cand4, { recursive: true });
+      fs.writeFileSync(path.join(cand4, 'package.json'), JSON.stringify({
+        name: 'ext-deps-proj',
+        version: '1.0.0',
+        dependencies: { existing: '^1.0.0', chalk: '^5.0.0' },
+      }, null, 2));
+      fs.writeFileSync(path.join(cand4, 'a.js'), "const chalk = require('chalk');\nmodule.exports = chalk;\n");
+      const g4 = roleDeps.buildDependencyGraph({ root: cand4, entries: ['a.js'] });
+      const r4 = roleRun.checkPostFreezeNewEdges({
+        waveTasks: [{ taskId: 't1', writes: ['a.js', 'package.json'], entries: ['a.js'] }],
+        baselineGraph,
+        candidateGraph: g4,
+        approvedPaths: ['a.js', 'package.json'],
+        candidateActualPaths: ['a.js', 'package.json'],
+        baselineDir: baseDir,
+        candidateDirs: [cand4],
+      });
+      assert.equal(r4.ok, false, 'D4 双变化必须拦截');
+      assert.equal(r4.needsDeltaCard, true);
+      assert.ok(r4.manifestDependencyChanges.some((c) => c.package === 'chalk' && c.status === 'added'), JSON.stringify(r4));
+      assert.ok(r4.addedUnresolvedPackages.some((p) => p.specifier === 'chalk'), JSON.stringify(r4));
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  await test('R11-I5A4 P2-2 多沙盒依赖图合并：sandbox[0] 无新边、sandbox[1] 新增跨模块依赖边 → 合并图必捕获', async () => {
+    const roleDeps = require('../project/role-dependencies');
+    const roleRun = require('../project/role-run');
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'r11-i5a4-mergegraph-'));
+    try {
+      const baseDir = path.join(tmpRoot, 'base');
+      const sb0 = path.join(tmpRoot, 'sb0');
+      const sb1 = path.join(tmpRoot, 'sb1');
+      fs.mkdirSync(baseDir, { recursive: true });
+      fs.writeFileSync(path.join(baseDir, 'package.json'), JSON.stringify({ name: 'multi-sb', version: '1.0.0' }));
+      fs.writeFileSync(path.join(baseDir, 'a.js'), 'module.exports = 1;\n');
+      fs.writeFileSync(path.join(baseDir, 'b.js'), 'module.exports = 2;\n');
+      fs.cpSync(baseDir, sb0, { recursive: true });
+      fs.cpSync(baseDir, sb1, { recursive: true });
+      // sb0 只改 a.js（无新边）；sb1 改 b.js 新增对 ./a 的依赖
+      fs.writeFileSync(path.join(sb0, 'a.js'), 'module.exports = 10;\n');
+      fs.writeFileSync(path.join(sb1, 'b.js'), "const a = require('./a');\nmodule.exports = a + 2;\n");
+
+      const baseGraph = roleDeps.buildDependencyGraph({ root: baseDir, entries: ['a.js', 'b.js'] });
+      const g0 = roleDeps.buildDependencyGraph({ root: sb0, entries: ['a.js', 'b.js'] });
+      const g1 = roleDeps.buildDependencyGraph({ root: sb1, entries: ['a.js', 'b.js'] });
+      const merged = roleDeps.mergeDependencyGraphs([g0, g1], { ownerByPath: { 'a.js': 0, 'b.js': 1 } });
+
+      const check = roleRun.checkPostFreezeNewEdges({
+        waveTasks: [
+          { taskId: 'w1', writes: ['a.js'], entries: ['a.js'] },
+          { taskId: 'w2', writes: ['b.js'], entries: ['b.js'] },
+        ],
+        baselineGraph: baseGraph,
+        candidateGraph: merged,
+        approvedPaths: ['a.js', 'b.js'],
+        candidateActualPaths: ['a.js', 'b.js'],
+        baselineDir: baseDir,
+        candidateDirs: [sb0, sb1],
+      });
+      assert.equal(check.ok, false, '合并图必须捕获 sandbox[1] 新增的 b.js -> a.js 依赖边');
+      assert.equal(check.needsDeltaCard, true);
+      assert.ok(check.addedEdges.some((e) => e.from === 'b.js' && e.to === 'a.js'), JSON.stringify(check));
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  await test('R11-I5A4 P2-4 租约 delete 操作放行 + 真实失败计数（首轮 1 次不硬编码 2）与 decideRoleRecovery 持久化', async () => {
+    const roleScope = require('../project/role-scope');
+    const roleRun = require('../project/role-run');
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'r11-i5a4-p24-'));
+    try {
+      const ledger = roleScope.createLeaseLedger({ storePath: path.join(tmpRoot, 'leases.json') });
+      assert.equal(ledger.openRun({ runId: 'r1', bindingId: 'b1' }).ok, true);
+      const granted = ledger.grant({
+        runId: 'r1',
+        stage: 'wave-0',
+        taskId: 't1',
+        paths: [
+          { path: 'a.js', operation: 'modify', baselineHash: 'a'.repeat(64) },
+          { path: 'new.js', operation: 'add' },
+          { path: 'old.js', operation: 'delete', baselineHash: 'b'.repeat(64) },
+        ],
+      });
+      assert.equal(granted.ok, true, JSON.stringify(granted));
+      const auth = roleScope.createWriteAuthorizer({
+        ledger,
+        leaseId: granted.lease.leaseId,
+        generation: granted.lease.generation,
+        stage: 'wave-0',
+      });
+      assert.equal(auth.authorize({ path: 'a.js', operation: 'modify' }).ok, true);
+      assert.equal(auth.authorize({ path: 'new.js', operation: 'add' }).ok, true);
+      assert.equal(auth.authorize({ path: 'old.js', operation: 'delete' }).ok, true);
+
+      const storePath = path.join(tmpRoot, 'recovery.json');
+      const first = roleRun.decideRoleRecovery({
+        storePath,
+        now: () => Date.now(),
+        taskId: 't1',
+        stage: 'blind',
+        evidence: {
+          evidenceId: 'ev-1',
+          source: 'host-adapter-response',
+          reproducibleTestFailure: true,
+          testFailureCount: 1,
+          sameContract: true,
+        },
+        currentMember: { roleId: 'role-writer-1', vendor: 'alibaba' },
+      });
+      assert.equal(fs.existsSync(storePath), true, 'decideRoleRecovery 必须落盘持久化');
+      const second = roleRun.decideRoleRecovery({
+        storePath,
+        now: () => Date.now(),
+        taskId: 't1',
+        stage: 'blind',
+        evidence: {
+          evidenceId: 'ev-2',
+          source: 'host-adapter-response',
+          reproducibleTestFailure: true,
+          testFailureCount: 2,
+          sameContract: true,
+        },
+        currentMember: { roleId: 'role-writer-1', vendor: 'alibaba' },
+      });
+      assert.notEqual(first.category, 'weak_capability', '首次失败（count=1）不得直接判 weak_capability');
+      assert.equal(second.category, 'weak_capability', '二次可复现失败（count=2）才判 weak_capability');
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 }
 
 module.exports = { runRoleExecutionTests };
+
+// 直跑入口：`node -r ./test/_isolate-env.js test/r11-role-execution.js`
+// 没有这一层时只能靠 r11-role-run.js 带着跑，本轮复核点名要能单独跑并打印计数。
+if (require.main === module) {
+  const cases = [];
+  const fake = (name, fn) => cases.push({ name, fn });
+  runRoleExecutionTests(fake).then(async () => {
+    let passed = 0;
+    const failed = [];
+    for (const item of cases) {
+      try {
+        await item.fn();
+        passed += 1;
+      } catch (err) {
+        failed.push({ name: item.name, detail: (err && err.message) || String(err) });
+      }
+    }
+    for (const bad of failed) console.log(`  FAIL ${bad.name}\n       ${bad.detail}`);
+    console.log(`${passed} passed, ${failed.length} failed`);
+    if (failed.length > 0) process.exitCode = 1;
+  });
+}

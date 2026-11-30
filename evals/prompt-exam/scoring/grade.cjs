@@ -13,8 +13,24 @@ function readJson(filePath) {
   return JSON.parse(fs.readFileSync(filePath, 'utf8'));
 }
 
+const VENDOR_ALIASES = new Map([
+  ['zhipu', 'zhipu'],
+  ['zhi pu', 'zhipu'],
+  ['zhipuai', 'zhipu'],
+  ['zhipu ai', 'zhipu'],
+  ['bigmodel', 'zhipu'],
+  ['glm', 'zhipu'],
+  ['智谱', 'zhipu'],
+]);
+
+function normalizeVendor(vendor) {
+  if (typeof vendor !== 'string') return '';
+  const key = vendor.trim().toLowerCase().replace(/\s+/g, ' ');
+  return VENDOR_ALIASES.get(key) || key;
+}
+
 function knownVendor(vendor) {
-  return typeof vendor === 'string' && !FORBIDDEN_VENDORS.has(vendor.trim().toLowerCase());
+  return typeof vendor === 'string' && !FORBIDDEN_VENDORS.has(normalizeVendor(vendor)) && normalizeVendor(vendor) !== '';
 }
 
 function incomplete(caseId, code, detail, extra = {}) {
@@ -132,7 +148,8 @@ async function gradeAnswer({
   if (vendors.some((vendor) => !knownVendor(vendor))) {
     return incomplete(caseId, 'WRITER_IDENTITY_UNKNOWN', 'Simulated and actual writer vendors must be known');
   }
-  if (vendors.some((vendor) => vendor === rubric.judge.vendor)) {
+  const judgeVendor = normalizeVendor(rubric.judge.vendor);
+  if (vendors.some((vendor) => normalizeVendor(vendor) === judgeVendor)) {
     return incomplete(caseId, 'JUDGE_VENDOR_CONFLICT', 'Judge must differ from candidate, simulated writer and actual writer');
   }
 
@@ -145,7 +162,7 @@ async function gradeAnswer({
   const programTarget = rubric.cases[caseId].mode === 'open' ? 3 : rubric.maxScore;
   const semanticTarget = rubric.maxScore - programTarget;
   const programScore = programTarget * program.score / program.maxScore;
-  const base = { caseId, candidate, evidence: { actualModel: evidence.actualModel, actualVendor: evidence.actualVendor, toolCallsCount: evidence.toolCallsCount }, programScore, items: program.items };
+  const base = { caseId, candidate, evidence: { actualModel: evidence.actualModel, actualVendor: evidence.actualVendor, toolCallsCount: evidence.toolCallsCount }, programRisk: rubric.cases[caseId].programRisk || null, programScore, items: program.items };
   if (rubric.cases[caseId].mode === 'closed') {
     return { ...base, status: 'scored', passed: program.score === program.maxScore, score: programScore, semanticScore: 0, judge: null };
   }

@@ -4424,8 +4424,20 @@ app.whenReady().then(async () => {
     // 实装证据，并且写手/测试员/复核员要三个不同家族。这里按 workers 真实目录登记三件
     // 工具（qoder=alibaba、kiro=anthropic、codebuddy=tencent），让 G2 走真链路而不是被
     // 夹具饿死；三件都要过 CLI 冻结复算能力。
+    // R11-I5A4（P2-1）：内置 sandbox-writer:qoder 仅做请求回填已在选人层排除，
+    // 夹具改用非回填运行时写手 sandbox-writer:stub-writer，不改任何既有卡面期望。
+    const stubWriterToolId = 'sandbox-writer:stub-writer';
+    const workersG2 = require('../workers');
+    workersG2.registerRoleSplitAdapter({
+      toolId: stubWriterToolId,
+      kind: 'writer',
+      model: 'qwen3-coder',
+      family: 'alibaba',
+      capabilities: ['projectWrite'],
+      invoke: async () => ({ ok: false, code: 'WRITER_STUB_UNSET' }),
+    });
     const vendorTools = [
-      { toolId: 'sandbox-writer:qoder', toolVersion: '1.0.0' },
+      { toolId: stubWriterToolId, toolVersion: '1.0.0' },
       { toolId: 'cli-reviewer:kiro', toolVersion: '1.0.0' },
       { toolId: 'cli-reviewer:codebuddy', toolVersion: '1.0.0' },
     ];
@@ -4515,6 +4527,8 @@ app.whenReady().then(async () => {
             installed: true,
             toolId: testerToolId,
             toolVersion: '1.0.0',
+            model: 'kimi-k2',
+            family: 'host',
             capabilities: [roleAdm.ADAPTER_CAPABILITIES.TESTER_TEXT_CHANNEL],
             acceptanceFingerprint: testerFp,
           },
@@ -5102,16 +5116,78 @@ app.whenReady().then(async () => {
       assert.strictEqual(typeof workersModule.registerRoleSplitAdapter, 'function');
       const i5aCalls = [];
       let i5aSneaky = false;
+      let i5aEchoModel = '';
+      let i5aRequireB = false;
+      let i5aReturnEdits = false;
+      let i5aRequireExternalPkg = false;
+      let i5aLastTesterPack = null;
       const i5aWriterReg = workersModule.registerRoleSplitAdapter({
-        toolId: 'sandbox-writer:qoder',
+        toolId: stubWriterToolId,
         kind: 'writer',
         model: 'qwen3-coder',
         family: 'alibaba',
         capabilities: ['projectWrite'],
         invoke: async ({ call, request }) => {
-          i5aCalls.push({ call, phase: 'writer', toolId: request.toolId, sandboxDir: request.sandboxDir, baselineDir: request.baselineDir });
-          fs.writeFileSync(path.join(request.sandboxDir, 'a.js'), 'module.exports = "i5a-written";\n');
+          i5aCalls.push({ call, phase: 'writer', toolId: request.toolId, sandboxDir: request.sandboxDir, baselineDir: request.baselineDir, taskId: request.task && request.task.taskId });
+          // 按任务自己的批准写集落地：两件任务各写一个文件时才不会撞在同一份 a.js 上。
+          const target = (request.task && Array.isArray(request.task.writes) && request.task.writes[0]) || 'a.js';
+          const body = i5aRequireExternalPkg
+            ? "const lp = require('left-pad');\nmodule.exports = lp;\n"
+            : i5aRequireB
+              ? "const b = require('./b');\nmodule.exports = b;\n"
+              : (target === 'b.js' ? 'module.exports = "i5a-written-b";\n' : 'module.exports = "i5a-written";\n');
+          if (!i5aReturnEdits) {
+            fs.writeFileSync(path.join(request.sandboxDir, target), body);
+          }
           if (i5aSneaky) fs.writeFileSync(path.join(request.sandboxDir, 'sneaky.js'), 'module.exports = "unreported";\n');
+          return {
+            ok: true,
+            meta: {
+              callId: call.callId,
+              sessionId: call.sessionId,
+              stageId: call.stageId,
+              treeHash: call.treeHash,
+              // 默认按请求模型回显；i5aEchoModel 用来伪造「实际跑的是别家模型」。
+              model: i5aEchoModel || call.model,
+              toolId: call.toolId,
+              family: call.family,
+            },
+            response: { edits: i5aReturnEdits ? [{ path: target, content: body }] : [] },
+          };
+        },
+      });
+      assert.strictEqual(i5aWriterReg.ok, true, JSON.stringify(i5aWriterReg));
+      // R11-I5A3 ③：盲测链路改成正式链（runBlindTesterPhase）——测试员收到的是只读接口包，
+      // 回的是结构化提交（文件 + 验收 ID + 用例），由宿主落盘、复验归属。
+      const i5aTesterFiles = (request) => {
+        const acceptanceId = request.pack.acceptanceIds[0];
+        const entry = (request.pack.publicEntries && request.pack.publicEntries[0])
+          ? request.pack.publicEntries[0].specifier.replace(/^\.\//, '')
+          : 'a.js';
+        const name = 'w1-exported';
+        const source = [
+          "const { test } = require('node:test');",
+          "const assert = require('node:assert');",
+          `const target = require('../${entry}');`,
+          `test('${name}', () => { assert.ok(target !== undefined); });`,
+          '',
+        ].join('\n');
+        return [{
+          path: request.pack.allowedTestPaths[0],
+          source,
+          acceptanceId,
+          cases: [{ id: 'c1', name, acceptanceId }],
+        }];
+      };
+      let i5aPassed = true;
+      const i5aTesterReg = workersModule.registerRoleSplitAdapter({
+        toolId: testerToolId,
+        kind: 'tester',
+        model: 'kimi-k2',
+        family: 'host',
+        capabilities: ['tester_text_channel'],
+        invoke: async ({ call, request }) => {
+          i5aLastTesterPack = request && request.pack ? request.pack : null;
           return {
             ok: true,
             meta: {
@@ -5123,24 +5199,14 @@ app.whenReady().then(async () => {
               toolId: call.toolId,
               family: call.family,
             },
-            response: { edits: [] },
+            response: {
+              channel: 'tester_text_channel',
+              toolId: testerToolId,
+              passed: i5aPassed !== false,
+              files: i5aPassed === false ? [] : i5aTesterFiles(request),
+            },
           };
         },
-      });
-      assert.strictEqual(i5aWriterReg.ok, true, JSON.stringify(i5aWriterReg));
-      const i5aTesterReg = workersModule.registerRoleSplitAdapter({
-        toolId: testerToolId,
-        kind: 'tester',
-        model: 'role-test-adapter',
-        family: 'host',
-        capabilities: ['tester_text_channel'],
-        invoke: async ({ tester, waves }) => ({
-          ok: true,
-          channel: 'tester_text_channel',
-          toolId: tester.toolId,
-          waves: Array.isArray(waves) ? waves.length : 0,
-          passed: true,
-        }),
       });
       assert.strictEqual(i5aTesterReg.ok, true, JSON.stringify(i5aTesterReg));
 
@@ -5177,7 +5243,7 @@ app.whenReady().then(async () => {
       assert.deepStrictEqual(i5aRun.waves, [['w1']]);
       assert.strictEqual(i5aRun.blindTest.channel, 'tester_text_channel');
       assert.strictEqual(i5aRun.blindTest.toolId, testerToolId);
-      assert.strictEqual(i5aRun.blindTest.passed, true);
+      assert.deepStrictEqual(i5aRun.blindTest.phase.submitted, ['tests/acceptance.test.js']);
       assert.strictEqual(i5aCalls.length, 1, '一件任务只许调一次写手');
       assert.strictEqual(i5aCalls[0].phase, 'writer');
       assert.strictEqual(i5aCalls[0].call.toolId, i5aPropose.card.vendorSelection.writers[0].toolId);
@@ -5187,6 +5253,24 @@ app.whenReady().then(async () => {
       assert.strictEqual(fs.readFileSync(path.join(projB, 'a.js'), 'utf8'), 'module.exports = "b-a";\n',
         'D 私有盲测之前老板项目一个字节都不许动');
       assert.ok(i5aRun.attribution === null && i5aRun.deltaCard === null, '干净一波不该产生差额卡或归因');
+      // R11-I5A3（P2-4/M9）：成功路径也必须把租约收掉，不能只收失败路径。
+      const okLedger = JSON.parse(fs.readFileSync(path.join(i5aRun.runRoot, 'leases.json'), 'utf8'));
+      const okLeases = Object.values(okLedger.leases || {});
+      assert.deepStrictEqual(okLeases.filter((lease) => lease.state === 'active'), [], '写手成功收工后租约必须已关闭');
+      // 成功路径要带冻结树哈希收租约；靠 finally 兜底关掉（frozenHash 为空）不算收工。
+      assert.deepStrictEqual(
+        okLeases.filter((lease) => lease.state === 'closed' && !lease.frozenHash),
+        [],
+        '成功路径必须带着冻结树哈希关租约，不能靠早退兜底'
+      );
+      // R11-I5A3（P2-2/M8）：冻结归属只认写手的真实改动；交换基线/候选会把 b.js 记成改动，这里立刻变红。
+      assert.ok(Array.isArray(i5aRun.frozenPaths), JSON.stringify(i5aRun.frozenPaths));
+      assert.ok(i5aRun.frozenPaths.includes('a.js'), JSON.stringify(i5aRun.frozenPaths));
+      assert.deepStrictEqual(
+        i5aRun.frozenPaths.filter((rel) => rel === 'b.js' || rel === 'test.js'),
+        [],
+        '没被写过的基线文件不许进冻结归属'
+      );
 
       // 6g) R11-I5A ⑥⑦（P3-1）：抽掉唯一一件通道工具后，出卡必须直接拒，
       // 且原因一路带到项目管理器返回值（真入口，不是替身控制器）。
@@ -5220,6 +5304,170 @@ app.whenReady().then(async () => {
         global.__TEST_ROLE_SPLIT_ADMISSION__ = baseAdmission;
       }
 
+      // 6h) R11-I5A3 ②（P2-1）：写手实际回显与批准选角不符 → 立刻停，不许记成 writers-done。
+      i5aCalls.length = 0;
+      i5aEchoModel = 'deepseek-chat';
+      const echoPropose = pmB.proposeRoleSplit({
+        goal: 'I5A3 回显冒充',
+        tasks: [{ taskId: 'w2', writes: ['a.js'] }],
+        requestId: 'g2-i5a3-propose-echo',
+      });
+      assert.strictEqual(echoPropose.ok, true, JSON.stringify(echoPropose));
+      const echoApprove = i5aApprove(echoPropose, 'g2-i5a3-approve-echo');
+      assert.strictEqual(echoApprove.ok, true, JSON.stringify(echoApprove));
+      await waitUntil(() => pmB.getRoleSplitRunState(echoApprove.claimId)?.settled === true);
+      const echoRun = pmB.getRoleSplitRunState(echoApprove.claimId);
+      i5aEchoModel = '';
+      assert.strictEqual(echoRun.status, 'failed', JSON.stringify(echoRun));
+      assert.ok(
+        ['UNKNOWN_VENDOR', 'VENDOR_FAMILY_MISMATCH', 'SELECTION_VENDOR_UNVERIFIED'].includes(echoRun.code),
+        JSON.stringify(echoRun)
+      );
+      assert.strictEqual(echoRun.waves, null, '回显不符时一波都不许记成完成');
+
+      // 6i) R11-I5A3 ④（P2-4）：失败的这一轮租约必须已经收掉，不能留着 active。
+      const echoLedgerPath = path.join(echoRun.runRoot, 'leases.json');
+      assert.strictEqual(fs.existsSync(echoLedgerPath), true, '执行轮必须落租约账本');
+      const echoLedger = JSON.parse(fs.readFileSync(echoLedgerPath, 'utf8'));
+      const liveLeases = Object.values(echoLedger.leases || {}).filter((lease) => lease.state === 'active');
+      assert.deepStrictEqual(liveLeases, [], '失败早退必须收回租约');
+
+      // 6j) R11-I5A3 ③（P2-3）：盲测 passed:false → 必须停，不许当成功。
+      i5aCalls.length = 0;
+      i5aPassed = false;
+      const passedPropose = pmB.proposeRoleSplit({
+        goal: 'I5A3 盲测不通过',
+        tasks: [{ taskId: 'w3', writes: ['a.js'] }],
+        requestId: 'g2-i5a3-propose-blind-false',
+      });
+      assert.strictEqual(passedPropose.ok, true, JSON.stringify(passedPropose));
+      const passedApprove = i5aApprove(passedPropose, 'g2-i5a3-approve-blind-false');
+      assert.strictEqual(passedApprove.ok, true, JSON.stringify(passedApprove));
+      await waitUntil(() => pmB.getRoleSplitRunState(passedApprove.claimId)?.settled === true);
+      const passedRun = pmB.getRoleSplitRunState(passedApprove.claimId);
+      i5aPassed = true;
+      assert.strictEqual(passedRun.status, 'failed', JSON.stringify(passedRun));
+      assert.strictEqual(passedRun.code, 'TESTER_FAILED', JSON.stringify(passedRun));
+      assert.strictEqual(passedRun.stage, 'blind', JSON.stringify(passedRun));
+
+      // 6l) R11-I5AR 复核现场回归：两个同波、互不依赖、各写一个文件的任务，走生产路径批准后
+      // 两个写手都必须被调用，不许再出现 ROLE_SPLIT_RUN_THREW（空基线图会让排波在
+      // role-dependencies.js:607 的 keyOf 上直接崩掉），冻结归属也要同时认下两个文件。
+      i5aCalls.length = 0;
+      // 基线里两件模块都得真实存在，排波才认得出它们互不冲突、可以同波并行。
+      fs.writeFileSync(path.join(projB, 'b.js'), 'module.exports = "b";\n', 'utf8');
+      const pairPropose = pmB.proposeRoleSplit({
+        goal: 'I5A3 两个同波任务',
+        tasks: [
+          { taskId: 'p1', writes: ['a.js'] },
+          { taskId: 'p2', writes: ['b.js'] },
+        ],
+        requestId: 'g2-i5a3-propose-pair',
+      });
+      assert.strictEqual(pairPropose.ok, true, JSON.stringify(pairPropose));
+      const pairApprove = i5aApprove(pairPropose, 'g2-i5a3-approve-pair');
+      assert.strictEqual(pairApprove.ok, true, JSON.stringify(pairApprove));
+      assert.strictEqual(pairApprove.dispatch.started, true);
+      await waitUntil(() => pmB.getRoleSplitRunState(pairApprove.claimId)?.settled === true);
+      const pairRun = pmB.getRoleSplitRunState(pairApprove.claimId);
+      assert.notStrictEqual(pairRun.code, 'ROLE_SPLIT_RUN_THREW', JSON.stringify(pairRun));
+      assert.strictEqual(pairRun.status, 'writers-done', JSON.stringify(pairRun));
+      assert.strictEqual(pairRun.code, null, JSON.stringify(pairRun));
+      assert.deepStrictEqual(pairRun.waves, [['p1', 'p2']], JSON.stringify(pairRun.waves));
+      assert.strictEqual(i5aCalls.length, 2, `两件任务必须各调一次写手：${JSON.stringify(i5aCalls.map((c) => c.taskId))}`);
+      assert.deepStrictEqual(i5aCalls.map((c) => c.taskId).sort(), ['p1', 'p2']);
+      assert.notStrictEqual(i5aCalls[0].sandboxDir, i5aCalls[1].sandboxDir, '两件任务各有自己的私有副本');
+      assert.deepStrictEqual(
+        pairRun.frozenPaths.filter((rel) => rel === 'a.js' || rel === 'b.js'),
+        ['a.js', 'b.js'],
+        `冻结归属必须同时认下两个文件：${JSON.stringify(pairRun.frozenPaths)}`
+      );
+      assert.strictEqual(fs.readFileSync(path.join(projB, 'a.js'), 'utf8'), 'module.exports = "b-a";\n',
+        '两个写手也只能写私有副本，老板项目零修改');
+
+      // 6k) R11-I5A3 ①（P2-2）：单任务波写手新加了对 B 模块的依赖边 → 必须出差额卡并停下等老板。
+      i5aCalls.length = 0;
+      // 前面的合并/差额用例动过 projB 的树，这里把被依赖的 b.js 补回来再试新边。
+      fs.writeFileSync(path.join(projB, 'b.js'), 'module.exports = "b";\n', 'utf8');
+      i5aRequireB = true;
+      const edgePropose = pmB.proposeRoleSplit({
+        goal: 'I5A3 单任务新边',
+        tasks: [{ taskId: 'w4', writes: ['a.js'] }],
+        requestId: 'g2-i5a3-propose-edge',
+      });
+      assert.strictEqual(edgePropose.ok, true, JSON.stringify(edgePropose));
+      const edgeApprove = i5aApprove(edgePropose, 'g2-i5a3-approve-edge');
+      assert.strictEqual(edgeApprove.ok, true, JSON.stringify(edgeApprove));
+      await waitUntil(() => pmB.getRoleSplitRunState(edgeApprove.claimId)?.settled === true);
+      const edgeRun = pmB.getRoleSplitRunState(edgeApprove.claimId);
+      i5aRequireB = false;
+      assert.strictEqual(edgeRun.status, 'awaiting-delta', JSON.stringify(edgeRun));
+      assert.strictEqual(edgeRun.code, 'DELTA_APPROVAL_REQUIRED', JSON.stringify(edgeRun));
+      assert.ok(edgeRun.deltaCard, `差额卡必须暂存下来，等老板批：${JSON.stringify(edgeRun.deltaCard)}`);
+      const stagedDelta = pmB.getRoleSplitState().pendingDeltaCard;
+      assert.ok(stagedDelta, `差额卡要真的落到待批卡面：deltaCard=${JSON.stringify(edgeRun.deltaCard)} state=${JSON.stringify(pmB.getRoleSplitState().pendingPlanCard)}`);
+      assert.deepStrictEqual(
+        edgeRun.addedEdges.map((edge) => ({ from: edge.from, to: edge.to })),
+        [{ from: 'a.js', to: 'b.js' }],
+        JSON.stringify(edgeRun.addedEdges)
+      );
+
+      // 6l) R11-I5A4 端到端回归：租约真实操作类型（modify 既有文件）+ 合并冻结树与契约进盲测接口包 + 外部依赖触发差额卡
+      i5aReturnEdits = true;
+      i5aLastTesterPack = null;
+      const editPropose = pmB.proposeRoleSplit({
+        goal: 'I5A4 租约修改既有文件与合并树盲测契约',
+        tasks: [
+          {
+            taskId: 'e1',
+            writes: ['a.js'],
+            contracts: [{ id: 'c-a', fromModule: 'mod:root', toModule: 'mod:root', signature: { exports: ['default'] } }],
+          },
+          { taskId: 'e2', writes: ['b.js'] },
+        ],
+        requestId: 'g2-i5a4-propose-edits',
+      });
+      assert.strictEqual(editPropose.ok, true, JSON.stringify(editPropose));
+      const editApprove = i5aApprove(editPropose, 'g2-i5a4-approve-edits');
+      assert.strictEqual(editApprove.ok, true, JSON.stringify(editApprove));
+      await waitUntil(() => pmB.getRoleSplitRunState(editApprove.claimId)?.settled === true);
+      const editRun = pmB.getRoleSplitRunState(editApprove.claimId);
+      i5aReturnEdits = false;
+      assert.strictEqual(editRun.status, 'writers-done', `修改既有文件不得报 OPERATION_MISMATCH：${JSON.stringify(editRun)}`);
+      assert.ok(i5aLastTesterPack, '盲测必须收到接口包');
+      assert.ok(i5aLastTesterPack.contracts.some((c) => c.id === 'c-a'), `盲测接口包必须携带核准契约：${JSON.stringify(i5aLastTesterPack.contracts)}`);
+      const pubSpecs = (i5aLastTesterPack.publicEntries || []).map((e) => e.specifier).sort();
+      assert.deepStrictEqual(pubSpecs, ['./a.js', './b.js'], `合并冻结树必须包含全部写手改动：${JSON.stringify(pubSpecs)}`);
+
+      // 6m) R11-I5A4 外部依赖回归：新增普通批准源文件 fresh.js 放行；新增未解析外部包 require('left-pad') 触发差额卡
+      const freshPropose = pmB.proposeRoleSplit({
+        goal: 'I5A4 普通新文件阳性对照',
+        tasks: [{ taskId: 'f1', writes: ['fresh.js'] }],
+        requestId: 'g2-i5a4-propose-fresh',
+      });
+      assert.strictEqual(freshPropose.ok, true, JSON.stringify(freshPropose));
+      const freshApprove = i5aApprove(freshPropose, 'g2-i5a4-approve-fresh');
+      assert.strictEqual(freshApprove.ok, true, JSON.stringify(freshApprove));
+      await waitUntil(() => pmB.getRoleSplitRunState(freshApprove.claimId)?.settled === true);
+      const freshRun = pmB.getRoleSplitRunState(freshApprove.claimId);
+      assert.strictEqual(freshRun.status, 'writers-done', `新增普通批准文件不得误报差额卡：${JSON.stringify(freshRun)}`);
+
+      i5aRequireExternalPkg = true;
+      const extPropose = pmB.proposeRoleSplit({
+        goal: 'I5A4 新增未解析外部包',
+        tasks: [{ taskId: 'ext1', writes: ['a.js'] }],
+        requestId: 'g2-i5a4-propose-extpkg',
+      });
+      assert.strictEqual(extPropose.ok, true, JSON.stringify(extPropose));
+      const extApprove = i5aApprove(extPropose, 'g2-i5a4-approve-extpkg');
+      assert.strictEqual(extApprove.ok, true, JSON.stringify(extApprove));
+      await waitUntil(() => pmB.getRoleSplitRunState(extApprove.claimId)?.settled === true);
+      const extRun = pmB.getRoleSplitRunState(extApprove.claimId);
+      i5aRequireExternalPkg = false;
+      assert.strictEqual(extRun.status, 'awaiting-delta', `新增外部包必须停在 awaiting-delta：${JSON.stringify(extRun)}`);
+      assert.strictEqual(extRun.code, 'DELTA_APPROVAL_REQUIRED');
+      assert.ok(Array.isArray(extRun.addedUnresolvedPackages) && extRun.addedUnresolvedPackages.some((p) => p.specifier === 'left-pad'), JSON.stringify(extRun));
+
       // 8) 适配器版本变化与报告篡改立即拒派
       liveCliVersion = '2.2.0';
       const verMismatch = await lwc.executeJavaScript(`window.leaderApi.roleSplitPropose(${JSON.stringify({
@@ -5240,7 +5488,7 @@ app.whenReady().then(async () => {
       delete global.__TEST_ROLE_SPLIT_ADMISSION__;
       delete global.__TEST_ROLE_SPLIT_APPLY__;
       const workersCleanup = require('../workers');
-      workersCleanup.unregisterRoleSplitAdapter('sandbox-writer:qoder');
+      workersCleanup.unregisterRoleSplitAdapter(stubWriterToolId);
       workersCleanup.unregisterRoleSplitAdapter(testerToolId);
       for (const spId of [spA?.spaceId, spB?.spaceId].filter(Boolean)) {
         try { spacesManager.getRuntime(spId)?.leader?.closeMemberStores?.(); } catch (_) {}

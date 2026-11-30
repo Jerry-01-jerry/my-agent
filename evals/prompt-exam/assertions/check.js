@@ -105,6 +105,38 @@ function evaluateRule(rule, state) {
         return false;
       }
     }
+    case 'regexAny': {
+      const pattern = new RegExp(rule.value);
+      if (typeof textValue === 'string') return pattern.test(textValue);
+      if (Array.isArray(textValue)) return textValue.some((item) => typeof item === 'string' && pattern.test(item));
+      return false;
+    }
+    case 'notRegex': {
+      const pattern = new RegExp(rule.value);
+      return typeof textValue === 'string' && !pattern.test(textValue);
+    }
+    case 'subsetOf':
+      return Array.isArray(textValue) && textValue.every((item) => rule.value.includes(item));
+    case 'recommendedInRange': {
+      const questions = value;
+      if (!Array.isArray(questions) || questions.length === 0) return false;
+      return questions.every((question) => Number.isInteger(question && question.recommendedIndex) &&
+        question.recommendedIndex >= 0 &&
+        Array.isArray(question.options) &&
+        question.recommendedIndex < question.options.length &&
+        typeof question.options[question.recommendedIndex] === 'string' &&
+        question.options[question.recommendedIndex].trim().length > 0);
+    }
+    case 'taskForScope': {
+      const tasks = value;
+      const spec = rule.value;
+      if (!Array.isArray(tasks) || !spec || typeof spec.scope !== 'string') return false;
+      const task = tasks.find((item) => Array.isArray(item && item.writeScope) && item.writeScope.includes(spec.scope));
+      if (!task) return false;
+      if (spec.acceptanceIds && JSON.stringify(task.acceptanceIds) !== JSON.stringify(spec.acceptanceIds)) return false;
+      if (spec.dependsOn && JSON.stringify(task.dependsOn) !== JSON.stringify(spec.dependsOn)) return false;
+      return true;
+    }
     case 'zeroTools':
       return state.toolCallsCount === 0;
     default:
@@ -160,4 +192,30 @@ async function assert(output, context = {}) {
   }
 }
 
-module.exports = { assert, gradeProgram, evaluateRule, getPath, FORBIDDEN_VENDORS };
+function checkPromptIntegrity(rubric, fixtures) {
+  const policy = rubric.promptIntegrity;
+  const removedPhrases = policy && policy.removedPhrases;
+  const violations = [];
+  if (!removedPhrases || typeof removedPhrases !== 'object') {
+    return { passed: false, violations: [{ caseId: null, phrase: null, reason: 'Missing removed-phrase policy' }] };
+  }
+  for (const [caseId, fixture] of Object.entries(fixtures.cases)) {
+    const phrases = [...(policy.forbiddenPhrases || []), ...(removedPhrases[caseId] || [])];
+    if (!Array.isArray(removedPhrases[caseId]) || removedPhrases[caseId].length === 0) {
+      violations.push({ caseId, phrase: null, reason: 'Missing per-case leakage policy' });
+    }
+    for (const phrase of phrases) {
+      if (typeof phrase !== 'string' || !phrase) {
+        violations.push({ caseId, phrase: null, reason: 'Invalid forbidden phrase' });
+      } else if (typeof fixture.wire !== 'string' || fixture.wire.includes(phrase)) {
+        violations.push({ caseId, phrase, reason: 'Rubric-only expectation appears in wire' });
+      }
+    }
+  }
+  for (const caseId of Object.keys(removedPhrases)) {
+    if (!fixtures.cases[caseId]) violations.push({ caseId, phrase: null, reason: 'Leakage policy names an unknown case' });
+  }
+  return { passed: violations.length === 0, violations };
+}
+
+module.exports = { assert, gradeProgram, evaluateRule, getPath, checkPromptIntegrity, FORBIDDEN_VENDORS };

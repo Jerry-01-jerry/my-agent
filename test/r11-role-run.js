@@ -4195,20 +4195,21 @@ async function runRoleRunTests(test) {
     assert.equal(noWriter.role, 'writers');
 
     // 有可写工具时，写手位只能落在那件可写工具上，测试员/复核员各取一家、三方异厂。
+    // R11-I5A4（P2-1）：内置 sandbox-writer:qoder 是请求回填工具已被选人层排除，夹具改用非回填写手工具。
     const withWriter = reviewerOnly.map((entry) => ({ ...entry }));
-    withWriter.push({ toolId: 'sandbox-writer:qoder', kind: 'sandbox_executor', model: 'qoder-pro', family: 'alibaba', capabilities: ['projectWrite'] });
+    withWriter.push({ toolId: 'sandbox-writer:stub-writer', kind: 'sandbox_executor', model: 'qwen3-coder', family: 'alibaba', capabilities: ['projectWrite'] });
     const installedWithWriter = {
       ...installedOnlyReviewers,
-      'sandbox-writer:qoder': {
+      'sandbox-writer:stub-writer': {
         installed: true,
-        toolId: 'sandbox-writer:qoder',
+        toolId: 'sandbox-writer:stub-writer',
         toolVersion: '1.0.0',
         capabilities: [admission.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE],
         acceptanceFingerprint: admission.computeAdapterFingerprint({
-          toolId: 'sandbox-writer:qoder',
+          toolId: 'sandbox-writer:stub-writer',
           toolVersion: '1.0.0',
           capabilities: [admission.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE],
-          binaryDigest: 'bin-sandbox-writer:qoder',
+          binaryDigest: 'bin-sandbox-writer:stub-writer',
         }),
       },
     };
@@ -4225,6 +4226,8 @@ async function runRoleRunTests(test) {
         binaryDigest: 'bin-role-test-adapter',
       }),
     };
+    // R11-I5A3 ⑤：通道工具的模型也要过厂商策略，目录里必须写明它跑的是哪个模型。
+    withWriter.push({ toolId: 'role-test-adapter', kind: 'tester', model: 'kimi-k2', family: 'host', capabilities: [] });
     const picked = roleHostEvidence.buildRoleVendorEvidence({
       registry: null,
       installedAdapters: installedWithWriter,
@@ -4233,7 +4236,7 @@ async function runRoleRunTests(test) {
       descriptors: [],
     });
     assert.equal(picked.ok, true, JSON.stringify(picked));
-    assert.equal(picked.vendorSelection.selection.writers[0].toolId, 'sandbox-writer:qoder', '写手位必须落在有写能力的工具上');
+    assert.equal(picked.vendorSelection.selection.writers[0].toolId, 'sandbox-writer:stub-writer', '写手位必须落在有写能力的工具上');
     assert.equal(picked.vendorSelection.selection.testers[0].toolId, 'role-test-adapter', '测试位必须落在通道工具上');
     const pickedFamilies = [
       picked.vendorSelection.selection.writers[0].family,
@@ -4419,13 +4422,13 @@ async function runRoleRunTests(test) {
     }
     return out;
   };
-  const qoder = { toolId: 'sandbox-writer:qoder', model: 'qwen3-coder', family: 'alibaba', capabilities: ['projectWrite'] };
+  const qoder = { toolId: 'sandbox-writer:stub-writer', model: 'qwen3-coder', family: 'alibaba', capabilities: ['projectWrite'] };
   const kiro = { toolId: 'cli-reviewer:kiro', model: 'claude-sonnet-4.5', family: 'anthropic', capabilities: ['review'] };
   const copilot = { toolId: 'cli-reviewer:copilot', model: 'auto', family: 'uncertain', capabilities: ['review'] };
   const buddy = { toolId: 'cli-reviewer:codebuddy', model: 'hunyuan-code', family: 'tencent', capabilities: ['review'] };
   const testAdapter = {
     toolId: 'role-test-adapter',
-    model: 'role-test-adapter',
+    model: 'kimi-k2',
     family: 'host',
     capabilities: [i4hChannel],
   };
@@ -4434,7 +4437,7 @@ async function runRoleRunTests(test) {
     // 通道工具与唯一写手同厂：排除 copilot 后三方异厂凑不齐，必须拒。
     const channelSameFamily = {
       toolId: 'role-test-adapter',
-      model: 'role-test-adapter',
+      model: 'kimi-k2',
       family: 'alibaba',
       capabilities: [i4hChannel],
     };
@@ -4446,7 +4449,14 @@ async function runRoleRunTests(test) {
     // qoder 可写、kiro 可复核、copilot 被排除后凑不齐三方 → 必须拒，并且把被拒的厂商写清。
     assert.equal(refused.ok, false, '未核实厂商被排除后凑不齐三方，必须拒出卡');
     assert.equal(refused.reason, 'SELECTION_ADAPTER_FAMILIES_INSUFFICIENT');
-    assert.deepEqual(refused.refusedVendors, [{ toolId: 'cli-reviewer:copilot', family: 'uncertain' }], '被排除的厂商要写清');
+    assert.deepEqual(
+      refused.refusedVendors.map((item) => ({ toolId: item.toolId, family: item.family })),
+      [{ toolId: 'cli-reviewer:copilot', family: 'uncertain' }],
+      '被排除的厂商要写清'
+    );
+    // R11-I5A3 ⑤：拒绝原因里要能看出是「模型让模型自己挑厂」还是「厂商认不出」。
+    assert.equal(refused.refusedVendors[0].reason, 'VENDOR_UNVERIFIED');
+    assert.equal(refused.refusedVendors[0].vendorPolicy.isAuto, true);
 
     const ok = roleHostEvidence.buildRoleVendorEvidence({
       installedAdapters: i4hInstalled([qoder, kiro, buddy, testAdapter]),
@@ -4458,13 +4468,13 @@ async function runRoleRunTests(test) {
 
     // 控制器兜底：宿主递来一份带 uncertain 家族的选角（模拟旧缓存/手写证据）必须拒。
     const verified = {
-      'sandbox-writer:qoder': { capabilities: ['projectWrite'], family: 'alibaba' },
+      'sandbox-writer:stub-writer': { capabilities: ['projectWrite'], family: 'alibaba' },
       'cli-reviewer:kiro': { capabilities: ['review'], family: 'anthropic' },
       'cli-reviewer:copilot': { capabilities: ['review'], family: 'uncertain' },
     };
     const bound = roleHostEvidence.bindSelectionToAdapterEvidence({
       selection: {
-        writers: [{ roleId: 'w1', vendor: 'qwen3-coder', family: 'alibaba', toolId: 'sandbox-writer:qoder' }],
+        writers: [{ roleId: 'w1', vendor: 'qwen3-coder', family: 'alibaba', toolId: 'sandbox-writer:stub-writer' }],
         testers: [{ roleId: 't1', vendor: 'claude-sonnet-4.5', family: 'anthropic', toolId: 'cli-reviewer:kiro' }],
         reviewers: [{ roleId: 'r1', vendor: 'auto', family: 'uncertain', toolId: 'cli-reviewer:copilot' }],
       },
@@ -4498,7 +4508,7 @@ async function runRoleRunTests(test) {
 
     // 控制器兜底：通道已装，测试位却摆着复核工具 → 拒。
     const verified = {
-      'sandbox-writer:qoder': { capabilities: ['projectWrite'], family: 'alibaba' },
+      'sandbox-writer:stub-writer': { capabilities: ['projectWrite'], family: 'alibaba' },
       'cli-reviewer:kiro': { capabilities: ['review'], family: 'anthropic' },
       'cli-reviewer:codebuddy': { capabilities: ['review'], family: 'tencent' },
       'role-test-adapter': { capabilities: [i4hChannel], family: 'host' },
@@ -4521,9 +4531,9 @@ async function runRoleRunTests(test) {
 
   await test('R11-I4H ③ 写手不再固定取第一个：可写 A/B + 可复核 A/C → 写 B、测 A、复 C', async () => {
     // R11-I5A ⑥：测试位无条件要求 tester_text_channel —— A 同时具备通道能力，才有合法测试位。
-    const A = { toolId: 'tool-a', model: 'model-a', family: 'alibaba', capabilities: ['projectWrite', 'review', i4hChannel] };
-    const B = { toolId: 'tool-b', model: 'model-b', family: 'anthropic', capabilities: ['projectWrite'] };
-    const C = { toolId: 'tool-c', model: 'model-c', family: 'tencent', capabilities: ['review'] };
+    const A = { toolId: 'tool-a', model: 'qwen3-coder', family: 'alibaba', capabilities: ['projectWrite', 'review', i4hChannel] };
+    const B = { toolId: 'tool-b', model: 'claude-sonnet-4.5', family: 'anthropic', capabilities: ['projectWrite'] };
+    const C = { toolId: 'tool-c', model: 'hunyuan-code', family: 'tencent', capabilities: ['review'] };
     const picked = roleHostEvidence.buildRoleVendorEvidence({
       installedAdapters: i4hInstalled([A, B, C]),
       catalogs: [A, B, C],
@@ -5068,11 +5078,15 @@ async function runRoleRunTests(test) {
       installed['role-test-adapter'] = {
         installed: true, toolId: 'role-test-adapter', toolVersion: '1.0.0', capabilities: [i4hChannel], acceptanceFingerprint: 'fp',
       };
+      // R11-I5A3 ⑤：通道工具要能过厂商策略，目录里得写明它的模型与家族。
+      const catalogsForProbe = catalogsOnlyReviewers.concat([
+        { toolId: 'role-test-adapter', kind: 'tester', model: 'kimi-k2', family: 'host', capabilities: [i4hChannel] },
+      ]);
       const picked = mod.buildRoleVendorEvidence({
         registry: null,
         installedAdapters: installed,
         requiredAdapters: [],
-        catalogs: catalogsOnlyReviewers,
+        catalogs: catalogsForProbe,
         descriptors: [],
       });
       return Boolean(picked && picked.ok === true && String(picked.vendorSelection.selection.writers[0].toolId).startsWith('cli-reviewer:'));
@@ -5148,13 +5162,13 @@ async function runRoleRunTests(test) {
     const m42AnchorTo = '  const testerPool = testerChannels.length > 0 ? testerChannels : reviewable; // 变异点：没有通道就退回复核池';
 
     const i4hVerified = () => ({
-      'sandbox-writer:qoder': { capabilities: ['projectWrite'], family: 'alibaba' },
+      'sandbox-writer:stub-writer': { capabilities: ['projectWrite'], family: 'alibaba' },
       'cli-reviewer:kiro': { capabilities: ['review'], family: 'anthropic' },
       'cli-reviewer:codebuddy': { capabilities: ['review'], family: 'tencent' },
       'role-test-adapter': { capabilities: [i4hChannel], family: 'host' },
     });
     const i4hSelection = (testers) => ({
-      writers: [{ roleId: 'role-writer-1', vendor: 'qwen3-coder', family: 'alibaba', toolId: 'sandbox-writer:qoder' }],
+      writers: [{ roleId: 'role-writer-1', vendor: 'qwen3-coder', family: 'alibaba', toolId: 'sandbox-writer:stub-writer' }],
       testers,
       reviewers: [{ roleId: 'role-reviewer-1', vendor: 'claude-sonnet-4.5', family: 'anthropic', toolId: 'cli-reviewer:kiro' }],
     });
@@ -5169,9 +5183,9 @@ async function runRoleRunTests(test) {
     const m43AnchorTo = '    if (true) return null; // 变异点：测试位不核盲测通道';
 
     const m44Probe = (mod) => {
-      const A = { toolId: 'tool-a', model: 'model-a', family: 'alibaba', capabilities: ['projectWrite', 'review', i4hChannel] };
-      const B = { toolId: 'tool-b', model: 'model-b', family: 'anthropic', capabilities: ['projectWrite'] };
-      const C = { toolId: 'tool-c', model: 'model-c', family: 'tencent', capabilities: ['review'] };
+      const A = { toolId: 'tool-a', model: 'qwen3-coder', family: 'alibaba', capabilities: ['projectWrite', 'review', i4hChannel] };
+      const B = { toolId: 'tool-b', model: 'claude-sonnet-4.5', family: 'anthropic', capabilities: ['projectWrite'] };
+      const C = { toolId: 'tool-c', model: 'hunyuan-code', family: 'tencent', capabilities: ['review'] };
       const res = mod.buildRoleVendorEvidence({
         installedAdapters: i4hInstalled([A, B, C]),
         catalogs: [A, B, C],
@@ -5188,7 +5202,7 @@ async function runRoleRunTests(test) {
     const m45Probe = (mod) => {
       const bound = mod.bindSelectionToAdapterEvidence({
         selection: {
-          writers: [{ roleId: 'w1', vendor: 'qwen3-coder', family: 'alibaba', toolId: 'sandbox-writer:qoder' }],
+          writers: [{ roleId: 'w1', vendor: 'qwen3-coder', family: 'alibaba', toolId: 'sandbox-writer:stub-writer' }],
           testers: [{ roleId: 't1', vendor: 'role-test-adapter', family: 'host', toolId: 'role-test-adapter' }],
           reviewers: [{ roleId: 'r1', vendor: 'auto', family: 'uncertain', toolId: 'cli-reviewer:copilot' }],
         },

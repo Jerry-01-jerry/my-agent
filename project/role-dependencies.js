@@ -662,4 +662,247 @@ function detectConflict(graph, left, right, {
   return { conflict: unique.length > 0, reasons: unique };
 }
 
-module.exports = { buildDependencyGraph, reachable, normalizeContract, compareContracts, detectConflict };
+/**
+ * R11-I5A4（P2-2）：合并多个私有沙盒构建的依赖图。
+ * 不同写手各自在独立沙盒修改自己的文件；ownerByPath 标出每个被改动路径归属哪个沙盒下标，
+ * 合并时该路径的节点/出边/不透明边只取对应沙盒，避免未改动沙盒里的基线旧视图覆盖写手改动。
+ */
+function mergeDependencyGraphs(graphs, { ownerByPath = null } = {}) {
+  const valid = (Array.isArray(graphs) ? graphs : []).filter((g) => g && g.nodes instanceof Map);
+  if (valid.length === 0) return null;
+  if (valid.length === 1) return valid[0];
+
+  const ownerMap = new Map();
+  if (ownerByPath instanceof Map) {
+    for (const [k, v] of ownerByPath.entries()) ownerMap.set(String(k).replace(/\\/g, '/').replace(/^\.\//, ''), v);
+  } else if (record(ownerByPath)) {
+    for (const [k, v] of Object.entries(ownerByPath)) ownerMap.set(String(k).replace(/\\/g, '/').replace(/^\.\//, ''), v);
+  }
+
+  const keyOf = valid[0].keyOf || ((rel) => String(rel));
+  const nodes = new Map();
+  const direct = new Map();
+  const reverse = new Map();
+  const opaque = new Map();
+  const allEdges = new Map();
+  const issuesSet = new Set();
+
+  const allNodeKeys = new Set();
+  for (const g of valid) {
+    for (const key of g.nodes.keys()) allNodeKeys.add(key);
+    if (g.opaque instanceof Map) {
+      for (const key of g.opaque.keys()) allNodeKeys.add(key);
+    }
+    for (const issue of Array.isArray(g.issues) ? g.issues : []) issuesSet.add(issue);
+  }
+
+  for (const key of allNodeKeys) {
+    const ownerIdx = ownerMap.has(key) ? ownerMap.get(key) : null;
+    let chosen = null;
+    if (Number.isInteger(ownerIdx) && ownerIdx >= 0 && ownerIdx < valid.length) {
+      chosen = valid[ownerIdx];
+    } else {
+      chosen = valid.find((g) => g.nodes.has(key)) || valid[0];
+    }
+    if (chosen.nodes.has(key)) {
+      nodes.set(key, chosen.nodes.get(key));
+    }
+    const directList = chosen.direct instanceof Map ? (chosen.direct.get(key) || []) : [];
+    const opaqueList = chosen.opaque instanceof Map ? (chosen.opaque.get(key) || []) : [];
+    const seenOpaque = new Set();
+    for (const item of opaqueList) {
+      const sig = JSON.stringify([item.from, item.kind, item.specifier, item.reason]);
+      if (seenOpaque.has(sig)) continue;
+      seenOpaque.add(sig);
+      addIndex(opaque, key, item);
+      addIndex(direct, key, item);
+    }
+    for (const edge of directList) {
+      if (!edge || edge.to === null) continue;
+      const id = edge.id || JSON.stringify([edge.from, edge.to, edge.kind, edge.specifier]);
+      if (allEdges.has(id)) continue;
+      const normalizedEdge = { id, from: edge.from, to: edge.to, kind: edge.kind, specifier: edge.specifier };
+      allEdges.set(id, normalizedEdge);
+      addIndex(direct, normalizedEdge.from, normalizedEdge);
+      addIndex(reverse, normalizedEdge.to, normalizedEdge);
+    }
+  }
+
+  return {
+    nodes,
+    direct,
+    reverse,
+    opaque,
+    edges: [...allEdges.values()],
+    issues: [...issuesSet],
+    keyOf,
+  };
+}
+
+const MANIFEST_DEPENDENCY_SECTIONS = Object.freeze([
+  'dependencies',
+  'devDependencies',
+  'optionalDependencies',
+  'peerDependencies',
+]);
+
+const UNRESOLVED_EXTERNAL_REASONS = new Set([
+  'unresolved-specifier',
+  'unresolved-package-target',
+  'resolution-error',
+]);
+
+function isExternalPackageSpecifier(specifier) {
+  if (typeof specifier !== 'string') return false;
+  const trimmed = specifier.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('./') || trimmed.startsWith('../') || trimmed.startsWith('/') || trimmed.startsWith('#')) {
+    return false;
+  }
+  if (trimmed.startsWith('node:') || isBuiltin(trimmed)) return false;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return false;
+  return true;
+}
+
+function readManifestDependencies(rootDir, relPath) {
+  if (typeof rootDir !== 'string' || !rootDir) {
+    return { exists: false, unparseable: false, sections: {} };
+  }
+  const abs = path.join(rootDir, ...relPath.split('/'));
+  let raw;
+  try {
+    raw = fs.readFileSync(abs, 'utf8');
+  } catch {
+    return { exists: false, unparseable: false, sections: {} };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { exists: true, unparseable: true, sections: {} };
+  }
+  if (!record(parsed)) {
+    return { exists: true, unparseable: true, sections: {} };
+  }
+  const sections = {};
+  for (const section of MANIFEST_DEPENDENCY_SECTIONS) {
+    const map = {};
+    if (record(parsed[section])) {
+      for (const [pkg, ver] of Object.entries(parsed[section])) {
+        map[pkg] = typeof ver === 'string' ? ver : JSON.stringify(ver);
+      }
+    }
+    sections[section] = map;
+  }
+  return { exists: true, unparseable: false, sections };
+}
+
+/**
+ * R11-I5A4（P2-2 外部依赖）：独立于 resolution-input 过滤，单独比对两类外部依赖变化：
+ * 1) 代码里新增的未解析外部包引用（bare package specifier，排除 ./ ../ / # node: builtin）；
+ * 2) package.json 中 dependencies/devDependencies/optionalDependencies/peerDependencies 的增删改。
+ */
+function compareExternalDependencies({
+  baselineGraph = null,
+  candidateGraph = null,
+  baselineDir = null,
+  candidateDirs = [],
+  touchedPaths = null,
+} = {}) {
+  const touched = new Set(
+    (Array.isArray(touchedPaths) ? touchedPaths : [])
+      .map((rel) => String(rel).replace(/\\/g, '/').replace(/^\.\//, ''))
+      .filter(Boolean)
+  );
+
+  const addedUnresolvedPackages = [];
+  if (candidateGraph && candidateGraph.opaque instanceof Map) {
+    const baseOpaqueKeys = new Set();
+    if (baselineGraph && baselineGraph.opaque instanceof Map) {
+      for (const list of baselineGraph.opaque.values()) {
+        for (const item of Array.isArray(list) ? list : []) {
+          if (!item) continue;
+          baseOpaqueKeys.add(JSON.stringify([item.from, item.kind, item.specifier, item.reason]));
+        }
+      }
+    }
+    const seen = new Set();
+    for (const [from, list] of candidateGraph.opaque.entries()) {
+      const normFrom = String(from).replace(/\\/g, '/').replace(/^\.\//, '');
+      if (touched.size > 0 && !touched.has(normFrom)) continue;
+      for (const item of Array.isArray(list) ? list : []) {
+        if (!item) continue;
+        if (!UNRESOLVED_EXTERNAL_REASONS.has(item.reason)) continue;
+        if (!isExternalPackageSpecifier(item.specifier)) continue;
+        const key = JSON.stringify([item.from, item.kind, item.specifier, item.reason]);
+        if (baseOpaqueKeys.has(key) || seen.has(key)) continue;
+        seen.add(key);
+        addedUnresolvedPackages.push({
+          from: normFrom,
+          kind: item.kind,
+          specifier: item.specifier,
+          reason: item.reason,
+        });
+      }
+    }
+  }
+
+  const manifestDependencyChanges = [];
+  const dirs = (Array.isArray(candidateDirs) ? candidateDirs : []).filter((d) => typeof d === 'string' && d);
+  if (typeof baselineDir === 'string' && baselineDir && dirs.length > 0) {
+    const manifestPaths = new Set(['package.json']);
+    for (const rel of touched) {
+      if (rel === 'package.json' || rel.endsWith('/package.json')) manifestPaths.add(rel);
+    }
+    const seenChange = new Set();
+    for (const pkgRel of manifestPaths) {
+      const baseManifest = readManifestDependencies(baselineDir, pkgRel);
+      for (const candDir of dirs) {
+        const candManifest = readManifestDependencies(candDir, pkgRel);
+        if (candManifest.unparseable && !baseManifest.unparseable) {
+          const item = { path: pkgRel, section: null, package: null, status: 'invalid-manifest', before: null, after: null };
+          const sig = JSON.stringify(item);
+          if (!seenChange.has(sig)) {
+            seenChange.add(sig);
+            manifestDependencyChanges.push(item);
+          }
+          continue;
+        }
+        if (candManifest.unparseable) continue;
+        for (const section of MANIFEST_DEPENDENCY_SECTIONS) {
+          const baseSec = (baseManifest.sections && baseManifest.sections[section]) || {};
+          const candSec = (candManifest.sections && candManifest.sections[section]) || {};
+          const allPkgs = new Set([...Object.keys(baseSec), ...Object.keys(candSec)]);
+          for (const pkgName of [...allPkgs].sort()) {
+            const before = own(baseSec, pkgName) ? baseSec[pkgName] : null;
+            const after = own(candSec, pkgName) ? candSec[pkgName] : null;
+            if (before === after) continue;
+            const status = before === null ? 'added' : after === null ? 'removed' : 'changed';
+            const item = { path: pkgRel, section, package: pkgName, status, before, after };
+            const sig = JSON.stringify(item);
+            if (!seenChange.has(sig)) {
+              seenChange.add(sig);
+              manifestDependencyChanges.push(item);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    addedUnresolvedPackages,
+    manifestDependencyChanges,
+    hasChanges: addedUnresolvedPackages.length > 0 || manifestDependencyChanges.length > 0,
+  };
+}
+
+module.exports = {
+  buildDependencyGraph,
+  reachable,
+  normalizeContract,
+  compareContracts,
+  detectConflict,
+  mergeDependencyGraphs,
+  compareExternalDependencies,
+};

@@ -32,7 +32,7 @@ const {
   verifyAdapterEvidence,
   bindSelectionToAdapterEvidence,
 } = require('./role-host-evidence');
-const { detectConflict } = require('./role-dependencies');
+const { detectConflict, compareExternalDependencies } = require('./role-dependencies');
 const {
   recomputeCandidateScope,
   createWriteAuthorizer,
@@ -639,6 +639,9 @@ function checkPostFreezeNewEdges({
   remainingCalls = 0,
   candidateActualPaths = null,
   candidateExtraCalls = 0,
+  baselineDir = null,
+  candidateDirs = [],
+  externalDependencies = null,
 } = {}) {
   const tasks = Array.isArray(waveTasks) ? waveTasks.filter((t) => t && t.taskId) : [];
   if (tasks.length === 0) {
@@ -668,27 +671,6 @@ function checkPostFreezeNewEdges({
     ? candidateActualPaths
     : tasks.flatMap((t) => (Array.isArray(t.writes) ? t.writes : []));
   const addedPaths = [...new Set(actualPaths.filter((p) => !approvedSet.has(p)))];
-
-  // R11-I5A ③：单任务波次也要复算——写后真实树出现批准外文件同样算新边，
-  // 宿主必须废差额并停下等老板，不能因为「只有一个任务」就直接放行。
-  if (conflicts.length === 0) {
-    // 没有实报路径（candidateActualPaths）时不能拿计划写集顶替——那是提案而不是真实树，
-    // 否则单任务波次每次都会被自己声明的写路径判成「新边」。
-    const realAdded = Array.isArray(candidateActualPaths) ? addedPaths : [];
-    if (realAdded.length === 0) {
-      return { ok: true, hasConflict: false, conflicts: [], serialOrder: tasks, needsDeltaApproval: false, addedPaths: [] };
-    }
-    return {
-      ok: false,
-      hasConflict: false,
-      discardParallelDiffs: false,
-      conflicts: [],
-      serialOrder,
-      needsDeltaApproval: true,
-      delta: { addedPaths: realAdded, addedContracts: [], addedCalls: 0, reasons: [] },
-      addedPaths: realAdded,
-    };
-  }
 
   const approvedContractIds = new Set((Array.isArray(approvedContracts) ? approvedContracts : []).map((c) => c.id));
   const addedContracts = (Array.isArray(afterContracts) ? afterContracts : [])
@@ -723,6 +705,97 @@ function checkPostFreezeNewEdges({
       ? Number(planDeltaCheck.delta?.addedCalls || 0)
       : 0
   );
+  // R11-I5A3 ①（P2-2）：单任务波没有「成对冲突」可算，但新加的**依赖边**同样是新边。
+  // 按真实基线图与写后图逐边比对：本轮改过的模块（candidateActualPaths）新增的边必须进判定。
+  // 过去单任务波只看「有没有批准外路径」，在批准的 a.js 里加一句 require('./b.js') 会被判 clean。
+  const addedEdges = (() => {
+    if (!baselineGraph || !candidateGraph) return [];
+    const baseEdges = Array.isArray(baselineGraph.edges) ? baselineGraph.edges : null;
+    const candEdges = Array.isArray(candidateGraph.edges) ? candidateGraph.edges : null;
+    if (!baseEdges || !candEdges) return [];
+    const baseIds = new Set(baseEdges.map((edge) => edge && edge.id));
+    const touched = new Set((Array.isArray(candidateActualPaths) ? candidateActualPaths : [])
+      .map((rel) => String(rel).replace(/\\/g, '/').replace(/^\.\//, '')));
+    const out = [];
+    for (const edge of candEdges) {
+      if (!edge || baseIds.has(edge.id)) continue;
+      // 新增源文件天然会带来它自己到配置输入的边（b.js → package.json）。那是解析输入，
+      // 不是模块间接口变化：写手新加一个被批准的文件，不该因此被判「需要补差额卡」。
+      if (edge.kind === 'resolution-input') continue;
+      if (touched.size > 0 && !touched.has(edge.from)) continue;
+      out.push({ from: edge.from, to: edge.to, kind: edge.kind, specifier: edge.specifier });
+    }
+    return out;
+  })();
+  // R11-I5A4（P2-2 外部依赖）：保留上面的 resolution-input 过滤（新增普通批准源文件不误报），
+  // 单独比对 package.json 依赖声明变化与代码新增未解析外部包引用，任一命中都必须触发差额卡。
+  const extDeps = isPlainRecord(externalDependencies)
+    ? externalDependencies
+    : (Array.isArray(candidateActualPaths)
+      ? compareExternalDependencies({
+          baselineGraph,
+          candidateGraph,
+          baselineDir,
+          candidateDirs,
+          touchedPaths: candidateActualPaths,
+        })
+      : { addedUnresolvedPackages: [], manifestDependencyChanges: [] });
+  const addedUnresolvedPackages = Array.isArray(extDeps.addedUnresolvedPackages) ? extDeps.addedUnresolvedPackages : [];
+  const manifestDependencyChanges = Array.isArray(extDeps.manifestDependencyChanges) ? extDeps.manifestDependencyChanges : [];
+  const hasExternalDepChange = addedUnresolvedPackages.length > 0 || manifestDependencyChanges.length > 0;
+
+  // 只有拿到写后真实改动路径时才按「新边 / 外部依赖变化」判：没有实报路径时无法归因到本轮写手。
+  if ((addedEdges.length > 0 || hasExternalDepChange) && Array.isArray(candidateActualPaths)) {
+    const reasons = [];
+    if (addedEdges.length > 0) reasons.push('added-dependency-edge');
+    if (addedUnresolvedPackages.length > 0) reasons.push('added-external-dependency');
+    if (manifestDependencyChanges.length > 0) reasons.push('manifest-dependency-changed');
+    const needsDeltaApproval = addedPaths.length > 0 || addedContracts.length > 0 || extraCallsNeeded > 0;
+    return {
+      ok: false,
+      hasConflict: true,
+      discardParallelDiffs: true,
+      conflicts: [{ reasons: reasons.map((type) => ({ type })), addedEdges, addedUnresolvedPackages, manifestDependencyChanges }],
+      serialOrder,
+      needsDeltaApproval,
+      needsDeltaCard: true,
+      delta: {
+        addedPaths,
+        addedContracts,
+        addedCalls: extraCallsNeeded,
+        addedEdges,
+        addedUnresolvedPackages,
+        manifestDependencyChanges,
+        reasons,
+      },
+      addedPaths,
+      addedEdges,
+      addedUnresolvedPackages,
+      manifestDependencyChanges,
+    };
+  }
+
+  // R11-I5A ③：单任务波次也要复算——写后真实树出现批准外文件同样算新边，
+  // 宿主必须废差额并停下等老板，不能因为「只有一个任务」就直接放行。
+  if (conflicts.length === 0) {
+    // 没有实报路径（candidateActualPaths）时不能拿计划写集顶替——那是提案而不是真实树，
+    // 否则单任务波次每次都会被自己声明的写路径判成「新边」。
+    const realAdded = Array.isArray(candidateActualPaths) ? addedPaths : [];
+    if (realAdded.length === 0) {
+      return { ok: true, hasConflict: false, conflicts: [], serialOrder: tasks, needsDeltaApproval: false, addedPaths: [] };
+    }
+    return {
+      ok: false,
+      hasConflict: false,
+      discardParallelDiffs: false,
+      conflicts: [],
+      serialOrder,
+      needsDeltaApproval: true,
+      delta: { addedPaths: realAdded, addedContracts: [], addedCalls: 0, reasons: [] },
+      addedPaths: realAdded,
+    };
+  }
+
   const hasContractChange = conflicts.some((c) =>
     c.reasons.some((r) => r.type === 'changed-contract' || r.type === 'unknown-contract')
   ) || addedContracts.length > 0;
@@ -1307,6 +1380,7 @@ const ROLE_SPLIT_TASK_KEYS = Object.freeze([
   'dependsOn',
   'title',
   'moduleId',
+  'contracts',
 ]);
 
 function normalizeRelTaskPath(raw) {
@@ -1409,6 +1483,39 @@ function normalizeRoleSplitTasks(tasks) {
         return fail('INVALID_TASKS', `任务 ${taskId} 的 ${field} 必须是字符串。`, { field });
       }
       if (field !== 'title') task[field] = task[field].trim();
+    }
+    // R11-I5A4（P2-3）：允许任务显式声明经过严格校验的接口契约，供盲测接口包与写后契约比对消费。
+    if (task.contracts !== undefined) {
+      if (!Array.isArray(task.contracts) || task.contracts.length > 64) {
+        return fail('INVALID_TASKS', `任务 ${taskId} 的 contracts 必须是长度不超过 64 的数组。`, { field: 'contracts' });
+      }
+      const normalizedContracts = [];
+      for (let ci = 0; ci < task.contracts.length; ci += 1) {
+        const rawContract = task.contracts[ci];
+        if (!isPlainRecord(rawContract)) {
+          return fail('INVALID_TASKS', `任务 ${taskId} 的第 ${ci + 1} 条契约必须是对象。`, { field: 'contracts' });
+        }
+        const id = typeof rawContract.id === 'string' ? rawContract.id.trim() : '';
+        const fromVal = typeof rawContract.fromModule === 'string' && rawContract.fromModule.trim()
+          ? rawContract.fromModule.trim()
+          : (typeof rawContract.from === 'string' ? rawContract.from.trim() : '');
+        const toVal = typeof rawContract.toModule === 'string' && rawContract.toModule.trim()
+          ? rawContract.toModule.trim()
+          : (typeof rawContract.to === 'string' ? rawContract.to.trim() : '');
+        if (!id || !fromVal || !toVal) {
+          return fail('INVALID_TASKS', `任务 ${taskId} 的第 ${ci + 1} 条契约必须写明 id、from/fromModule 与 to/toModule。`, { field: 'contracts' });
+        }
+        let signature = {};
+        if (rawContract.signature !== undefined) {
+          try {
+            signature = JSON.parse(JSON.stringify(rawContract.signature));
+          } catch (_) {
+            return fail('INVALID_TASKS', `任务 ${taskId} 的契约 ${id} 签名必须是可序列化 JSON 数据。`, { field: 'contracts' });
+          }
+        }
+        normalizedContracts.push({ id, from: fromVal, to: toVal, fromModule: fromVal, toModule: toVal, signature });
+      }
+      task.contracts = normalizedContracts;
     }
     out.push(task);
   }

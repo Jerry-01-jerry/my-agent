@@ -482,12 +482,12 @@ async function runHostEvidenceTests(test) {
     // 作为可绑定条目；额外放一条未准入的目录条目，专门验证「目录有条目但没实装/没准入」。
     const modelSelection = {
       writers: [{ roleId: 'w1', toolId: 'codex-cli', model: 'codex-cli', family: 'openai' }],
-      testers: [{ roleId: 't1', toolId: 'role-test-adapter', model: 'role-test-adapter', family: 'kimi' }],
+      testers: [{ roleId: 't1', toolId: 'role-test-adapter', model: 'kimi-k2', family: 'kimi' }],
       reviewers: [{ roleId: 'r1', toolId: 'host-file-tool', model: 'host-file-tool', family: 'claude' }],
     };
     const catalogs = [
       { toolId: 'codex-cli', model: 'codex-cli', family: 'openai' },
-      { toolId: 'role-test-adapter', model: 'role-test-adapter', family: 'kimi' },
+      { toolId: 'role-test-adapter', model: 'kimi-k2', family: 'kimi' },
       { toolId: 'host-file-tool', model: 'host-file-tool', family: 'claude' },
       { toolId: 'sandbox-writer:qoder', model: 'qoder', family: 'qoder' },
     ];
@@ -1516,7 +1516,7 @@ async function runHostEvidenceTests(test) {
     const fix = makeAdmissionFixture(dir);
     const catalogs = [
       { toolId: 'codex-cli', model: 'codex-cli', family: 'openai' },
-      { toolId: 'role-test-adapter', model: 'role-test-adapter', family: 'kimi' },
+      { toolId: 'role-test-adapter', model: 'kimi-k2', family: 'kimi' },
     ];
     const base = {
       registry: JSON.parse(fs.readFileSync(fix.registryPath, 'utf8')),
@@ -1562,7 +1562,7 @@ async function runHostEvidenceTests(test) {
     const fix = makeAdmissionFixture(dir);
     const catalogs = [
       { toolId: 'codex-cli', model: 'codex-cli', family: 'openai' },
-      { toolId: 'role-test-adapter', model: 'role-test-adapter', family: 'kimi' },
+      { toolId: 'role-test-adapter', model: 'kimi-k2', family: 'kimi' },
     ];
     const adapterEvidence = hostEvidence.verifyAdapterEvidence({
       registry: JSON.parse(fs.readFileSync(fix.registryPath, 'utf8')),
@@ -1612,6 +1612,200 @@ async function runHostEvidenceTests(test) {
     });
     assert.equal(noInventory.ok, false);
     assert.equal(noInventory.reason, 'ADAPTER_EVIDENCE_INCOMPLETE');
+  });
+
+  // ── R11-I5A4（P2-1）：echoBackfill 选人层三角色全检 + 目录真实模型名保留 ────────
+  await test('R11-I5A4 P2-1 选人层排除 echoBackfill（含内置 Qoder）并保留目录真实模型名 Qwen4-Max', async () => {
+    const channelCap = admission.ADAPTER_CAPABILITIES.TESTER_TEXT_CHANNEL;
+    const mkInstalled = (items) => {
+      const out = {};
+      for (const item of items) {
+        out[item.toolId] = {
+          installed: true,
+          toolId: item.toolId,
+          toolVersion: '1.0.0',
+          capabilities: item.installedCaps || [admission.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE],
+          ...(item.meta || {}),
+        };
+      }
+      return out;
+    };
+
+    // 1) 内置 sandbox-writer:qoder 即使具备 projectWrite 与合法 alibaba 家族，也必须在选人层被排除（ECHO_BACKFILL_ONLY）
+    const qoderOnly = hostEvidence.buildRoleVendorEvidence({
+      installedAdapters: mkInstalled([
+        { toolId: 'sandbox-writer:qoder' },
+        { toolId: 'cli-reviewer:kiro' },
+        { toolId: 'cli-reviewer:codebuddy' },
+        { toolId: 'role-test-adapter', installedCaps: [channelCap], meta: { model: 'kimi-k2', family: 'kimi' } },
+      ]),
+      catalogs: [
+        { toolId: 'sandbox-writer:qoder', model: 'qwen3-coder', family: 'alibaba', capabilities: ['projectWrite'] },
+        { toolId: 'cli-reviewer:kiro', model: 'claude-sonnet-4.5', family: 'anthropic', capabilities: ['review'] },
+        { toolId: 'cli-reviewer:codebuddy', model: 'hy4std', family: 'tencent', capabilities: ['review'] },
+      ],
+      requiredAdapters: [],
+    });
+    assert.equal(qoderOnly.ok, false, JSON.stringify(qoderOnly));
+    assert.equal(qoderOnly.code, 'SELECTION_ROLE_CAPABILITY_MISSING');
+    assert.equal(qoderOnly.reason, 'WRITER_TOOL_NOT_WRITABLE');
+    assert.ok(qoderOnly.refusedVendors.some((v) => v.toolId === 'sandbox-writer:qoder' && v.reason === 'ECHO_BACKFILL_ONLY'));
+
+    // 2) 复核位与测试位同样检查 echoBackfill:true
+    const backfillReviewer = hostEvidence.buildRoleVendorEvidence({
+      installedAdapters: mkInstalled([
+        { toolId: 'sandbox-writer:real-writer' },
+        { toolId: 'cli-reviewer:backfill-rev' },
+        { toolId: 'role-test-adapter', installedCaps: [channelCap], meta: { model: 'kimi-k2', family: 'kimi' } },
+      ]),
+      catalogs: [
+        { toolId: 'sandbox-writer:real-writer', model: 'Qwen4-Max', family: 'alibaba', capabilities: ['projectWrite'] },
+        { toolId: 'cli-reviewer:backfill-rev', model: 'claude-sonnet-4.5', family: 'anthropic', capabilities: ['review'], echoBackfill: true },
+      ],
+      requiredAdapters: [],
+    });
+    assert.equal(backfillReviewer.ok, false, JSON.stringify(backfillReviewer));
+    assert.equal(backfillReviewer.reason, 'REVIEW_TOOL_NOT_AVAILABLE');
+    assert.ok(backfillReviewer.refusedVendors.some((v) => v.toolId === 'cli-reviewer:backfill-rev' && v.reason === 'ECHO_BACKFILL_ONLY'));
+
+    const backfillTester = hostEvidence.buildRoleVendorEvidence({
+      installedAdapters: mkInstalled([
+        { toolId: 'sandbox-writer:real-writer' },
+        { toolId: 'cli-reviewer:kiro' },
+        { toolId: 'role-test-backfill', installedCaps: [channelCap], meta: { model: 'kimi-k2', family: 'kimi', echoBackfill: true } },
+      ]),
+      catalogs: [
+        { toolId: 'sandbox-writer:real-writer', model: 'Qwen4-Max', family: 'alibaba', capabilities: ['projectWrite'] },
+        { toolId: 'cli-reviewer:kiro', model: 'claude-sonnet-4.5', family: 'anthropic', capabilities: ['review'] },
+      ],
+      requiredAdapters: [],
+    });
+    assert.equal(backfillTester.ok, false, JSON.stringify(backfillTester));
+    assert.equal(backfillTester.reason, 'TESTER_CHANNEL_MISSING');
+    assert.ok(backfillTester.refusedChannels.some((c) => c.toolId === 'role-test-backfill' && c.reason === 'ECHO_BACKFILL_ONLY'));
+
+    // 3) 批准卡选角保留真实目录模型名 Qwen4-Max，回显该模型可正常通过 verifyActualEcho
+    const picked = hostEvidence.buildRoleVendorEvidence({
+      installedAdapters: mkInstalled([
+        { toolId: 'sandbox-writer:real-writer' },
+        { toolId: 'cli-reviewer:kiro' },
+        { toolId: 'role-test-adapter', installedCaps: [channelCap], meta: { model: 'kimi-k2', family: 'kimi' } },
+      ]),
+      catalogs: [
+        { toolId: 'sandbox-writer:real-writer', model: 'Qwen4-Max', family: 'alibaba', capabilities: ['projectWrite'] },
+        { toolId: 'cli-reviewer:kiro', model: 'claude-sonnet-4.5', family: 'anthropic', capabilities: ['review'] },
+      ],
+      requiredAdapters: [],
+    });
+    assert.equal(picked.ok, true, JSON.stringify(picked));
+    const verifiedSel = hostEvidence.verifyVendorSelection(picked.vendorSelection);
+    assert.equal(verifiedSel.ok, true, JSON.stringify(verifiedSel));
+    assert.equal(verifiedSel.selection.writers[0].model, 'Qwen4-Max', '冻结选角必须保留真实模型名 Qwen4-Max');
+    const madeTransport = hostEvidence.createHostEchoTransport({
+      callId: 'call-qwen4',
+      sessionId: 'sess-qwen4',
+      stageId: 'wave-0:0',
+      treeHash: 'a'.repeat(64),
+      model: 'Qwen4-Max',
+      toolId: 'sandbox-writer:real-writer',
+      family: 'alibaba',
+    });
+    assert.equal(madeTransport.ok, true);
+    const echoOk = hostEvidence.verifyActualEcho({
+      approval: verifiedSel.selection,
+      registryEntries: picked.vendorSelection.registryEntries,
+      call: {
+        callId: 'call-qwen4',
+        sessionId: 'sess-qwen4',
+        stageId: 'wave-0:0',
+        treeHash: 'a'.repeat(64),
+        role: 'writer',
+        roleId: verifiedSel.selection.writers[0].roleId,
+        toolId: 'sandbox-writer:real-writer',
+      },
+      response: {},
+      transport: madeTransport.transport,
+    });
+    assert.equal(echoOk.ok, true, `回显目录模型 Qwen4-Max 必须过验：${JSON.stringify(echoOk)}`);
+  });
+
+  // ── R11-I5A4（P2-5）：测试通道无模型不得用 toolId 绕过，且读取运行时适配器模型元数据 ──
+  await test('R11-I5A4 P2-5 测试通道缺模型拒入池，运行时适配器声明的 space-bunny/auto 拒、kimi-k2 过', async () => {
+    const workers = require('../workers');
+    const channelCap = admission.ADAPTER_CAPABILITIES.TESTER_TEXT_CHANNEL;
+    const baseCatalogs = [
+      { toolId: 'sandbox-writer:real-writer', model: 'qwen3-coder', family: 'alibaba', capabilities: ['projectWrite'] },
+      { toolId: 'cli-reviewer:kiro', model: 'claude-sonnet-4.5', family: 'anthropic', capabilities: ['review'] },
+    ];
+    const baseInstalled = {
+      'sandbox-writer:real-writer': { installed: true, toolId: 'sandbox-writer:real-writer', toolVersion: '1.0.0', capabilities: ['cli_freeze_recompute'] },
+      'cli-reviewer:kiro': { installed: true, toolId: 'cli-reviewer:kiro', toolVersion: '1.0.0', capabilities: ['cli_freeze_recompute'] },
+    };
+
+    // 1) 无 model 且未注册运行时适配器 → 不得回退 toolId 绕过 vendorKnown:false，必须拒入池
+    const noModel = hostEvidence.buildRoleVendorEvidence({
+      installedAdapters: {
+        ...baseInstalled,
+        'role-test-unmodeled': { installed: true, toolId: 'role-test-unmodeled', toolVersion: '1.0.0', capabilities: [channelCap] },
+      },
+      catalogs: baseCatalogs,
+      requiredAdapters: [],
+    });
+    assert.equal(noModel.ok, false, JSON.stringify(noModel));
+    assert.equal(noModel.reason, 'TESTER_CHANNEL_MISSING');
+    assert.ok(noModel.refusedChannels.some((c) => c.toolId === 'role-test-unmodeled' && c.reason === 'TESTER_MODEL_MISSING'));
+
+    // 2) 运行时适配器声明 model:'space-bunny'（vendorKnown:false）→ 必须拒入池
+    const regBad = workers.registerRoleSplitAdapter({
+      toolId: 'role-test-runtime-bad',
+      kind: 'tester',
+      model: 'space-bunny',
+      family: 'tencent',
+      capabilities: [channelCap],
+      invoke: async () => ({ ok: true }),
+    });
+    assert.equal(regBad.ok, true);
+    try {
+      const badRuntime = hostEvidence.buildRoleVendorEvidence({
+        installedAdapters: {
+          ...baseInstalled,
+          'role-test-runtime-bad': { installed: true, toolId: 'role-test-runtime-bad', toolVersion: '1.0.0', capabilities: [channelCap] },
+        },
+        catalogs: baseCatalogs,
+        requiredAdapters: [],
+      });
+      assert.equal(badRuntime.ok, false, JSON.stringify(badRuntime));
+      assert.equal(badRuntime.reason, 'TESTER_CHANNEL_MISSING');
+      assert.ok(badRuntime.refusedChannels.some((c) => c.toolId === 'role-test-runtime-bad' && c.reason === 'VENDOR_UNVERIFIED'));
+    } finally {
+      workers.unregisterRoleSplitAdapter('role-test-runtime-bad');
+    }
+
+    // 3) 运行时适配器声明已核实模型 kimi-k2 → 即使 installedAdapters 没重复写 model，也能从运行时适配器解析并通过
+    const regGood = workers.registerRoleSplitAdapter({
+      toolId: 'role-test-runtime-good',
+      kind: 'tester',
+      model: 'kimi-k2',
+      family: 'kimi',
+      capabilities: [channelCap],
+      invoke: async () => ({ ok: true }),
+    });
+    assert.equal(regGood.ok, true);
+    try {
+      const goodRuntime = hostEvidence.buildRoleVendorEvidence({
+        installedAdapters: {
+          ...baseInstalled,
+          'role-test-runtime-good': { installed: true, toolId: 'role-test-runtime-good', toolVersion: '1.0.0', capabilities: [channelCap] },
+        },
+        catalogs: baseCatalogs,
+        requiredAdapters: [],
+      });
+      assert.equal(goodRuntime.ok, true, JSON.stringify(goodRuntime));
+      assert.equal(goodRuntime.vendorSelection.selection.testers[0].toolId, 'role-test-runtime-good');
+      assert.equal(goodRuntime.vendorSelection.selection.testers[0].model, 'kimi-k2');
+    } finally {
+      workers.unregisterRoleSplitAdapter('role-test-runtime-good');
+    }
   });
 
   for (const dir of tempDirs) {

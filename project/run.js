@@ -44,10 +44,15 @@ const {
   diffTestConfigFingerprint,
   runProjectTests,
 } = require('./test-runner');
-const { buildQoderDispatchCapability, collectAdapterCatalogEntries, createWorkerRegistry, resolveModelVendorPolicy, UNINTEGRATED_WORKERS, WRITE_INTERCEPTION_MODE } = require('../workers');
+const { buildQoderDispatchCapability, collectAdapterCatalogEntries, createWorkerRegistry, listRoleSplitAdapters, resolveModelVendorPolicy, UNINTEGRATED_WORKERS, WRITE_INTERCEPTION_MODE } = require('../workers');
 const { createMemberDispatch, createDispatchQuestions, planRecovery, revisePendingPlan } = require('./member-dispatch');
-const { createRoleSplitController } = require('./role-run');
-const { buildHostProposalEvidence, buildRoleVendorEvidence, readBaselineFiles } = require('./role-host-evidence');
+const { createRoleSplitController, decideRoleRecovery, runBlindTesterPhase } = require('./role-run');
+const {
+  buildHostProposalEvidence,
+  buildRoleVendorEvidence,
+  readBaselineFiles,
+  verifyActualEcho,
+} = require('./role-host-evidence');
 const { readAdapterRegistry } = require('./role-admission');
 const roleExecution = require('./role-execution');
 const roleScope = require('./role-scope');
@@ -3202,11 +3207,32 @@ function createProjectManager(deps = {}) {
     } catch (_) {
       descriptors = [];
     }
+    const baseCatalogs = collectAdapterCatalogEntries();
+    const existingToolIds = new Set(baseCatalogs.map((entry) => entry && entry.toolId).filter(Boolean));
+    // R11-I5A4（P2-1）：合并已注册的非回填运行时适配器（不覆盖内置 Qoder 的 echoBackfill 标记），
+    // 让具备真实回显的写手适配器能够进入宿主选角目录。
+    const runtimeCatalogs = typeof listRoleSplitAdapters === 'function'
+      ? listRoleSplitAdapters()
+        .filter((item) => item && typeof item.toolId === 'string' && item.toolId.trim()
+          && !existingToolIds.has(item.toolId.trim())
+          && typeof item.model === 'string' && item.model.trim()
+          && typeof item.family === 'string' && item.family.trim())
+        .map((item) => ({
+          toolId: item.toolId.trim(),
+          kind: typeof item.kind === 'string' ? item.kind : (item.phase === 'tester' ? 'tester' : 'writer'),
+          model: item.model.trim(),
+          family: item.family.trim().toLowerCase(),
+          capabilities: Array.isArray(item.capabilities) && item.capabilities.length > 0
+            ? item.capabilities.slice()
+            : (item.phase === 'tester' ? ['tester_text_channel'] : ['projectWrite']),
+          echoBackfill: item.echoBackfill === true,
+        }))
+      : [];
     return buildRoleVendorEvidence({
       registry,
       installedAdapters: cfg.installedAdapters || null,
       requiredAdapters: Array.isArray(cfg.requiredAdapters) ? cfg.requiredAdapters : [],
-      catalogs: collectAdapterCatalogEntries(),
+      catalogs: [...baseCatalogs, ...runtimeCatalogs],
       descriptors,
     });
   }
@@ -10489,13 +10515,43 @@ function createProjectManager(deps = {}) {
       ? workers.getRoleSplitAdapter(toolId)
       : null;
     if (!adapter || adapter.kind !== 'tester' || !adapter.capabilities.includes('tester_text_channel')) return null;
-    return async ({ card, tester: testerPick, waves, writerResults }) => adapter.invoke({
-      call: { callId: `${(card && card.planId) || 'plan'}:blind`, toolId, model: adapter.model },
-      tester: testerPick,
-      card,
-      waves,
-      writerResults,
+    // R11-I5A3 ③：驱动只做「按 toolId 取适配器 + 原样转发」。测试员拿到的是正式请求对象，
+    // 不再收到私有副本路径或写手结果；回显 meta 由适配器传输层给，宿主再严格复验。
+    return async (args) => adapter.invoke({
+      call: args && args.call,
+      phase: 'tester',
+      request: args && args.request,
     });
+  }
+
+  // 盲测允许落盘的测试路径：卡上声明的测试路径优先，其次是写手真写过的测试文件；
+  // 一件都没有时给一个固定的验收文件路径（宿主在冻结归属表里先给它登记测试员所有权）。
+  function roleSplitBlindTestPaths(card, writerResults = []) {
+    const paths = [];
+    for (const task of (card && Array.isArray(card.tasks)) ? card.tasks : []) {
+      for (const raw of Array.isArray(task.testPaths) ? task.testPaths : []) paths.push(String(raw));
+    }
+    for (const item of Array.isArray(writerResults) ? writerResults : []) {
+      const res = item && item.result;
+      for (const rel of (res && Array.isArray(res.actualPaths)) ? res.actualPaths : []) paths.push(String(rel));
+    }
+    const normalized = paths
+      .map((rel) => rel.replace(/\\/g, '/').replace(/^\.\//, ''))
+      .filter((rel) => /^(test|tests)\//.test(rel) || /\.(test|spec)\.[cm]?js$/.test(rel));
+    const unique = [...new Set(normalized)];
+    return unique.length > 0 ? unique : ['tests/acceptance.test.js'];
+  }
+
+  // 冻结的测试命令：只读项目 package.json 的 scripts.test，拿不到就退回 node --test。
+  function roleSplitTestCommand(realPath) {
+    try {
+      const pkgPath = path.join(realPath, 'package.json');
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+      const command = pkg && pkg.scripts && typeof pkg.scripts.test === 'string' ? pkg.scripts.test.trim() : '';
+      return command || 'node --test';
+    } catch (_) {
+      return 'node --test';
+    }
   }
 
   function safeRoleSplitSegment(raw) {
@@ -10567,12 +10623,17 @@ function createProjectManager(deps = {}) {
   }
 
   // 写前拦截：只有批准写集内的相对路径能落地，越界/受保护/路径逃逸一律整任务拒绝。
-  function applyRoleSplitEdits({ sandboxDir, allowedPaths, edits }) {
+  //
+  // R11-I5A3 ④（P2-4）：这里必须接 role-scope 的租约校验，而不是只比一张路径集合。
+  // authorizer = roleScope.createWriteAuthorizer({ledger, leaseId, generation, stage})，
+  // 每次落地都校验代次、有效期、阶段、操作（add/modify）与基线哈希；越界/过期当场关租约。
+  function applyRoleSplitEdits({ sandboxDir, allowedPaths, edits, authorizer = null }) {
     if (!Array.isArray(edits) || edits.length === 0) {
       return { ok: true, written: [], actualPaths: [], treeHash: roleSplitTreeHash(sandboxDir) };
     }
     const allowed = new Set((Array.isArray(allowedPaths) ? allowedPaths : []).map((item) => String(item).replace(/\\/g, '/')));
     const written = [];
+    const authorized = [];
     for (const edit of edits) {
       const relRaw = edit && typeof edit.path === 'string' ? edit.path.replace(/\\/g, '/') : '';
       const rel = path.posix.normalize(relRaw);
@@ -10585,14 +10646,35 @@ function createProjectManager(deps = {}) {
       if (roleScope.isProtectedScopePath(rel).hit) {
         return { ok: false, code: 'PROTECTED_PATH', detail: `写手试图写受保护路径：${rel}`, path: rel };
       }
+      const isDelete = Boolean(edit && (edit.delete === true || edit.operation === 'delete'));
+      if (authorizer) {
+        const abs0 = path.join(sandboxDir, ...rel.split('/'));
+        const existed = fs.existsSync(abs0);
+        const requestedOp = isDelete ? 'delete' : (existed ? 'modify' : 'add');
+        const leaseCheck = authorizer.authorize({ path: rel, operation: requestedOp });
+        if (!leaseCheck.ok) {
+          return {
+            ok: false,
+            code: leaseCheck.error || 'LEASE_REJECTED',
+            detail: leaseCheck.detail || `租约拒绝写入 ${rel}。`,
+            path: rel,
+            lease: { leaseId: authorizer.leaseId, generation: authorizer.generation, stage: authorizer.stage },
+          };
+        }
+        authorized.push({ path: leaseCheck.path, operation: leaseCheck.operation });
+      }
       const abs = path.join(sandboxDir, ...rel.split('/'));
       const relCheck = path.relative(sandboxDir, abs);
       if (!relCheck || relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
         return { ok: false, code: 'SCOPE_VIOLATION', detail: `路径逃逸：${rel}`, path: rel };
       }
       try {
-        fs.mkdirSync(path.dirname(abs), { recursive: true, mode: 0o700 });
-        fs.writeFileSync(abs, typeof edit.content === 'string' ? edit.content : '', 'utf8');
+        if (isDelete) {
+          fs.rmSync(abs, { force: true });
+        } else {
+          fs.mkdirSync(path.dirname(abs), { recursive: true, mode: 0o700 });
+          fs.writeFileSync(abs, typeof edit.content === 'string' ? edit.content : '', 'utf8');
+        }
       } catch (err) {
         return { ok: false, code: 'WRITE_FAILED', detail: `写盘失败：${(err && err.message) || String(err)}`, path: rel };
       }
@@ -10600,7 +10682,13 @@ function createProjectManager(deps = {}) {
     }
     // actualPaths 只报「这一轮真的被写过的路径」：整棵树的比对归 afterWave 的基线快照复算做，
     // 否则私有副本自带的基线文件会被当成写手新增，把每一波都判成冲突。
-    return { ok: true, written, actualPaths: written.slice(), treeHash: roleSplitTreeHash(sandboxDir) };
+    return {
+      ok: true,
+      written,
+      authorized,
+      actualPaths: written.slice(),
+      treeHash: roleSplitTreeHash(sandboxDir),
+    };
   }
 
   function roleSplitWriterSelection(card, task) {
@@ -10617,57 +10705,105 @@ function createProjectManager(deps = {}) {
     return testers[0] || null;
   }
 
-  // ③：每波写后按**真实文件树**复算 C1 新边。单任务波同样复算。
-  function roleSplitWaveRecompute({ tasks, sandboxes, approvedPaths, baselinePaths = null }) {
+  // ③：每波写后按**真实文件树**复算 C1 新边与外部依赖变化。单任务波与多沙盒波同样复算。
+  function roleSplitWaveRecompute({
+    tasks,
+    sandboxes,
+    approvedPaths,
+    baselineDir = null,
+    baselinePaths = null,
+    actualPaths = null,
+    baselineGraph = null,
+    approvedContracts = [],
+    afterContracts = null,
+    remainingCalls = 0,
+    sandboxOwnerByPath = null,
+  }) {
     const approved = new Set((Array.isArray(approvedPaths) ? approvedPaths : []).map((item) => String(item).replace(/\\/g, '/')));
     // 只把「复制快照里本来没有的文件」算成新边：私有副本自带整棵基线，不能当成写手新增。
     const baseline = baselinePaths instanceof Set
       ? baselinePaths
       : new Set(Array.isArray(baselinePaths) ? baselinePaths : []);
     const actual = new Set();
+    const perSandboxFiles = [];
     for (const dir of sandboxes) {
+      const filesInDir = [];
       for (const item of listRoleSplitTree(dir)) {
         if (item.symlink) continue;
         actual.add(item.path);
+        filesInDir.push(item.path);
       }
+      perSandboxFiles.push(filesInDir);
     }
     // 私有副本里的基线文件不是写手写出来的，复算入口只该看到「相对基线新增」的那部分。
+    // changedPaths：写手真正改过的路径（含修改，不含未动的基线文件）。单任务波的依赖边判定要用它，
+    // 因为「新增对既有文件的依赖」不会体现成新路径。
+    const changedSource = Array.isArray(actualPaths)
+      ? actualPaths
+      : [...actual].filter((rel) => !baseline.has(rel));
+    const changedPaths = [...new Set(changedSource.map((rel) => String(rel).replace(/\\/g, '/')))]
+      .filter((rel) => actual.has(rel) || !baseline.has(rel))
+      .sort();
     const candidatePaths = [...actual].filter((rel) => !baseline.has(rel)).sort();
     const addedPaths = candidatePaths.filter((rel) => !approved.has(rel));
+    // R11-I5A4（P2-2）：对每个私有沙盒都构建依赖图并按归属合并，不再只建第一个沙盒就 return。
     const candidateGraph = (() => {
-      for (const dir of sandboxes) {
-        const entries = [...actual].filter((rel) => /\.(?:js|cjs|mjs)$/.test(rel));
+      const builtGraphs = [];
+      const remappedOwner = new Map();
+      for (let idx = 0; idx < sandboxes.length; idx += 1) {
+        const dir = sandboxes[idx];
+        const entries = (perSandboxFiles[idx] || []).filter((rel) => /\.(?:js|cjs|mjs)$/.test(rel));
         try {
           const graph = roleDeps.buildDependencyGraph({ root: dir, entries });
-          if (graph && graph.nodes) return graph;
-        } catch (_) { /* 单个沙盒图不可用就换下一个 */ }
+          if (graph && graph.nodes) {
+            const mergedIdx = builtGraphs.length;
+            builtGraphs.push(graph);
+            if (sandboxOwnerByPath instanceof Map) {
+              for (const [p, owner] of sandboxOwnerByPath.entries()) {
+                if (owner === idx) remappedOwner.set(p, mergedIdx);
+              }
+            }
+          }
+        } catch (_) { /* 单个沙盒图不可用跳过，继续合并其他沙盒 */ }
       }
-      return null;
+      if (builtGraphs.length === 0) return null;
+      if (builtGraphs.length === 1) return builtGraphs[0];
+      return typeof roleDeps.mergeDependencyGraphs === 'function'
+        ? roleDeps.mergeDependencyGraphs(builtGraphs, { ownerByPath: remappedOwner })
+        : builtGraphs[0];
     })();
+    // R11-I5A4（P2-2）：基线图、写后契约、真实剩余调用预算与外部依赖比对一律进复算。
     const edges = roleExecution.checkPostFreezeNewEdges({
       waveTasks: tasks,
-      baselineGraph: null,
+      baselineGraph,
       candidateGraph,
-      beforeContracts: [],
-      afterContracts: [],
+      beforeContracts: approvedContracts,
+      afterContracts: Array.isArray(afterContracts) ? afterContracts : approvedContracts,
+      approvedContracts,
       approvedPaths: [...approved],
       currentPlan: null,
-      remainingCalls: 0,
-      candidateActualPaths: candidatePaths,
+      remainingCalls,
+      candidateActualPaths: changedPaths,
       candidateExtraCalls: 0,
+      baselineDir,
+      candidateDirs: sandboxes,
     });
     if (edges && edges.ok === false) {
       return {
         ok: false,
-        code: edges.needsDeltaApproval ? 'DELTA_APPROVAL_REQUIRED' : 'FREEZE_CONFLICT',
-        detail: edges.needsDeltaApproval
-          ? '写后复算检出新边，必须补差额卡批准再串行重做。'
+        code: (edges.needsDeltaApproval || edges.needsDeltaCard) ? 'DELTA_APPROVAL_REQUIRED' : 'FREEZE_CONFLICT',
+        detail: (edges.needsDeltaApproval || edges.needsDeltaCard)
+          ? '写后复算检出新边或外部依赖变化，必须补差额卡批准再串行重做。'
           : '写后复算检出新边，本轮并行差异作废。',
-        needsDeltaApproval: edges.needsDeltaApproval === true,
+        needsDeltaApproval: edges.needsDeltaApproval === true || edges.needsDeltaCard === true,
+        discardParallelDiffs: edges.discardParallelDiffs === true,
         conflicts: edges.conflicts || [],
         serialOrder: edges.serialOrder || [],
         delta: edges.delta || { addedPaths, addedContracts: [], addedCalls: 0 },
+        addedUnresolvedPackages: Array.isArray(edges.addedUnresolvedPackages) ? edges.addedUnresolvedPackages : [],
+        manifestDependencyChanges: Array.isArray(edges.manifestDependencyChanges) ? edges.manifestDependencyChanges : [],
         actualPaths: [...actual],
+        changedPaths,
       };
     }
     if (addedPaths.length > 0) {
@@ -10680,9 +10816,10 @@ function createProjectManager(deps = {}) {
         serialOrder: tasks.map((t) => ({ taskId: t.taskId })),
         delta: { addedPaths, addedContracts: [], addedCalls: 0 },
         actualPaths: [...actual],
+        changedPaths,
       };
     }
-    return { ok: true, conflicts: [], actualPaths: [...actual], candidateGraph };
+    return { ok: true, conflicts: [], actualPaths: [...actual], changedPaths, candidateGraph };
   }
 
   function recordRoleSplitRun(claimId, patch) {
@@ -10693,26 +10830,190 @@ function createProjectManager(deps = {}) {
     return next;
   }
 
+  // ── R11-I5A3 ②（P2-1）：写手/测试员的实际回显必须与批准选角逐项复验 ────────────
+  // 厂商注册表由卡上已批准选角现推：每个角色成员的 vendor/family 是宿主证据算出来的，
+  // 模型名与 toolId 登记成别名，回显里的实际模型才解析得回批准的厂商。
+  function roleSplitRegistryEntries(card) {
+    const selection = card && card.vendorSelection ? card.vendorSelection : {};
+    const parties = [].concat(
+      Array.isArray(selection.writers) ? selection.writers : [],
+      Array.isArray(selection.testers) ? selection.testers : [],
+      Array.isArray(selection.reviewers) ? selection.reviewers : [],
+      Array.isArray(selection.contributors) ? selection.contributors : []
+    );
+    const byId = new Map();
+    for (const party of parties) {
+      if (!party || typeof party !== 'object') continue;
+      const id = typeof party.vendor === 'string' ? party.vendor.trim().toLowerCase() : '';
+      const family = typeof party.family === 'string' ? party.family.trim().toLowerCase() : '';
+      if (!id || !family) continue;
+      // 未核实家族不能登记成厂商（makeVendorRegistry 会整份拒），也不该出现在已批选角里。
+      if (family === 'unknown' || family === 'uncertain') continue;
+      const existing = byId.get(id);
+      if (existing && existing.family !== family) continue; // 同 id 两家族：不挑一份信，直接不登记
+      const entry = existing || { id, family, verified: true, aliases: [] };
+      for (const raw of [party.model, party.toolId]) {
+        if (typeof raw !== 'string' || !raw.trim()) continue;
+        const alias = raw.trim().toLowerCase();
+        if (!entry.aliases.includes(alias)) entry.aliases.push(alias);
+      }
+      byId.set(id, entry);
+    }
+    return [...byId.values()];
+  }
+
+  // 严格复验：凭证必须来自宿主传输层，回显的实际模型/家族解析后必须等于批准给该角色的厂商。
+  function roleSplitEchoCheck({ card, call, role, party, response, transport }) {
+    const registryEntries = roleSplitRegistryEntries(card);
+    if (registryEntries.length === 0) {
+      return { ok: false, code: 'UNKNOWN_VENDOR', reason: 'VENDOR_REGISTRY_EMPTY', detail: '批准选角里没有可核实的厂商，无法复验实际回显。' };
+    }
+    const checked = verifyActualEcho({
+      approval: card.vendorSelection,
+      registryEntries,
+      call: { ...call, role, roleId: party && party.roleId ? party.roleId : call.roleId },
+      response,
+      transport,
+      requireHostTransport: true,
+    });
+    if (!checked || checked.ok !== true) {
+      return {
+        ok: false,
+        code: (checked && checked.code) || 'ECHO_REJECTED',
+        reason: (checked && checked.reason) || 'ECHO_REJECTED',
+        detail: (checked && checked.detail) || '实际回显与批准选角不符，停止推进。',
+        echo: (checked && checked.echo) || null,
+      };
+    }
+    return checked;
+  }
+
+  // R11-I5A4（P2-4）：E 归因走 role-run.js 的 decideRoleRecovery（带持久 storePath），
+  // 可复现失败次数按真实累计轮次计数，不再首次调用就硬编码 2。
+  function roleSplitRecoveryPaths() {
+    const dir = path.join(roleSplitRunBaseDir(), 'recovery');
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const seg = safeRoleSplitSegment(memberSpaceId);
+    return {
+      storePath: path.join(dir, `${seg}.json`),
+      countsPath: path.join(dir, `${seg}.counts.json`),
+    };
+  }
+
+  function nextReproducibleFailureCount(countsPath, counterKey, explicitCount) {
+    if (Number.isInteger(explicitCount) && explicitCount >= 0) return explicitCount;
+    let counts = {};
+    try {
+      if (fs.existsSync(countsPath)) {
+        const parsed = JSON.parse(fs.readFileSync(countsPath, 'utf8'));
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) counts = parsed;
+      }
+    } catch (_) { counts = {}; }
+    const next = (Number.isInteger(counts[counterKey]) ? counts[counterKey] : 0) + 1;
+    counts[counterKey] = next;
+    try { fs.writeFileSync(countsPath, JSON.stringify(counts, null, 2), { mode: 0o600 }); } catch (_) {}
+    return next;
+  }
+
+  function roleSplitFailureEvidence(claim, failure, testFailureCount) {
+    const code = String((failure && failure.code) || 'UNKNOWN');
+    const evidenceId = `role-split:${claim}:${(failure && failure.stage) || 'run'}:${code}`;
+    const base = {
+      evidenceId,
+      source: 'host-adapter-response',
+      hostEvidences: [{ evidenceId, source: 'host-adapter-response', code }],
+    };
+    if (/RATE_LIMIT|429|QUOTA/i.test(code) || (failure && failure.httpStatus === 429)) {
+      return {
+        ...base,
+        httpStatus: 429,
+        providerCooldown: { active: true, resetAt: Number.isFinite(failure && failure.resetAt) ? failure.resetAt : null, resetSource: 'adapter' },
+      };
+    }
+    if (/CLI_NOT_FOUND|ENVIRONMENT|SPAWN|EACCES|EPERM|HANDSHAKE|ADAPTER_UNAVAILABLE/i.test(code)) {
+      return { ...base, startupFailed: true };
+    }
+    if (/TOO_LARGE|CONTEXT_LIMIT|OUTPUT_LIMIT|TRUNCATED/i.test(code)) {
+      return { ...base, contextLimitExceeded: true };
+    }
+    if (/TOOL_NOT_WRITABLE|CHANNEL_MISSING|CAPABILITY|TOOL_NOT_AVAILABLE|NO_WRITER|NO_TESTER|TESTER_FAILED/i.test(code)) {
+      return { ...base, reproducibleTestFailure: true, testFailureCount, sameContract: true };
+    }
+    return base;
+  }
+
+  async function attributeRoleSplitFailure({ claim, failure }) {
+    try {
+      const { storePath, countsPath } = roleSplitRecoveryPaths();
+      const code = String((failure && failure.code) || 'UNKNOWN');
+      const stage = (failure && failure.stage) || 'run';
+      const counterKey = `${(failure && failure.planId) || memberSpaceId}:${stage}:${code}`;
+      const isReproducibleKind = /TOOL_NOT_WRITABLE|CHANNEL_MISSING|CAPABILITY|TOOL_NOT_AVAILABLE|NO_WRITER|NO_TESTER|TESTER_FAILED/i.test(code);
+      const realCount = isReproducibleKind
+        ? nextReproducibleFailureCount(countsPath, counterKey, failure && failure.testFailureCount)
+        : 0;
+      const evidence = roleSplitFailureEvidence(claim, failure, realCount);
+      const decided = decideRoleRecovery({
+        storePath,
+        now: () => Date.now(),
+        taskId: (failure && failure.taskId) || String(claim),
+        stage,
+        evidence,
+        currentMember: (failure && failure.currentMember) || { roleId: (failure && failure.roleId) || 'role-split-host', vendor: (failure && failure.vendor) || 'host' },
+        externalTestOwnership: (failure && failure.externalTestOwnership) || null,
+      });
+      const attribution = (decided && decided.attribution) || null;
+      return {
+        ok: Boolean(decided && decided.ok === true),
+        stage,
+        code,
+        evidenceId: evidence.evidenceId,
+        storePath,
+        testFailureCount: realCount,
+        category: (attribution && attribution.category) || (decided && decided.category) || null,
+        status: (attribution && attribution.status) || (decided && decided.status) || null,
+        action: (decided && decided.action) || (attribution && attribution.action) || null,
+        diagnostics: (attribution && attribution.diagnostics) || (decided && decided.diagnostics) || null,
+      };
+    } catch (err) {
+      return { ok: false, code: 'ATTRIBUTION_FAILED', detail: `归因器不可用：${(err && err.message) || String(err)}` };
+    }
+  }
+
   // 批准之后的真实调度：占运行槽、建私有副本、发租约、启动写手、复算、盲测。
   async function runApprovedRoleSplitPlan({ card, claimId, claimKey }) {
     const binding = currentMemberBinding();
     const claim = String(claimId);
-    if (!binding || typeof binding.realPath !== 'string' || !binding.realPath) {
+    // R11-I5A3 ④（P2-4）：配置/准备阶段的早退也要过 E 归因，不能只有波内失败才归因。
+    const abortRun = async (code, detail, extra = {}, stage = 'dispatch') => {
+      let attribution = null;
+      try {
+        attribution = await attributeRoleSplitFailure({ claim, failure: { code, detail, stage } });
+      } catch (err) {
+        attribution = { ok: false, detail: `归因器不可用：${(err && err.message) || String(err)}` };
+      }
       return recordRoleSplitRun(claim, {
-        status: 'failed', code: 'INVALID_BINDING', detail: '批准后没有可用的项目绑定目录，写手不启动。',
+        status: 'failed',
+        code: code || 'ROLE_SPLIT_RUN_FAILED',
+        detail: detail || null,
+        stage,
+        ...extra,
+        attribution,
+        finishedAt: Date.now(),
       });
+    };
+
+    if (!binding || typeof binding.realPath !== 'string' || !binding.realPath) {
+      return abortRun('INVALID_BINDING', '批准后没有可用的项目绑定目录，写手不启动。');
     }
     const transport = roleSplitWriterTransport();
     const writerSel = roleSplitWriterSelection(card, (card.tasks || [])[0]);
     if (!transport) {
       // 没有任何受控写手传输：如实报「写手工具不可写」，绝不静默跳过写手。
-      return recordRoleSplitRun(claim, {
-        status: 'failed',
-        code: 'WRITER_TOOL_NOT_WRITABLE',
+      return abortRun('WRITER_TOOL_NOT_WRITABLE', '没有可用的受控写手传输层（适配器未接入宿主写通道），拒绝派发。', {
         reason: 'WRITER_TRANSPORT_UNAVAILABLE',
-        detail: '没有可用的受控写手传输层（适配器未接入宿主写通道），拒绝派发。',
         toolId: writerSel ? writerSel.toolId : null,
-      });
+      }, 'dispatch');
     }
 
     const runRoot = path.join(roleSplitRunBaseDir(), 'runs', safeRoleSplitSegment(memberSpaceId), safeRoleSplitSegment(claim));
@@ -10725,12 +11026,33 @@ function createProjectManager(deps = {}) {
       protectedPaths: [],
     });
     if (!opened.ok) {
-      return recordRoleSplitRun(claim, { status: 'failed', code: opened.error, detail: opened.detail });
+      return abortRun(opened.error, opened.detail);
     }
 
     const approvedPaths = Array.isArray(card.approvedPaths)
       ? card.approvedPaths
       : (card.tasks || []).flatMap((task) => (Array.isArray(task.writes) ? task.writes : []));
+    // R11-I5A3 ①（P2-2）：排波与波后复算都必须用**宿主现算的真实基线图**，不能传 null。
+    // 过去这里没传图，两个同波任务一进 detectConflict 就访问空图，写手 0 次、整轮 ROLE_SPLIT_RUN_THREW。
+    const baselineProposal = hostProposalFor({
+      binding,
+      modeState: memberDispatch.getModeState(),
+      tasks: card.tasks || [],
+      goal: card.goal || '',
+    });
+    if (!baselineProposal || baselineProposal.ok !== true || !baselineProposal.built) {
+      // 图拿不到就不能排波：如实停在归因，不拿空图硬跑（空图会把「有依赖」误判成「无依赖」）。
+      return abortRun(
+        (baselineProposal && baselineProposal.code) || 'BASELINE_GRAPH_UNAVAILABLE',
+        (baselineProposal && baselineProposal.detail) || '批准基线图不可用。'
+      );
+    }
+    const baselineGraph = baselineProposal.built.evidence.dependencyGraph;
+    const approvedContracts = (card.tasks || []).flatMap((task) => (Array.isArray(task.contracts) ? task.contracts : []));
+    let latestAfterContracts = approvedContracts.map((c) => ({ ...c }));
+    const maxCallsBudget = card.budget && Number.isSafeInteger(card.budget.maxCalls) ? card.budget.maxCalls : 0;
+    let spentCalls = 0;
+    const currentRemainingCalls = () => Math.max(0, maxCallsBudget - spentCalls);
     const registry = roleExecution.createHostTransportRegistry();
     const invoker = roleExecution.createExecutionEchoInvoker({
       registry,
@@ -10754,15 +11076,59 @@ function createProjectManager(deps = {}) {
       copyRoleSplitProjectTree(binding.realPath, sandboxDir);
       const baselinePaths = listRoleSplitTree(baselineDir).map((item) => item.path);
       const writes = Array.isArray(task.writes) ? task.writes.map((item) => String(item).replace(/\\/g, '/')) : [];
+      // R11-I5A4（P2-4）：按基线文件实际存在性授予真实操作类型（add / modify / delete）与基线哈希，
+      // 不再把既有文件的租约一律按字符串默认成 add 导致修改既有文件报 OPERATION_MISMATCH。
+      const deleteSet = new Set(Array.isArray(task.deletes) ? task.deletes.map((p) => String(p).replace(/\\/g, '/')) : []);
+      const leasePaths = writes.map((rel) => {
+        const absBase = path.join(baselineDir, ...rel.split('/'));
+        if (fs.existsSync(absBase)) {
+          let baselineHash = null;
+          try {
+            if (fs.lstatSync(absBase).isFile()) {
+              baselineHash = crypto.createHash('sha256').update(fs.readFileSync(absBase)).digest('hex');
+            }
+          } catch (_) { baselineHash = null; }
+          return {
+            path: rel,
+            operation: deleteSet.has(rel) ? 'delete' : 'modify',
+            ...(baselineHash ? { baselineHash } : {}),
+          };
+        }
+        return { path: rel, operation: 'add' };
+      });
       const granted = ledger.grant({
         runId: leaseRunId,
         stage,
         taskId: task.taskId,
-        paths: writes,
+        paths: leasePaths,
         bindingId: binding.bindingId || binding.realPath,
         note: `role-split ${card.planId}`,
       });
       if (!granted.ok) return { ok: false, code: granted.error, detail: granted.detail };
+      const leaseId = granted.lease.leaseId;
+      const generation = granted.lease.generation;
+      // R11-I5A3 ④（P2-4）：写入口必须过租约校验（代次/有效期/阶段/操作/基线哈希），
+      // 不能只比一张路径集合——路径对得上但租约过期、阶段不符或操作不符同样要拒。
+      const authorizer = roleScope.createWriteAuthorizer({ ledger, leaseId, generation, stage });
+      // 所有失败与早退路径都要收回租约，并检查关闭回执：关不上说明写通道还活着。
+      const closeLease = (reason, frozenHash = null) => {
+        let receipt = null;
+        try {
+          receipt = ledger.close({ leaseId, generation, frozenHash });
+        } catch (err) {
+          receipt = { ok: false, error: 'LEASE_CLOSE_THREW', detail: (err && err.message) || String(err) };
+        }
+        if (!receipt || receipt.ok === false) {
+          recordRoleSplitRun(claim, {
+            leaseCloseFailure: {
+              reason,
+              error: (receipt && (receipt.error || receipt.code)) || 'LEASE_CLOSE_FAILED',
+              detail: (receipt && receipt.detail) || null,
+            },
+          });
+        }
+        return receipt;
+      };
       const call = {
         callId: `${claim}:${task.taskId}`,
         sessionId: `${memberSpaceId}:${claim}`,
@@ -10771,90 +11137,171 @@ function createProjectManager(deps = {}) {
         model: pick.model || pick.toolId,
         toolId: pick.toolId,
         family: pick.family || null,
+        roleId: pick.roleId || null,
       };
-      const invoked = await invoker({
-        call,
-        phase: 'writer',
-        request: {
-          goal: card.goal || '',
-          task,
-          sandboxDir,
-          baselineDir,
-          bindingId: binding.bindingId || binding.realPath,
-          allowedPaths: writes,
-          toolId: pick.toolId,
-          waveIndex,
-          instruction: `${card.goal || ''}${card.goal ? '\n' : ''}任务 ${task.taskId}：只改 ${writes.join('、') || '（空）'}`,
-        },
-      });
-      if (!invoked.ok) return invoked;
-      const response = invoked.response || {};
-      // R11-I5A2：写手怎么写都行，宿主只认「私有副本 ↔ 基线副本」的真实差异。
-      // 自报 edits 只用来做写前拦截，实际写集一律以差异为准（改了没报也会现形）。
-      const applied = applyRoleSplitEdits({ sandboxDir, allowedPaths: writes, edits: response.edits });
-      if (!applied.ok) return applied;
-      const diff = roleExecution.diffTrees(baselineDir, sandboxDir, { ignoreDirs: ['.git', 'node_modules', '.my-agent'] });
-      if (!diff || diff.ok !== true) {
-        return { ok: false, code: (diff && diff.code) || 'TREE_DIFF_FAILED', detail: (diff && diff.detail) || '写后真实差异不可用。' };
-      }
-      const scoped = roleExecution.assertWriterScope({
-        changedPaths: diff.changedPaths,
-        allowedPaths: writes,
-        symlinks: diff.symlinks,
-      });
-      if (!scoped.ok) {
-        return { ...scoped, diff: { added: diff.added, modified: diff.modified, deleted: diff.deleted } };
-      }
-      const actualPaths = diff.changedPaths.slice().sort();
-      const baselineHashes = {};
-      for (const rel of actualPaths) {
-        const abs = path.join(baselineDir, ...rel.split('/'));
-        try {
-          baselineHashes[rel] = fs.existsSync(abs)
-            ? crypto.createHash('sha256').update(fs.readFileSync(abs)).digest('hex')
-            : null;
-        } catch (_) {
-          baselineHashes[rel] = null;
+      try {
+        spentCalls += 1;
+        const invoked = await invoker({
+          call,
+          phase: 'writer',
+          request: {
+            goal: card.goal || '',
+            task,
+            sandboxDir,
+            baselineDir,
+            bindingId: binding.bindingId || binding.realPath,
+            allowedPaths: writes,
+            toolId: pick.toolId,
+            waveIndex,
+            instruction: `${card.goal || ''}${card.goal ? '\n' : ''}任务 ${task.taskId}：只改 ${writes.join('、') || '（空）'}`,
+          },
+        });
+        if (!invoked.ok) return { ...invoked, lease: { leaseId, generation } };
+        // R11-I5A3 ②（P2-1）：先复验实际回显——适配器真正用的模型/家族必须等于批准给写手的选角。
+        // 回显只认宿主传输层凭证（verifyActualEcho 内部再核对正文自称与凭证是否矛盾）。
+        const echo = roleSplitEchoCheck({
+          card,
+          call,
+          role: 'writer',
+          party: pick,
+          response: invoked.response,
+          transport: invoked.transport,
+        });
+        if (!echo.ok) {
+          return { ...echo, callId: call.callId, lease: { leaseId, generation } };
         }
+        const response = invoked.response || {};
+        // R11-I5A2：写手怎么写都行，宿主只认「私有副本 ↔ 基线副本」的真实差异。
+        // 自报 edits 只用来做写前拦截，实际写集一律以差异为准（改了没报也会现形）。
+        const applied = applyRoleSplitEdits({ sandboxDir, allowedPaths: writes, edits: response.edits, authorizer });
+        if (!applied.ok) return applied;
+        const diff = roleExecution.diffTrees(baselineDir, sandboxDir, { ignoreDirs: ['.git', 'node_modules', '.my-agent'] });
+        if (!diff || diff.ok !== true) {
+          return { ok: false, code: (diff && diff.code) || 'TREE_DIFF_FAILED', detail: (diff && diff.detail) || '写后真实差异不可用。' };
+        }
+        const scoped = roleExecution.assertWriterScope({
+          changedPaths: diff.changedPaths,
+          allowedPaths: writes,
+          symlinks: diff.symlinks,
+        });
+        if (!scoped.ok) {
+          return { ...scoped, diff: { added: diff.added, modified: diff.modified, deleted: diff.deleted } };
+        }
+        const actualPaths = diff.changedPaths.slice().sort();
+        const baselineHashes = {};
+        for (const rel of actualPaths) {
+          const abs = path.join(baselineDir, ...rel.split('/'));
+          try {
+            baselineHashes[rel] = fs.existsSync(abs)
+              ? crypto.createHash('sha256').update(fs.readFileSync(abs)).digest('hex')
+              : null;
+          } catch (_) {
+            baselineHashes[rel] = null;
+          }
+        }
+        const finalTreeHash = roleSplitTreeHash(sandboxDir);
+        const closeReceipt = closeLease('writers-done', finalTreeHash);
+        if (!closeReceipt || closeReceipt.ok === false) {
+          return {
+            ok: false,
+            code: (closeReceipt && (closeReceipt.error || closeReceipt.code)) || 'LEASE_CLOSE_FAILED',
+            detail: '写手租约关闭回执不可用，本轮不能记成完成。',
+            stage: 'lease',
+          };
+        }
+        return {
+          ok: true,
+          taskId: task.taskId,
+          toolId: pick.toolId,
+          sandboxDir,
+          callId: call.callId,
+          transportFingerprint: invoked.transportFingerprint,
+          echo: {
+            vendor: echo.vendor,
+            family: echo.echo ? echo.echo.family : null,
+            model: echo.echo ? echo.echo.model : null,
+            echoFingerprint: echo.echoFingerprint,
+          },
+          leaseClose: true,
+          authorized: applied.authorized || [],
+          actualPaths,
+          contracts: Array.isArray(response.contracts) ? response.contracts : null,
+          diff: { added: diff.added, modified: diff.modified, deleted: diff.deleted },
+          baselinePaths,
+          baselineDir,
+          baselineHashes,
+          treeHash: finalTreeHash,
+        };
+      } finally {
+        // 任何早退（回显不符、越界、差异不可用…）都在这里把租约收掉；已经 close 过的不重复动。
+        const leaseNow = typeof ledger.getLease === 'function' ? ledger.getLease(leaseId) : null;
+        if (leaseNow && leaseNow.state === 'active') closeLease('early-exit');
       }
-      const finalTreeHash = roleSplitTreeHash(sandboxDir);
-      ledger.close({ leaseId: granted.lease.leaseId, generation: granted.lease.generation, frozenHash: finalTreeHash });
-      return {
-        ok: true,
-        taskId: task.taskId,
-        toolId: pick.toolId,
-        sandboxDir,
-        callId: call.callId,
-        transportFingerprint: invoked.transportFingerprint,
-        actualPaths,
-        diff: { added: diff.added, modified: diff.modified, deleted: diff.deleted },
-        baselinePaths,
-        baselineDir,
-        baselineHashes,
-        treeHash: finalTreeHash,
-      };
     };
 
     const afterWave = async ({ waveIndex, tasks, results }) => {
-      const sandboxes = results
-        .map((item) => (item && item.result && item.result.sandboxDir) || null)
-        .filter(Boolean);
+      const sandboxes = [];
+      const sandboxOwnerByPath = new Map();
       const baselinePaths = new Set();
+      let waveBaselineDir = binding.realPath;
+      const updatedContracts = new Map(latestAfterContracts.map((c) => [c.id, c]));
       for (const item of results) {
-        const paths = item && item.result && item.result.baselinePaths;
-        if (Array.isArray(paths)) for (const rel of paths) baselinePaths.add(rel);
+        const res = item && item.result;
+        if (!res) continue;
+        if (res.baselineDir) waveBaselineDir = res.baselineDir;
+        if (Array.isArray(res.baselinePaths)) for (const rel of res.baselinePaths) baselinePaths.add(rel);
+        if (res.sandboxDir) {
+          const sbIdx = sandboxes.length;
+          sandboxes.push(res.sandboxDir);
+          for (const rel of Array.isArray(res.actualPaths) ? res.actualPaths : []) {
+            sandboxOwnerByPath.set(String(rel).replace(/\\/g, '/').replace(/^\.\//, ''), sbIdx);
+          }
+        }
+        if (Array.isArray(res.contracts)) {
+          for (const c of res.contracts) {
+            if (c && typeof c.id === 'string' && c.id.trim()) updatedContracts.set(c.id.trim(), c);
+          }
+        }
       }
-      const check = roleSplitWaveRecompute({ tasks, sandboxes, approvedPaths, baselinePaths });
+      latestAfterContracts = [...updatedContracts.values()];
+      const actualPaths = results.flatMap((item) => {
+        const res = item && item.result;
+        return res && Array.isArray(res.actualPaths) ? res.actualPaths : [];
+      });
+      const check = roleSplitWaveRecompute({
+        tasks,
+        sandboxes,
+        approvedPaths,
+        baselineDir: waveBaselineDir,
+        baselinePaths,
+        actualPaths,
+        baselineGraph,
+        approvedContracts,
+        afterContracts: latestAfterContracts,
+        remainingCalls: currentRemainingCalls(),
+        sandboxOwnerByPath,
+      });
       recordRoleSplitRun(claim, {
         status: check.ok ? 'running' : 'blocked',
         lastWave: waveIndex,
         lastWaveCheck: check.ok ? 'clean' : check.code,
+        remainingCalls: currentRemainingCalls(),
+        discardParallelDiffs: check.discardParallelDiffs === true,
+        addedEdges: (check.delta && Array.isArray(check.delta.addedEdges)) ? check.delta.addedEdges : [],
+        addedUnresolvedPackages: Array.isArray(check.addedUnresolvedPackages) ? check.addedUnresolvedPackages : [],
+        manifestDependencyChanges: Array.isArray(check.manifestDependencyChanges) ? check.manifestDependencyChanges : [],
       });
       return check;
     };
 
     const stageConflict = async ({ waveIndex, conflicts, serialOrder, delta }) => {
-      const payloadDelta = delta || { addedPaths: [], addedContracts: [], addedCalls: 0 };
+      // 卡面差额只认路径/契约/调用三类（schema 固定）；依赖边另存到运行状态里给老板看。
+      const raw = delta || { addedPaths: [], addedContracts: [], addedCalls: 0 };
+      const payloadDelta = {
+        addedPaths: Array.isArray(raw.addedPaths) ? raw.addedPaths : [],
+        addedContracts: Array.isArray(raw.addedContracts) ? raw.addedContracts : [],
+        addedCalls: Number.isSafeInteger(raw.addedCalls) ? raw.addedCalls : 0,
+      };
       const order = Array.isArray(serialOrder) && serialOrder.length > 0
         ? serialOrder
         : (card.tasks || []).map((task) => ({ taskId: task.taskId }));
@@ -10867,11 +11314,14 @@ function createProjectManager(deps = {}) {
       recordRoleSplitRun(claim, {
         status: staged && staged.ok ? 'awaiting-delta' : 'failed',
         deltaCode: staged && staged.ok ? null : (staged && staged.code) || 'DELTA_STAGE_FAILED',
+        deltaEdges: Array.isArray(raw.addedEdges) ? raw.addedEdges : [],
         conflicts: conflicts || [],
       });
       return staged;
     };
 
+    // 冻结后的候选树要在盲测里复用：测试员只对冻结树写测试，不看私有副本里的实现细节。
+    let lastFrozen = null;
     const freeze = async ({ writerResults }) => {
       const rows = writerResults
         .filter((item) => item && item.ok && item.result && item.result.sandboxDir)
@@ -10909,6 +11359,31 @@ function createProjectManager(deps = {}) {
           });
         }
       }
+      // 盲测要往冻结树里落测试文件：归属表必须先登记这些路径属于测试员，
+      // 否则复验会按「公共测试入口只读」把测试员的产出判成越界。
+      for (const rel of roleSplitBlindTestPaths(card, writerResults)) {
+        let exists = false;
+        let hash = null;
+        try {
+          const abs = path.join(dirs[0] || runRoot, ...rel.split('/'));
+          if (fs.existsSync(abs)) {
+            exists = true;
+            hash = crypto.createHash('sha256').update(fs.readFileSync(abs)).digest('hex');
+          }
+        } catch (_) {
+          exists = false;
+        }
+        entries.push({
+          moduleId: `blind:${rel}`,
+          taskId: 'blind',
+          stage: 'blind',
+          acceptanceId: `${claim}:acceptance`,
+          path: rel,
+          operation: exists ? 'modify' : 'add',
+          role: 'tester',
+          ...(exists ? { baselineHash: hash } : { expectAbsent: true }),
+        });
+      }
       if (entries.length === 0) {
         return { ok: false, code: 'EMPTY_SCOPE', detail: '这一轮没有任何写手产出，冻结复算没有可校验的归属条目。' };
       }
@@ -10938,16 +11413,53 @@ function createProjectManager(deps = {}) {
           };
         }
       }
+      // R11-I5A4（P2-3）：合成包含全部写手改动的合并冻结树，盲测公开入口与树散列一律以此为准，
+      // 不再只把 dirs[0] 交给盲测导致多写手场景下后续写手的产物在盲测树里缺失。
+      const mergedFrozenDir = path.join(runRoot, 'frozen-merged');
+      fs.rmSync(mergedFrozenDir, { recursive: true, force: true });
+      copyRoleSplitProjectTree(baselineDirs[0] || binding.realPath, mergedFrozenDir);
+      for (const res of rows) {
+        const diffObj = res && res.diff ? res.diff : null;
+        const deletedList = diffObj && Array.isArray(diffObj.deleted) ? diffObj.deleted : [];
+        const copiedList = [
+          ...(diffObj && Array.isArray(diffObj.added) ? diffObj.added : []),
+          ...(diffObj && Array.isArray(diffObj.modified) ? diffObj.modified : []),
+        ];
+        for (const rel of deletedList) {
+          const targetAbs = path.join(mergedFrozenDir, ...String(rel).replace(/\\/g, '/').split('/'));
+          try { fs.rmSync(targetAbs, { force: true }); } catch (_) {}
+        }
+        for (const rel of copiedList) {
+          const parts = String(rel).replace(/\\/g, '/').split('/');
+          const srcAbs = path.join(res.sandboxDir, ...parts);
+          const dstAbs = path.join(mergedFrozenDir, ...parts);
+          if (fs.existsSync(srcAbs) && fs.lstatSync(srcAbs).isFile()) {
+            fs.mkdirSync(path.dirname(dstAbs), { recursive: true, mode: 0o700 });
+            fs.copyFileSync(srcAbs, dstAbs);
+          }
+        }
+      }
+      const mergedTreeHash = roleSplitTreeHash(mergedFrozenDir);
+      lastFrozen = {
+        candidateDir: mergedFrozenDir,
+        table,
+        treeHash: mergedTreeHash,
+      };
+      // 冻结归属表就是「这一轮到底改了什么」的宿主真值：交换基线/候选目录会立刻在这里露馅。
+      recordRoleSplitRun(claim, {
+        frozenPaths: entries.map((entry) => entry.path).sort(),
+        frozenTreeHash: lastFrozen.treeHash,
+      });
       return {
         ok: true,
         baselineDir: baselineDirs[0],
-        candidateDir: dirs[0] || runRoot,
+        candidateDir: mergedFrozenDir,
         table,
         stage: null,
         directories: dirs,
         baselineDirectories: baselineDirs,
         verdicts,
-        treeHash: null,
+        treeHash: mergedTreeHash,
       };
     };
 
@@ -10970,40 +11482,178 @@ function createProjectManager(deps = {}) {
           toolId: tester.toolId,
         };
       }
-      const verdict = await driver({
-        card,
-        tester: { toolId: tester.toolId, model: tester.model || null, family: tester.family || null },
-        waves,
-        writerResults,
+      if (!lastFrozen) {
+        return {
+          ok: false,
+          code: 'TESTER_CHANNEL_MISSING',
+          reason: 'BLIND_TEST_FROZEN_TREE_MISSING',
+          detail: '盲测只能在冻结复算通过之后、对冻结树执行。',
+        };
+      }
+      // R11-I5A3 ③（P2-3）：盲测走 role-run.js 的 runBlindTesterPhase 正式链——
+      // 测试员只拿到只读接口包（验收 ID / 允许落盘的测试路径 / 契约），空工具、空历史、私有会话；
+      // 提交必须结构化，落盘后按冻结树复验归属。私有副本路径不出宿主。
+      const acceptanceIds = [];
+      const testPaths = [];
+      for (const task of card.tasks || []) {
+        for (const id of Array.isArray(task.acceptanceIds) ? task.acceptanceIds : []) {
+          const value = String(id == null ? '' : id).trim();
+          if (value && !acceptanceIds.includes(value)) acceptanceIds.push(value);
+        }
+        for (const raw of Array.isArray(task.testPaths) ? task.testPaths : []) testPaths.push(String(raw));
+      }
+      for (const item of writerResults || []) {
+        const res = item && item.result;
+        for (const rel of (res && Array.isArray(res.actualPaths)) ? res.actualPaths : []) {
+          if (!/^(test|tests)\//.test(rel) && !/\.(test|spec)\.[cm]?js$/.test(rel)) continue;
+          if (!testPaths.includes(rel)) testPaths.push(rel);
+        }
+      }
+      const allowedTestPaths = roleSplitBlindTestPaths(card, writerResults);
+      if (acceptanceIds.length === 0) {
+        acceptanceIds.push(`${claim}:acceptance`);
+      }
+      // 公开入口只能指向冻结树里真实存在的文件，且只给 specifier——不给宿主绝对路径。
+      const publicEntries = [];
+      const seen = new Set();
+      const frozenRoot = lastFrozen.candidateDir;
+      for (const item of writerResults || []) {
+        const res = item && item.result;
+        for (const rel of (res && Array.isArray(res.actualPaths)) ? res.actualPaths : []) {
+          const normalized = String(rel).replace(/\\/g, '/').replace(/^\.\//, '');
+          if (seen.has(normalized)) continue;
+          let exists = false;
+          try {
+            exists = fs.statSync(path.join(frozenRoot, ...normalized.split('/'))).isFile();
+          } catch (_) {
+            exists = false;
+          }
+          if (!exists) continue;
+          seen.add(normalized);
+          publicEntries.push({ specifier: `./${normalized}`, path: normalized });
+        }
+      }
+      // R11-I5A4（P2-3）：盲测接口包携带已核准的契约，冻结复验按写后真实契约比对。
+      const packContracts = approvedContracts.map((c) => ({
+        id: c.id,
+        fromModule: c.fromModule || c.from,
+        toModule: c.toModule || c.to,
+        signature: c.signature === undefined ? {} : c.signature,
+      }));
+      const packInput = {
+        acceptanceIds,
+        allowedTestPaths,
+        contracts: packContracts,
+        resolution: { publicEntries },
+      };
+      const testerRegistry = roleExecution.createHostTransportRegistry();
+      const testerInvoker = roleExecution.createExecutionEchoInvoker({ registry: testerRegistry, invoke: driver });
+      const testerCall = {
+        callId: `${claim}:blind`,
+        sessionId: `${memberSpaceId}:${claim}:blind`,
+        stageId: 'blind',
+        treeHash: lastFrozen.treeHash,
+        model: tester.model || tester.toolId,
+        toolId: tester.toolId,
+        roleId: tester.roleId || 'role-tester-1',
+      };
+      const phase = await runBlindTesterPhase({
+        packInput,
+        root: frozenRoot,
+        table: lastFrozen.table,
+        stage: null,
+        // 测试发现规则在出卡时随基线一起冻结：测试员只能落在这些路径上，宿主按同一份规则判「跑得到」。
+        // 冻结的发现规则：项目测试命令 + 单独执行的获批测试入口（测试员产出的就是这一条路径）。
+        discovery: {
+          frozen: true,
+          command: roleSplitTestCommand(binding.realPath),
+          discovered: [],
+          entry: { approved: true, path: allowedTestPaths[0] },
+        },
+        contractsAfter: latestAfterContracts,
+        session: {
+          roleId: tester.roleId || 'role-tester-1',
+          vendor: tester.vendor || tester.model || 'host',
+          privateSessionId: testerCall.sessionId,
+        },
+        testerProvider: tester.vendor || 'host',
+        testerModel: tester.model || tester.toolId,
+        invokeTester: async ({ request, wire, tools, history }) => {
+          spentCalls += 1;
+          const out = await testerInvoker({
+            call: testerCall,
+            phase: 'tester',
+            // 适配器拿到的就是正式请求对象本身（含 pack/session/tools/history），
+            // 只额外挂上渲染用的 wire 文本；不再包一层，避免适配器读错字段。
+            request: { ...request, wire, tools, history },
+          });
+          if (!out.ok) return { ok: false, error: out.code, detail: out.detail };
+          // 测试员回显同样严格复验：实际模型/家族必须等于批准给测试位的选角。
+          const echo = roleSplitEchoCheck({
+            card,
+            call: testerCall,
+            role: 'tester',
+            party: tester,
+            response: out.response,
+            transport: out.transport,
+          });
+          if (!echo.ok) return { ok: false, error: echo.code, detail: echo.detail };
+          const body = out.response || {};
+          if (body.channel !== 'tester_text_channel') {
+            return {
+              ok: false,
+              error: 'TESTER_CHANNEL_MISSING',
+              detail: `盲测只能经 tester_text_channel 派，实际通道：${String(body.channel || 'unknown')}`,
+            };
+          }
+          if (body.toolId && String(body.toolId) !== tester.toolId) {
+            return {
+              ok: false,
+              error: 'TESTER_CHANNEL_MISSING',
+              detail: `盲测工具必须是卡上的测试位工具 ${tester.toolId}，实际 ${body.toolId}。`,
+            };
+          }
+          // passed:false 必须停——不接受「跑过但没过」当成通过。
+          if (body.passed === false) {
+            return { ok: false, error: 'TESTER_FAILED', detail: '测试员提交结论为未通过（passed:false），本轮不能进合并。' };
+          }
+          return {
+            ok: true,
+            callId: testerCall.callId,
+            files: body.files,
+            amount: body.amount,
+            quality: body.quality,
+          };
+        },
       });
-      if (!verdict || verdict.ok !== true) return verdict || { ok: false, code: 'TESTER_INVOCATION_FAILED' };
-      if (verdict.channel !== 'tester_text_channel') {
+      if (!phase || phase.ok !== true) {
         return {
           ok: false,
-          code: 'TESTER_CHANNEL_MISSING',
-          reason: 'BLIND_CHANNEL_MISMATCH',
-          detail: `盲测只能经 tester_text_channel 派，实际通道：${String(verdict.channel || 'unknown')}`,
+          code: (phase && (phase.code || phase.error)) || 'TESTER_FAILED',
+          detail: (phase && phase.detail) || '盲测链未通过。',
+          phase,
         };
       }
-      if (verdict.toolId && verdict.toolId !== tester.toolId) {
-        return {
-          ok: false,
-          code: 'TESTER_CHANNEL_MISSING',
-          reason: 'BLIND_TOOL_MISMATCH',
-          detail: `盲测工具必须是卡上的测试位工具 ${tester.toolId}，实际 ${verdict.toolId}。`,
-        };
-      }
-      return verdict;
+      return {
+        ok: true,
+        channel: 'tester_text_channel',
+        toolId: tester.toolId,
+        phase: {
+          packDigest: phase.pack && phase.pack.digest,
+          submitted: (phase.submission && phase.submission.files || []).map((file) => file.path),
+          scratch: (phase.scratch && phase.scratch.written) || [],
+          externalTestOwnership: phase.externalTestOwnership || null,
+        },
+      };
     };
 
     // ⑤：E 归因贯穿——任何阶段失败都过同一份归因器。
     const attribute = async (failure) => {
       try {
-        const recovery = require('./role-recovery');
-        const decided = typeof recovery.decideActionForCategory === 'function'
-          ? recovery.decideActionForCategory(failure.code || 'UNKNOWN')
-          : null;
-        return { ok: true, stage: failure.stage || null, code: failure.code || null, action: decided };
+        // R11-I5A3 ④（P2-4）：归因必须走 decideRoleRecovery 那条链——
+        // attributeFailure 读的是证据与契约，decideActionForCategory 读的是归因出的类别。
+        // 过去直接把错误码当类别传进去，稳态永远是 pause_for_owner。
+        return await attributeRoleSplitFailure({ claim, failure: failure || {} });
       } catch (err) {
         return { ok: false, detail: `归因器不可用：${(err && err.message) || String(err)}` };
       }
@@ -11018,6 +11668,14 @@ function createProjectManager(deps = {}) {
         claimId: claim,
         tasks: card.tasks || [],
         approvedPaths,
+        approvedContracts,
+        remainingCalls: currentRemainingCalls(),
+        // R11-I5A3 ①（P2-2）：批准时的基线图与契约必须进判定，不能传空。
+        dependencyGraph: baselineGraph,
+        candidateGraph: baselineGraph,
+        beforeContracts: approvedContracts,
+        afterContracts: latestAfterContracts,
+        candidateActualPaths: [],
         startWriter,
         freeze,
         afterWave,
@@ -11026,17 +11684,25 @@ function createProjectManager(deps = {}) {
         attribute,
       });
     } catch (err) {
-      result = { ok: false, code: 'ROLE_SPLIT_RUN_THREW', detail: (err && err.message) || String(err) };
+      const detail = (err && err.message) || String(err);
+      const attribution = await attribute({ stage: 'run', code: 'ROLE_SPLIT_RUN_THREW', detail });
+      result = { ok: false, code: 'ROLE_SPLIT_RUN_THREW', detail, stage: 'run', attribution };
     }
+    // R11-I5A4（P2-2）：只有差额卡真正暂存成功（deltaCard.ok === true）才算 awaiting-delta；
+    // 暂存失败（如 NO_ACTIVE_PLAN）返回的 { ok: false } 是 truthy 对象，必须收口为 failed。
+    const deltaStagedOk = Boolean(result && result.deltaCard && result.deltaCard.ok === true);
     const status = result && result.ok === true
       ? 'writers-done'
-      : (result && result.code === 'DELTA_APPROVAL_REQUIRED' ? 'awaiting-delta' : 'failed');
+      : (result && result.code === 'DELTA_APPROVAL_REQUIRED' && deltaStagedOk ? 'awaiting-delta' : 'failed');
     return recordRoleSplitRun(claim, {
       status,
       code: result && result.ok ? null : (result && (result.code || result.error)) || 'UNKNOWN',
       detail: result && result.ok ? null : (result && result.detail) || null,
       stage: result && result.stage ? result.stage : null,
       deltaCard: (result && result.deltaCard) || null,
+      deltaCode: (result && result.deltaCard && result.deltaCard.ok === false)
+        ? (result.deltaCard.code || 'DELTA_STAGE_FAILED')
+        : null,
       attribution: (result && result.attribution) || null,
       blindTest: (result && result.blindTest) || null,
       waves: (result && result.waves) || null,
@@ -11049,9 +11715,16 @@ function createProjectManager(deps = {}) {
     // 派发是批准之后的后台推进：IPC 先回批准结果，写手在后台起（不吞异常）。
     const promise = Promise.resolve()
       .then(() => runApprovedRoleSplitPlan({ card, claimId: claim, claimKey }))
-      .catch((err) => recordRoleSplitRun(claim, {
-        status: 'failed', code: 'ROLE_SPLIT_RUN_THREW', detail: (err && err.message) || String(err),
-      }));
+      .catch(async (err) => {
+        const detail = (err && err.message) || String(err);
+        const attribution = await attributeRoleSplitFailure({
+          claim,
+          failure: { stage: 'dispatch', code: 'ROLE_SPLIT_RUN_THREW', detail },
+        });
+        return recordRoleSplitRun(claim, {
+          status: 'failed', code: 'ROLE_SPLIT_RUN_THREW', detail, stage: 'dispatch', attribution, finishedAt: Date.now(),
+        });
+      });
     recordRoleSplitRun(claim, { status: 'dispatching', planId: card.planId, promise });
     // 后台推进落定后打上 settled：调用方据此判断这一轮是否已经结束（不能靠 thenable 猜）。
     const markSettled = () => recordRoleSplitRun(claim, { settled: true });
