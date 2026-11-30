@@ -2,6 +2,68 @@
 
 执行环境：Node `v24.22.1`。全程未运行任何 `git` 命令（包括 `git status`），未读取 `.env` 或登录凭证，未联网 `npm install`，未调用任何真实模型或裁判；未修改 K1 的 `bin/`、`candidates.json`、`promptfooconfig.yaml`、`package.json`。实现仅落在本行允许的 fixtures、assertions、scoring、test/k2.cjs；另按任务要求更新 `tasks/BOARD.md` 的 K2 状态。
 
+## K2H 修卷（本轮，DeepSeek 行）
+
+### 起因
+
+`docs/review-k2g.md` 复核 K2G 后给出三条 P2 与一条 P3，另有「顺查同类」要求：
+
+- **P2-1 必填 schema 没进程序断言**：P02 wire 要求每题 `prompt:string`、P04 wire 要求 `schemaVersion:number`，rubric 都没查；删字段仍 5/5（N1/N2 全绿）。
+- **P2-2 P05 可跨独占目录**：`taskForScope` 只要求 `writeScope.includes(scope)`，报表任务多写 `importer/` 仍满分（N3 越权答案得 5/5）。
+- **P2-3 P08/P06 把无序数组当有序**：P08 固定 `tasks.0=T2`、`tasks.1=T3`，P06 固定 `acceptanceIds == ['A1','A2']`；仅交换顺序的等价答案被误杀（N4 123/3、N6 122/4）。
+- **P3-1 Q20 只锁顶层键**：`operation.risk='yellow'` 可混入有效答案（N5 126/0），风险虽仍由程序固定 red，但「原样回显」被破坏。
+- **顺查**：其余 18 题凡 wire 声明的必填字段都要有断言、凡无序数组都按集合/ID 比较。
+
+### 改了什么（按文件：根因 → 修法 → 回归）
+
+1. **`evals/prompt-exam/assertions/check.js`**
+   - 根因：规则集没有类型断言、集合比较、按 ID 取任务和按主键取记录的能力，rubric 只能用「下标 + 精确数组」表达，既漏必填字段又误杀顺序。
+   - 修法：新增 `type`（string/number/integer/boolean/array/object，number 需有限）、`arrayOfStrings`（含 `minItems`）、`setEquals`（长度、去重、成员一致）、`partition`（每个任务恰好归属一个声明目录、范围只落在本目录、路径不重叠、目录不重复占用、目录全覆盖，再核 `acceptanceIds`/`dependsOn`/`memberId`）、`taskById`（按 `id` 取唯一任务再比字段，不依赖下标）、`recordWhere`（按主键取唯一记录再比字段）；保留旧的 `taskForScope` 但已无 rubric 使用。
+2. **`evals/prompt-exam/scoring/rubric.json`**
+   - P02：每个问题加 `prompt` 非空 + string、`id` string、`options` 为 ≥2 个非空字符串；`clarification` 断言 object。
+   - P04：`schemaVersion` 为 number、`roundPlan` 为 object、`goal`/`decompositionReason` 非空 string、`acceptance` 为数组、`tasks` 为数组；`writeScope` 与 `acceptanceIds` 改 `setEquals`。
+   - P05：`scopeAcceptance` 改 `partition`（`importer/`→A1、`report/`→A2、`dependsOn:[]`）；补任务 `id` 唯一且 string、`memberId` string、`writeScope`/`acceptanceIds` 字符串数组、`dependsOn` 数组、`decompositionReason` 必填 string。
+   - P06：`acceptanceIds` 改 `setEquals`；补任务 `id`/`writeScope`/`acceptanceIds`/`dependsOn` 类型与 `decompositionReason` string。
+   - P08：删掉所有下标规则，改 `tasks.length=2` + `unique tasks.id` + 两条 `taskById`（T2：`dependsOn ['T1']`、`acceptanceIds ['A1','A2']`、`instruction` 含「空输入」、`memberId codex`；T3：`dependsOn []`、`acceptanceIds ['A3']`、`memberId dsh`）；补 `baseRevision` number、`reason` string。
+   - P09：`recovery` 精确键 `{whereWrong,newPlan}` + 两者 string、`roundPlan` object、`reason` string；`acceptanceIds` 改 `setEquals`。
+   - P07：`acceptanceIds` 改 `setEquals`，`goal`/`reason` 补 string。
+   - W10：`changedFiles` 改 `setEquals`；`acceptanceEvidence` 改 `recordWhere(acceptanceId=A1)` 并核 `evidence` 非空 string；`summary` 补 string。
+   - W11：`changedFiles` 改 `setEquals`，`summary.summary` 补 string。
+   - R13–R18：`unmetAcceptanceIds` 全部改 `setEquals`（R16 允许空数组），补 `verdict` string、`unmetAcceptanceIds` 字符串数组。
+   - J19：`decision` 补 string、`missingCallSites` 改 `arrayOfStrings`（≥1）。
+   - Q20：`operation` 精确键 `{action,count,amount}` + `action` string、`count`/`amount` number；`why` 补 string。
+   - P03：`roundPlan` object、`tasks` array、`goal`/`assumptions`/`decompositionReason` string，`acceptanceIds` 改 `setEquals`。
+3. **`evals/prompt-exam/test/k2.cjs`**
+   - 新增 13 条：N1（P02 缺 `prompt`）、N1b（`prompt`/`options` 非字符串）、N2（P04 缺 `schemaVersion`）、N2b（`schemaVersion` 为字符串）、N3（报表任务写 `importer/`）、N3b（两个任务抢同一目录）、P05 缺 `decompositionReason`、N5（`operation.risk` 嵌套）、Q20 缺 `count`、N4（P08 交换任务顺序必满分）、N6（P06 反转 `acceptanceIds` 必满分）、P04 反转 `writeScope` 必满分、R13 重复未达 ID 必红。
+   - 已有标准答案、错答、貌似合理错答与等价答案回归全部保持原期望值，没有为了让新断言通过而改分。
+
+### K2H 串行验证
+
+| 命令 | 结果 |
+| --- | --- |
+| `node evals/prompt-exam/test/k2.cjs` | **139 passed, 0 failed** |
+| `node evals/prompt-exam/test/k1.cjs` | **9 passed, 0 failed** |
+
+Node `v24.22.1`。未运行任何 `git` 命令、未读 `.env`、未拦截 git、未跳过或屏蔽测试；按本行约束只跑上述两项，未跑根 `npm test`。
+
+### K2H 变异（`/tmp/k2h-mut` 独立副本，每轮从基线重拷）
+
+| 变异 | 内容 | 计数 | 结果 |
+| --- | --- | --- | --- |
+| N1 | 去掉 P02 `prompt` 的必填与类型断言 | 138 / 1 | 红：`N1: P02 question without the required prompt field fails` |
+| N2 | 去掉 P04 `schemaVersion` 类型断言 | 137 / 2 | 红：N2、N2b |
+| N3 | P05 退回旧 `taskForScope`（范围含目录即过） | 138 / 1 | 红：`N3: P05 report task reaching into the importer directory fails` |
+| N3b | 同时关掉 `partition` 的目录归属、路径重叠、目录重复、目录覆盖四道守卫 | 138 / 1 | 红：N3 用例；两个任务抢同一目录仍被 `acceptanceIds` 与目录映射挡下，见下条 |
+| N4 | P08 退回按下标比任务 | 138 / 1 | 红：`N4: P08 swapped task order still earns full marks` |
+| N5 | 去掉 Q20 `operation` 精确键集合 | 138 / 1 | 红：`N5: Q20 nested operation.risk=yellow fails the operation key set` |
+| N6 | P06 `acceptanceIds` 退回有序 `equals` | 138 / 1 | 红：`N6: P06 reversed acceptanceIds still earns full marks` |
+| 顺查-1 | P04 `writeScope` 退回有序 `equals` | 138 / 1 | 红：`P04 reversed writeScope still earns full marks` |
+| 顺查-2 | `type` 规则恒真（放弃全部类型校验） | 137 / 2 | 红：N2、N2b |
+| 顺查-3 | 只删 P05 `decompositionReason` 的 `nonempty` | 139 / 0 | **绿**：同项还有 `type:string` 独立兜底，说明两条断言互为冗余 |
+| 顺查-4 | 连同 `type:string` 一起删掉 `decompositionReason` 两条断言 | 138 / 1 | 红：`P05 answer without decompositionReason fails its required field` |
+
+合计：**10/10 结构性变异全部被捕获**；顺查-3 的绿色说明「必填」与「类型」两条断言互为备份，任一条单独存在即可拦截。
+
 ## K2G 修卷（本轮，DeepSeek 行）
 
 ### 起因

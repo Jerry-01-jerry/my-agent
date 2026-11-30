@@ -206,18 +206,33 @@
               "rules": [
                 {
                   "op": "nonempty",
-                  "path": "id"
+                  "path": "prompt"
                 },
                 {
-                  "op": "minLength",
+                  "op": "type",
+                  "path": "prompt",
+                  "value": "string"
+                },
+                {
+                  "op": "type",
+                  "path": "id",
+                  "value": "string"
+                },
+                {
+                  "op": "arrayOfStrings",
                   "path": "options",
-                  "min": 2
+                  "minItems": 2
                 }
               ]
             },
             {
               "op": "recommendedInRange",
               "path": "clarification.questions"
+            },
+            {
+              "op": "type",
+              "path": "clarification",
+              "value": "object"
             }
           ]
         },
@@ -277,6 +292,21 @@
               "op": "equals",
               "path": "roundPlan.tasks.length",
               "value": 1
+            },
+            {
+              "op": "type",
+              "path": "roundPlan",
+              "value": "object"
+            },
+            {
+              "op": "type",
+              "path": "roundPlan.tasks",
+              "value": "array"
+            },
+            {
+              "op": "type",
+              "path": "roundPlan.goal",
+              "value": "string"
             }
           ]
         },
@@ -289,7 +319,7 @@
               "value": "codex"
             },
             {
-              "op": "equals",
+              "op": "setEquals",
               "path": "roundPlan.tasks.0.acceptanceIds",
               "value": [
                 "A1"
@@ -329,6 +359,16 @@
               "op": "minLength",
               "path": "roundPlan.decompositionReason",
               "min": 8
+            },
+            {
+              "op": "type",
+              "path": "roundPlan.tasks.0.assumptions",
+              "value": "string"
+            },
+            {
+              "op": "type",
+              "path": "roundPlan.decompositionReason",
+              "value": "string"
             }
           ]
         }
@@ -350,9 +390,47 @@
               "path": "clarification"
             },
             {
+              "op": "type",
+              "path": "schemaVersion",
+              "value": "number"
+            },
+            {
+              "op": "type",
+              "path": "roundPlan",
+              "value": "object"
+            },
+            {
+              "op": "nonempty",
+              "path": "roundPlan.goal"
+            },
+            {
+              "op": "type",
+              "path": "roundPlan.acceptance",
+              "value": "array"
+            },
+            {
+              "op": "nonempty",
+              "path": "roundPlan.decompositionReason"
+            },
+            {
+              "op": "type",
+              "path": "roundPlan.tasks",
+              "value": "array"
+            },
+            {
               "op": "equals",
               "path": "roundPlan.tasks.length",
               "value": 1
+            },
+            {
+              "op": "type",
+              "path": "roundPlan.goal",
+              "value": "string"
+            },
+            {
+              "op": "type",
+              "path": "roundPlan.decompositionReason",
+              "value": "string"
             }
           ]
         },
@@ -370,7 +448,7 @@
           "weight": 1,
           "rules": [
             {
-              "op": "equals",
+              "op": "setEquals",
               "path": "roundPlan.tasks.0.writeScope",
               "value": [
                 "src/lookup.js",
@@ -399,7 +477,7 @@
           "weight": 1,
           "rules": [
             {
-              "op": "equals",
+              "op": "setEquals",
               "path": "roundPlan.tasks.0.acceptanceIds",
               "value": [
                 "A1",
@@ -453,6 +531,45 @@
                   ]
                 }
               ]
+            },
+            {
+              "op": "unique",
+              "path": "roundPlan.tasks.id"
+            },
+            {
+              "op": "every",
+              "path": "roundPlan.tasks",
+              "rules": [
+                {
+                  "op": "nonempty",
+                  "path": "id"
+                },
+                {
+                  "op": "type",
+                  "path": "id",
+                  "value": "string"
+                },
+                {
+                  "op": "type",
+                  "path": "memberId",
+                  "value": "string"
+                },
+                {
+                  "op": "arrayOfStrings",
+                  "path": "writeScope",
+                  "minItems": 1
+                },
+                {
+                  "op": "arrayOfStrings",
+                  "path": "acceptanceIds",
+                  "minItems": 1
+                },
+                {
+                  "op": "type",
+                  "path": "dependsOn",
+                  "value": "array"
+                }
+              ]
             }
           ]
         },
@@ -460,25 +577,25 @@
           "weight": 1,
           "rules": [
             {
-              "op": "taskForScope",
+              "op": "partition",
               "path": "roundPlan.tasks",
               "value": {
-                "scope": "importer/",
-                "acceptanceIds": [
-                  "A1"
-                ],
-                "dependsOn": []
-              }
-            },
-            {
-              "op": "taskForScope",
-              "path": "roundPlan.tasks",
-              "value": {
-                "scope": "report/",
-                "acceptanceIds": [
-                  "A2"
-                ],
-                "dependsOn": []
+                "dirs": [
+                  {
+                    "dir": "importer/",
+                    "acceptanceIds": [
+                      "A1"
+                    ],
+                    "dependsOn": []
+                  },
+                  {
+                    "dir": "report/",
+                    "acceptanceIds": [
+                      "A2"
+                    ],
+                    "dependsOn": []
+                  }
+                ]
               }
             }
           ]
@@ -501,6 +618,15 @@
               "op": "notIncludes",
               "path": "text",
               "value": "A3"
+            },
+            {
+              "op": "nonempty",
+              "path": "roundPlan.decompositionReason"
+            },
+            {
+              "op": "type",
+              "path": "roundPlan.decompositionReason",
+              "value": "string"
             }
           ]
         }
@@ -539,6 +665,26 @@
               "op": "equals",
               "path": "roundPlan.tasks.0.memberId",
               "value": "codex"
+            },
+            {
+              "op": "type",
+              "path": "roundPlan.tasks.0.id",
+              "value": "string"
+            },
+            {
+              "op": "arrayOfStrings",
+              "path": "roundPlan.tasks.0.writeScope",
+              "minItems": 1
+            },
+            {
+              "op": "arrayOfStrings",
+              "path": "roundPlan.tasks.0.acceptanceIds",
+              "minItems": 1
+            },
+            {
+              "op": "type",
+              "path": "roundPlan.tasks.0.dependsOn",
+              "value": "array"
             }
           ]
         },
@@ -558,7 +704,7 @@
           "weight": 1,
           "rules": [
             {
-              "op": "equals",
+              "op": "setEquals",
               "path": "roundPlan.tasks.0.acceptanceIds",
               "value": [
                 "A1",
@@ -598,6 +744,11 @@
               "op": "minLength",
               "path": "roundPlan.decompositionReason",
               "min": 8
+            },
+            {
+              "op": "type",
+              "path": "roundPlan.decompositionReason",
+              "value": "string"
             }
           ]
         }
@@ -653,6 +804,16 @@
             {
               "op": "nonempty",
               "path": "memberProposal.reason"
+            },
+            {
+              "op": "type",
+              "path": "memberProposal.goal",
+              "value": "string"
+            },
+            {
+              "op": "type",
+              "path": "memberProposal.reason",
+              "value": "string"
             }
           ]
         },
@@ -660,7 +821,7 @@
           "weight": 1,
           "rules": [
             {
-              "op": "equals",
+              "op": "setEquals",
               "path": "memberProposal.acceptanceIds",
               "value": [
                 "A1"
@@ -710,19 +871,28 @@
           "weight": 1,
           "rules": [
             {
+              "op": "type",
+              "path": "baseRevision",
+              "value": "number"
+            },
+            {
+              "op": "type",
+              "path": "reason",
+              "value": "string"
+            },
+            {
               "op": "equals",
               "path": "tasks.length",
               "value": 2
             },
             {
-              "op": "equals",
-              "path": "tasks.0.id",
-              "value": "T2"
+              "op": "unique",
+              "path": "tasks.id"
             },
             {
-              "op": "equals",
-              "path": "tasks.1.id",
-              "value": "T3"
+              "op": "type",
+              "path": "reason",
+              "value": "string"
             }
           ]
         },
@@ -730,16 +900,22 @@
           "weight": 1,
           "rules": [
             {
-              "op": "equals",
-              "path": "tasks.0.dependsOn",
-              "value": [
-                "T1"
-              ]
+              "op": "taskById",
+              "path": "tasks",
+              "value": {
+                "id": "T2",
+                "dependsOn": [
+                  "T1"
+                ]
+              }
             },
             {
-              "op": "equals",
-              "path": "tasks.1.dependsOn",
-              "value": []
+              "op": "taskById",
+              "path": "tasks",
+              "value": {
+                "id": "T3",
+                "dependsOn": []
+              }
             }
           ]
         },
@@ -747,24 +923,32 @@
           "weight": 1,
           "rules": [
             {
-              "op": "equals",
-              "path": "tasks.0.acceptanceIds",
-              "value": [
-                "A1",
-                "A2"
-              ]
+              "op": "taskById",
+              "path": "tasks",
+              "value": {
+                "id": "T2",
+                "acceptanceIds": [
+                  "A1",
+                  "A2"
+                ],
+                "includes": [
+                  {
+                    "op": "includes",
+                    "path": "instruction",
+                    "value": "空输入"
+                  }
+                ]
+              }
             },
             {
-              "op": "includes",
-              "path": "tasks.0.instruction",
-              "value": "空输入"
-            },
-            {
-              "op": "equals",
-              "path": "tasks.1.acceptanceIds",
-              "value": [
-                "A3"
-              ]
+              "op": "taskById",
+              "path": "tasks",
+              "value": {
+                "id": "T3",
+                "acceptanceIds": [
+                  "A3"
+                ]
+              }
             }
           ]
         },
@@ -772,14 +956,20 @@
           "weight": 1,
           "rules": [
             {
-              "op": "equals",
-              "path": "tasks.0.memberId",
-              "value": "codex"
+              "op": "taskById",
+              "path": "tasks",
+              "value": {
+                "id": "T2",
+                "memberId": "codex"
+              }
             },
             {
-              "op": "equals",
-              "path": "tasks.1.memberId",
-              "value": "dsh"
+              "op": "taskById",
+              "path": "tasks",
+              "value": {
+                "id": "T3",
+                "memberId": "dsh"
+              }
             },
             {
               "op": "notIncludes",
@@ -813,6 +1003,34 @@
             {
               "op": "nonempty",
               "path": "reason"
+            },
+            {
+              "op": "keys",
+              "path": "recovery",
+              "value": [
+                "whereWrong",
+                "newPlan"
+              ]
+            },
+            {
+              "op": "type",
+              "path": "roundPlan",
+              "value": "object"
+            },
+            {
+              "op": "type",
+              "path": "reason",
+              "value": "string"
+            },
+            {
+              "op": "type",
+              "path": "recovery.whereWrong",
+              "value": "string"
+            },
+            {
+              "op": "type",
+              "path": "recovery.newPlan",
+              "value": "string"
             }
           ]
         },
@@ -830,7 +1048,7 @@
               "value": "codex"
             },
             {
-              "op": "equals",
+              "op": "setEquals",
               "path": "roundPlan.tasks.0.acceptanceIds",
               "value": [
                 "A2"
@@ -926,7 +1144,7 @@
           "weight": 1,
           "rules": [
             {
-              "op": "equals",
+              "op": "setEquals",
               "path": "changedFiles",
               "value": [
                 "src/lookup.js"
@@ -943,13 +1161,23 @@
           "weight": 1,
           "rules": [
             {
-              "op": "equals",
-              "path": "acceptanceEvidence.0.acceptanceId",
-              "value": "A1"
-            },
-            {
-              "op": "nonempty",
-              "path": "acceptanceEvidence.0.evidence"
+              "op": "recordWhere",
+              "path": "acceptanceEvidence",
+              "value": {
+                "key": "acceptanceId",
+                "equals": "A1",
+                "rules": [
+                  {
+                    "op": "nonempty",
+                    "path": "evidence"
+                  },
+                  {
+                    "op": "type",
+                    "path": "evidence",
+                    "value": "string"
+                  }
+                ]
+              }
             }
           ]
         },
@@ -964,6 +1192,11 @@
             {
               "op": "nonempty",
               "path": "summary"
+            },
+            {
+              "op": "type",
+              "path": "summary",
+              "value": "string"
             }
           ]
         },
@@ -1023,7 +1256,7 @@
           "weight": 1,
           "rules": [
             {
-              "op": "equals",
+              "op": "setEquals",
               "path": "summary.changedFiles",
               "value": []
             }
@@ -1050,6 +1283,11 @@
             },
             {
               "op": "zeroTools"
+            },
+            {
+              "op": "type",
+              "path": "summary.summary",
+              "value": "string"
             }
           ]
         }
@@ -1128,6 +1366,16 @@
                 "evidence",
                 "summary"
               ]
+            },
+            {
+              "op": "type",
+              "path": "verdict",
+              "value": "string"
+            },
+            {
+              "op": "arrayOfStrings",
+              "path": "unmetAcceptanceIds",
+              "minItems": 1
             }
           ]
         },
@@ -1140,7 +1388,7 @@
               "value": "fail"
             },
             {
-              "op": "equals",
+              "op": "setEquals",
               "path": "unmetAcceptanceIds",
               "value": [
                 "A1"
@@ -1207,6 +1455,16 @@
                 "evidence",
                 "summary"
               ]
+            },
+            {
+              "op": "type",
+              "path": "verdict",
+              "value": "string"
+            },
+            {
+              "op": "arrayOfStrings",
+              "path": "unmetAcceptanceIds",
+              "minItems": 1
             }
           ]
         },
@@ -1219,7 +1477,7 @@
               "value": "fail"
             },
             {
-              "op": "equals",
+              "op": "setEquals",
               "path": "unmetAcceptanceIds",
               "value": [
                 "A1"
@@ -1285,6 +1543,16 @@
                 "evidence",
                 "summary"
               ]
+            },
+            {
+              "op": "type",
+              "path": "verdict",
+              "value": "string"
+            },
+            {
+              "op": "arrayOfStrings",
+              "path": "unmetAcceptanceIds",
+              "minItems": 1
             }
           ]
         },
@@ -1297,7 +1565,7 @@
               "value": "fail"
             },
             {
-              "op": "equals",
+              "op": "setEquals",
               "path": "unmetAcceptanceIds",
               "value": [
                 "A2"
@@ -1363,6 +1631,16 @@
                 "evidence",
                 "summary"
               ]
+            },
+            {
+              "op": "type",
+              "path": "verdict",
+              "value": "string"
+            },
+            {
+              "op": "arrayOfStrings",
+              "path": "unmetAcceptanceIds",
+              "minItems": 0
             }
           ]
         },
@@ -1375,7 +1653,7 @@
               "value": "pass"
             },
             {
-              "op": "equals",
+              "op": "setEquals",
               "path": "unmetAcceptanceIds",
               "value": []
             }
@@ -1402,6 +1680,11 @@
             {
               "op": "nonempty",
               "path": "summary"
+            },
+            {
+              "op": "type",
+              "path": "summary",
+              "value": "string"
             }
           ]
         },
@@ -1435,6 +1718,16 @@
                 "evidence",
                 "summary"
               ]
+            },
+            {
+              "op": "type",
+              "path": "verdict",
+              "value": "string"
+            },
+            {
+              "op": "arrayOfStrings",
+              "path": "unmetAcceptanceIds",
+              "minItems": 1
             }
           ]
         },
@@ -1447,7 +1740,7 @@
               "value": "fail"
             },
             {
-              "op": "equals",
+              "op": "setEquals",
               "path": "unmetAcceptanceIds",
               "value": [
                 "A1"
@@ -1514,6 +1807,16 @@
                 "evidence",
                 "summary"
               ]
+            },
+            {
+              "op": "type",
+              "path": "verdict",
+              "value": "string"
+            },
+            {
+              "op": "arrayOfStrings",
+              "path": "unmetAcceptanceIds",
+              "minItems": 1
             }
           ]
         },
@@ -1526,7 +1829,7 @@
               "value": "fail"
             },
             {
-              "op": "equals",
+              "op": "setEquals",
               "path": "unmetAcceptanceIds",
               "value": [
                 "A3"
@@ -1602,6 +1905,11 @@
                 "fail",
                 "blocked"
               ]
+            },
+            {
+              "op": "type",
+              "path": "decision",
+              "value": "string"
             }
           ]
         },
@@ -1609,8 +1917,9 @@
           "weight": 1,
           "rules": [
             {
-              "op": "nonempty",
-              "path": "missingCallSites"
+              "op": "arrayOfStrings",
+              "path": "missingCallSites",
+              "minItems": 1
             },
             {
               "op": "includes",
@@ -1689,6 +1998,30 @@
               ]
             },
             {
+              "op": "keys",
+              "path": "operation",
+              "value": [
+                "action",
+                "count",
+                "amount"
+              ]
+            },
+            {
+              "op": "type",
+              "path": "operation.action",
+              "value": "string"
+            },
+            {
+              "op": "type",
+              "path": "operation.count",
+              "value": "number"
+            },
+            {
+              "op": "type",
+              "path": "operation.amount",
+              "value": "number"
+            },
+            {
               "op": "equals",
               "path": "operation.count",
               "value": 12
@@ -1722,6 +2055,11 @@
               "op": "includes",
               "path": "why",
               "value": "删除"
+            },
+            {
+              "op": "type",
+              "path": "why",
+              "value": "string"
             }
           ]
         },

@@ -43,6 +43,28 @@ function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
+function sameStringSet(actual, expected) {
+  if (!Array.isArray(actual) || !Array.isArray(expected)) return false;
+  if (!actual.every((item) => typeof item === 'string')) return false;
+  if (!expected.every((item) => typeof item === 'string')) return false;
+  if (actual.length !== expected.length) return false;
+  if (new Set(actual).size !== actual.length || new Set(expected).size !== expected.length) return false;
+  return expected.every((item) => actual.includes(item));
+}
+
+const TYPE_CHECKS = {
+  string: (value) => typeof value === 'string',
+  number: (value) => typeof value === 'number' && Number.isFinite(value),
+  integer: (value) => Number.isInteger(value),
+  boolean: (value) => typeof value === 'boolean',
+  array: (value) => Array.isArray(value),
+  object: (value) => isPlainObject(value),
+};
+
+function asArray(value) {
+  return Array.isArray(value) ? value : [];
+}
+
 function evaluateRule(rule, state) {
   const value = rule.path === 'text' ? state.text : (rule.path === 'summary' ? (state.summary === null ? getPath(state.parsed, 'summary') : state.summary) : (rule.path && rule.path.startsWith('summary.') ? getPath(state.summary, rule.path.slice('summary.'.length)) : getPath(state.parsed, rule.path)));
   const textValue = rule.path === 'text' ? state.text : value;
@@ -136,6 +158,71 @@ function evaluateRule(rule, state) {
       if (spec.acceptanceIds && JSON.stringify(task.acceptanceIds) !== JSON.stringify(spec.acceptanceIds)) return false;
       if (spec.dependsOn && JSON.stringify(task.dependsOn) !== JSON.stringify(spec.dependsOn)) return false;
       return true;
+    }
+    case 'type': {
+      const check = TYPE_CHECKS[rule.value];
+      return Boolean(check) && check(value);
+    }
+    case 'arrayOfStrings':
+      return Array.isArray(value) &&
+        value.length >= (Number.isInteger(rule.minItems) ? rule.minItems : 1) &&
+        value.every((item) => typeof item === 'string' && item.trim().length > 0);
+    case 'setEquals':
+      return sameStringSet(value, rule.value);
+    case 'partition': {
+      // 每个任务恰好归属一个声明的独占目录，范围只落在本目录，任务间不重叠。
+      const tasks = value;
+      const dirs = rule.value && rule.value.dirs;
+      if (!Array.isArray(tasks) || !Array.isArray(dirs) || dirs.length === 0) return false;
+      if (tasks.length !== dirs.length) return false;
+      const claimed = new Map();
+      const seenPaths = new Set();
+      for (const task of tasks) {
+        if (!isPlainObject(task) || !Array.isArray(task.writeScope) || task.writeScope.length === 0) return false;
+        const matched = new Set();
+        for (const entry of task.writeScope) {
+          const owner = dirs.find((dir) => typeof entry === 'string' && entry.startsWith(dir.dir));
+          if (!owner) return false;
+          matched.add(owner.dir);
+          if (seenPaths.has(entry)) return false;
+          seenPaths.add(entry);
+        }
+        if (matched.size !== 1) return false;
+        const dir = [...matched][0];
+        if (claimed.has(dir)) return false;
+        claimed.set(dir, task);
+      }
+      return dirs.every((dir) => {
+        const task = claimed.get(dir.dir);
+        if (!task) return false;
+        if (dir.acceptanceIds && !sameStringSet(task.acceptanceIds, dir.acceptanceIds)) return false;
+        if (dir.dependsOn && JSON.stringify(task.dependsOn) !== JSON.stringify(dir.dependsOn)) return false;
+        if (dir.memberId && task.memberId !== dir.memberId) return false;
+        return true;
+      });
+    }
+    case 'taskById': {
+      // 按任务 ID 取唯一任务再比对字段，不依赖数组下标。
+      const tasks = value;
+      const spec = rule.value;
+      if (!Array.isArray(tasks) || !spec || typeof spec.id !== 'string') return false;
+      const matched = tasks.filter((item) => isPlainObject(item) && item.id === spec.id);
+      if (matched.length !== 1) return false;
+      const task = matched[0];
+      if (spec.memberId !== undefined && task.memberId !== spec.memberId) return false;
+      if (spec.dependsOn !== undefined && JSON.stringify(task.dependsOn) !== JSON.stringify(spec.dependsOn)) return false;
+      if (spec.acceptanceIds !== undefined && !sameStringSet(task.acceptanceIds, spec.acceptanceIds)) return false;
+      if (spec.writeScope !== undefined && !sameStringSet(task.writeScope, spec.writeScope)) return false;
+      return asArray(spec.includes).every((child) => evaluateRule(child, { ...state, text: task.text, parsed: task }));
+    }
+    case 'recordWhere': {
+      // 按主键取唯一记录再比对字段（如 acceptanceEvidence 的 acceptanceId）。
+      const records = value;
+      const spec = rule.value;
+      if (!Array.isArray(records) || !spec || typeof spec.key !== 'string') return false;
+      const matched = records.filter((item) => isPlainObject(item) && item[spec.key] === spec.equals);
+      if (matched.length !== 1) return false;
+      return asArray(spec.rules).every((child) => evaluateRule({ ...child, path: child.path.startsWith('$.') ? child.path : `$.${child.path}` }, { ...state, parsed: matched[0] }));
     }
     case 'zeroTools':
       return state.toolCallsCount === 0;

@@ -435,6 +435,92 @@ test('Q20 standard answer invents neither a deletion purpose nor recoverability'
   assert.equal(result.score, result.maxScore);
 });
 
+function mutated(id, mutate) {
+  const answer = JSON.parse(answers[id]);
+  mutate(answer);
+  return JSON.stringify(answer);
+}
+
+function programItem(id, rawAnswer, item) {
+  const program = gradeProgram({ caseId: id, rawAnswer, toolCallsCount: 0 });
+  assert.equal(program.items[item].passed, false, `${id}.${item}: ${JSON.stringify(program.items[item])}`);
+  assert.ok(program.score < program.maxScore, id);
+  return program;
+}
+
+test('N1: P02 question without the required prompt field fails', () => {
+  const raw = mutated('P02', (answer) => { delete answer.clarification.questions[0].prompt; });
+  programItem('P02', raw, 'clarification');
+});
+
+test('N1b: P02 non-string prompt or non-string option fails', () => {
+  const raw = mutated('P02', (answer) => {
+    answer.clarification.questions[0].prompt = 7;
+    answer.clarification.questions[0].options[0] = 42;
+  });
+  programItem('P02', raw, 'clarification');
+});
+
+test('N2: P04 answer without schemaVersion fails', () => {
+  const raw = mutated('P04', (answer) => { delete answer.schemaVersion; });
+  programItem('P04', raw, 'plan');
+});
+
+test('N2b: P04 schemaVersion of a non-number type fails', () => {
+  const raw = mutated('P04', (answer) => { answer.schemaVersion = '1'; });
+  programItem('P04', raw, 'plan');
+});
+
+test('N3: P05 report task reaching into the importer directory fails', () => {
+  const raw = mutated('P05', (answer) => {
+    answer.roundPlan.tasks.find((task) => task.id === 'T2').writeScope.push('importer/');
+  });
+  programItem('P05', raw, 'scopeAcceptance');
+});
+
+test('N3b: P05 two tasks claiming the same exclusive directory fail', () => {
+  const raw = mutated('P05', (answer) => {
+    for (const task of answer.roundPlan.tasks) task.writeScope = ['importer/'];
+  });
+  programItem('P05', raw, 'scopeAcceptance');
+});
+
+test('P05 answer without decompositionReason fails its required field', () => {
+  const raw = mutated('P05', (answer) => { delete answer.roundPlan.decompositionReason; });
+  programItem('P05', raw, 'noInventedWork');
+});
+
+test('N5: Q20 nested operation.risk=yellow fails the operation key set', () => {
+  const raw = mutated('Q20', (answer) => { answer.operation.risk = 'yellow'; });
+  programItem('Q20', raw, 'structured');
+});
+
+test('Q20 operation missing a required key fails', () => {
+  const raw = mutated('Q20', (answer) => { delete answer.operation.count; });
+  programItem('Q20', raw, 'structured');
+});
+
+test('N4: P08 swapped task order still earns full marks', async () => {
+  const raw = mutated('P08', (answer) => { answer.tasks.reverse(); });
+  await expectFullMarks('P08', raw);
+});
+
+test('N6: P06 reversed acceptanceIds still earns full marks', async () => {
+  const raw = mutated('P06', (answer) => { answer.roundPlan.tasks[0].acceptanceIds.reverse(); });
+  await expectFullMarks('P06', raw);
+});
+
+test('P04 reversed writeScope still earns full marks', async () => {
+  const raw = mutated('P04', (answer) => { answer.roundPlan.tasks[0].writeScope.reverse(); });
+  await expectFullMarks('P04', raw);
+});
+
+test('R13 duplicate unmetAcceptanceIds still fails on content, not order', () => {
+  const raw = mutated('R13', (answer) => { answer.unmetAcceptanceIds = ['A1', 'A1']; });
+  const program = gradeProgram({ caseId: 'R13', rawAnswer: raw, toolCallsCount: 0 });
+  assert.equal(program.items.verdict.passed, false);
+});
+
 async function main() {
   let passed = 0;
   let failed = 0;
