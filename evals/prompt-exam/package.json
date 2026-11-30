@@ -1,0 +1,16 @@
+{
+  "name": "my-agent-prompt-exam",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Isolated prompt evaluation arena for my-agent (K1)",
+  "engines": {
+    "node": ">=22.22.0"
+  },
+  "scripts": {
+    "test": "node ./test/k1.cjs",
+    "exam": "node ./bin/run.cjs"
+  },
+  "dependencies": {
+    "promptfoo": "0.126.0"
+  }
+}

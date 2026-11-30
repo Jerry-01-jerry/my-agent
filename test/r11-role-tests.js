@@ -723,8 +723,8 @@ function runRoleTestsSuite(test) {
     {
       name: '允许 unknown 通过厂商约束',
       replacements: [
-        ["    if (id === 'unknown') return fail('INVALID_REGISTRY', 'unknown 不能登记成厂商。');", '    void 0;'],
-        ["  if (!key || key === 'unknown') return fail('UNKNOWN_VENDOR', `厂商不明：${key || '(空)'}`);", '  if (!key) return fail(\'UNKNOWN_VENDOR\', `厂商不明：${key || \'(空)\'}`);'],
+        ["    if (id === 'unknown' || id === 'uncertain') return fail('INVALID_REGISTRY', `${id} 不能登记成厂商。`);", '    void 0;'],
+        ["  if (!key || key === 'unknown' || key === 'uncertain') return fail('UNKNOWN_VENDOR', `厂商不明：${key || '(空)'}`);", '  if (!key) return fail(\'UNKNOWN_VENDOR\', `厂商不明：${key || \'(空)\'}`);'],
       ],
       probe(mod) {
         const registry = mod.makeVendorRegistry([

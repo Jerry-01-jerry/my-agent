@@ -135,6 +135,8 @@ function defaultDispatchEvidence(req = {}) {
 }
 
 async function runRoleRunTests(test) {
+  // R11-I5A：执行编排补测独立成文件，随本套件一起跑（unit.js 的注册表不在本轮改动范围）。
+  await require('./r11-role-execution').runRoleExecutionTests(test);
   const tempDirs = [];
   function makeTemp(prefix) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -4022,7 +4024,559 @@ async function runRoleRunTests(test) {
     assert.equal(rig.ctrl.getPlanRuns()[0].state, 'dispatched');
   });
 
+  // ── R11-I4G：选角侧字段口径、宿主按角色能力选人、选角外壳、包装器实际模型 ──────
+  // 三组证据都造在真实入口上：注册表/已装清单/目录带能力表，选角与实装逐成员对齐。
+  function makeI4gRig(dir, overrides = {}) {
+    const fix = makeValidAdmissionFixture(dir);
+    const base = defaultTrustedProposal(dir);
+    const registryEntries = [
+      { id: 'openai', family: 'openai', aliases: ['gpt-5'] },
+      { id: 'deepseek', family: 'deepseek', aliases: ['deepseek-chat'] },
+      { id: 'kimi', family: 'kimi', aliases: ['kimi-k2'] },
+    ];
+    const toolIds = ['codex-cli', 'ds-cli', 'kimi-cli'];
+    const adapters = {};
+    const installed = {};
+    for (const toolId of toolIds) {
+      const fp = admission.computeAdapterFingerprint({
+        toolId,
+        toolVersion: '1.0.0',
+        capabilities: [admission.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE],
+        binaryDigest: `bin-${toolId}`,
+      });
+      adapters[toolId] = {
+        toolVersion: '1.0.0',
+        capabilities: [admission.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE],
+        acceptanceFingerprint: fp,
+        enabled: true,
+      };
+      installed[toolId] = {
+        installed: true,
+        toolId,
+        toolVersion: '1.0.0',
+        capabilities: [admission.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE],
+        acceptanceFingerprint: fp,
+      };
+    }
+    // 目录带能力表：codex-cli 能写（projectWrite），ds-cli / kimi-cli 只能复核（review）。
+    const catalogs = [
+      { toolId: 'codex-cli', model: 'gpt-5', family: 'openai', capabilities: ['projectWrite'] },
+      { toolId: 'ds-cli', model: 'deepseek-chat', family: 'deepseek', capabilities: ['review'] },
+      { toolId: 'kimi-cli', model: 'kimi-k2', family: 'kimi', capabilities: ['review'] },
+    ];
+    const selection = overrides.selection || {
+      writers: [{ roleId: 'w1', vendor: 'gpt-5' }],
+      testers: [{ roleId: 't1', vendor: 'deepseek-chat' }],
+      reviewers: [{ roleId: 'r1', vendor: 'kimi-k2' }],
+    };
+    const modelSelection = overrides.modelSelection || {
+      writers: [{ roleId: 'w1', toolId: 'codex-cli', model: 'gpt-5', family: 'openai' }],
+      testers: [{ roleId: 't1', toolId: 'ds-cli', model: 'deepseek-chat', family: 'deepseek' }],
+      reviewers: [{ roleId: 'r1', toolId: 'kimi-cli', model: 'kimi-k2', family: 'kimi' }],
+    };
+    const live = { bindingEpoch: 1, mode: 'auto', modeRevision: 0 };
+    const spaceId = overrides.spaceId || 'sp-i4g';
+    const ctrl = roleRun.createRoleSplitController({
+      spaceId,
+      getBinding: () => ({ spaceId, folderId: `fld-${spaceId}`, bindingEpoch: live.bindingEpoch, realPath: dir }),
+      isAutonomyV2Enabled: () => true,
+      getMemberMode: () => ({ mode: live.mode, modeRevision: live.modeRevision }),
+      getAdmissionConfig: () => ({
+        recordPath: fix.recordPath,
+        registryPath: fix.registryPath,
+        acceptanceManifest: fix.acceptanceManifest,
+        installedAdapters: fix.installedAdapters,
+        requiredAdapters: fix.requiredAdapters,
+      }),
+      dataDir: path.join(dir, 'data'),
+      getTrustedProposal: () => ({
+        evidence: base.evidence,
+        vendorSelection: { selection, registryEntries },
+        adapterEvidence: {
+          registry: { schemaVersion: admission.ADMISSION_SCHEMA_VERSION, adapters },
+          installedAdapters: installed,
+          requiredAdapters: toolIds.map((toolId) => ({
+            toolId,
+            requiredCapability: admission.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE,
+          })),
+          catalogs,
+          modelSelection,
+        },
+      }),
+      getDispatchEvidence: (req) => ({
+        spaceId: req.spaceId,
+        planId: req.planId,
+        revision: req.revision,
+        bindingEpoch: req.bindingEpoch,
+        modeRevision: req.modeRevision,
+        dispatchAllowed: true,
+        needsCompletion: false,
+        policyVersion: 'r11-i4g-test',
+        tier: 'architecture',
+        fastTrackKind: null,
+      }),
+    });
+    return { ctrl, owner: { role: 'owner', id: 'owner' }, selection, modelSelection, catalogs, toolIds };
+  }
+
+  const approveOf = (rig, card) => rig.ctrl.approvePlan({
+    planId: card.planId,
+    revision: card.revision,
+    expectedModeRevision: card.modeRevision,
+    maxCalls: card.budget.maxCalls,
+  }, rig.owner);
+
+  await test('R11-I4G ① 选角侧自有 toolId:undefined 走完整出卡→批准：PARTY_TOOL_ID_INVALID，不批不认领', async () => {
+    const rig = makeI4gRig(makeTemp('r11i4g-sel-'));
+    const proposed = rig.ctrl.proposePlan({ goal: '选角字段口径', tasks: [{ taskId: 't1', writes: ['src/a.js'] }] }, rig.owner);
+    assert.equal(proposed.ok, true, JSON.stringify(proposed));
+
+    // 出卡之后才让宿主在选角里塞「自有 toolId: undefined」——绑定关系一点没变。
+    rig.selection.writers[0] = { ...rig.selection.writers[0], toolId: undefined };
+    const approved = approveOf(rig, proposed.card);
+    assert.equal(approved.ok, false, JSON.stringify(approved));
+    assert.equal(approved.code, 'INVALID_PARTY');
+    assert.equal(approved.reason, 'PARTY_TOOL_ID_INVALID');
+    assert.equal(approved.roleId, 'w1');
+    assert.equal(approved.toolIdType, 'undefined');
+    assert.ok(!Object.hasOwn(approved, 'claimId'), '被拒时不得发认领号');
+    assert.equal(rig.ctrl.getState().approvedPlanCard, null, '被拒时不得写已批卡');
+    assert.equal(rig.ctrl.getState().planRuns.length, 0, '被拒时不得认领运行槽');
+
+    // 对照：真把键删掉（= 没点名）必须还能批，缺省与显式无效值不能混为一谈。
+    delete rig.selection.writers[0].toolId;
+    const approvedAgain = approveOf(rig, proposed.card);
+    assert.equal(approvedAgain.ok, true, JSON.stringify(approvedAgain));
+    assert.match(String(approvedAgain.claimId || ''), /^rsclaim-/, '正常批准必须给认领号');
+
+    // 另外三种显式无效值同样在规范化前被拒。
+    for (const [label, value, type] of [['空串', '', 'string'], ['纯空白', '   ', 'string'], ['数字', 42, 'number'], ['null', null, 'null']]) {
+      const rigX = makeI4gRig(makeTemp('r11i4g-selx-'), { spaceId: `sp-i4g-${type}` });
+      const card = rigX.ctrl.proposePlan({ goal: `选角字段口径-${label}`, tasks: [{ taskId: 't1', writes: ['src/a.js'] }] }, rigX.owner);
+      assert.equal(card.ok, true, JSON.stringify(card));
+      rigX.selection.writers[0] = { ...rigX.selection.writers[0], toolId: value };
+      const rejected = approveOf(rigX, card.card);
+      assert.equal(rejected.ok, false, `${label}: ${JSON.stringify(rejected)}`);
+      assert.equal(rejected.reason, 'PARTY_TOOL_ID_INVALID', label);
+      assert.equal(rejected.toolIdType, type, label);
+      assert.equal(rigX.ctrl.getState().planRuns.length, 0, `${label} 不得认领`);
+    }
+  });
+
+  await test('R11-I4G ② 宿主按角色能力选人：只有复核工具时拒绝出卡；控制器兜底拒批不认领', async () => {
+    // 目录里只登记复核类工具（cli-reviewer:*，能力只有 review）——写手位无人可用。
+    const reviewerOnly = [
+      { toolId: 'cli-reviewer:kiro', kind: 'cli_reviewer', model: 'claude-sonnet-4.5', family: 'anthropic', capabilities: ['review'] },
+      { toolId: 'cli-reviewer:codebuddy', kind: 'cli_reviewer', model: 'hunyuan-t1', family: 'tencent', capabilities: ['review'] },
+      { toolId: 'cli-reviewer:zhipu', kind: 'gateway_reviewer', model: 'glm-4.7-flash', family: 'zhipu', capabilities: ['review'] },
+    ];
+    const installedOnlyReviewers = Object.fromEntries(reviewerOnly.map((entry) => [entry.toolId, {
+      installed: true,
+      toolId: entry.toolId,
+      toolVersion: '1.0.0',
+      capabilities: [admission.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE],
+      acceptanceFingerprint: admission.computeAdapterFingerprint({
+        toolId: entry.toolId,
+        toolVersion: '1.0.0',
+        capabilities: [admission.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE],
+        binaryDigest: `bin-${entry.toolId}`,
+      }),
+    }]));
+    const noWriter = roleHostEvidence.buildRoleVendorEvidence({
+      registry: null,
+      installedAdapters: installedOnlyReviewers,
+      requiredAdapters: [],
+      catalogs: reviewerOnly,
+      descriptors: [],
+    });
+    assert.equal(noWriter.ok, false, JSON.stringify(noWriter));
+    assert.equal(noWriter.code, 'SELECTION_ROLE_CAPABILITY_MISSING');
+    assert.equal(noWriter.reason, 'WRITER_TOOL_NOT_WRITABLE');
+    assert.equal(noWriter.role, 'writers');
+
+    // 有可写工具时，写手位只能落在那件可写工具上，测试员/复核员各取一家、三方异厂。
+    const withWriter = reviewerOnly.map((entry) => ({ ...entry }));
+    withWriter.push({ toolId: 'sandbox-writer:qoder', kind: 'sandbox_executor', model: 'qoder-pro', family: 'alibaba', capabilities: ['projectWrite'] });
+    const installedWithWriter = {
+      ...installedOnlyReviewers,
+      'sandbox-writer:qoder': {
+        installed: true,
+        toolId: 'sandbox-writer:qoder',
+        toolVersion: '1.0.0',
+        capabilities: [admission.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE],
+        acceptanceFingerprint: admission.computeAdapterFingerprint({
+          toolId: 'sandbox-writer:qoder',
+          toolVersion: '1.0.0',
+          capabilities: [admission.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE],
+          binaryDigest: 'bin-sandbox-writer:qoder',
+        }),
+      },
+    };
+    // R11-I5A ⑥：测试位无条件要求 tester_text_channel，夹具必须补一件宿主私有通道工具。
+    installedWithWriter['role-test-adapter'] = {
+      installed: true,
+      toolId: 'role-test-adapter',
+      toolVersion: '1.0.0',
+      capabilities: [admission.ADAPTER_CAPABILITIES.TESTER_TEXT_CHANNEL],
+      acceptanceFingerprint: admission.computeAdapterFingerprint({
+        toolId: 'role-test-adapter',
+        toolVersion: '1.0.0',
+        capabilities: [admission.ADAPTER_CAPABILITIES.TESTER_TEXT_CHANNEL],
+        binaryDigest: 'bin-role-test-adapter',
+      }),
+    };
+    const picked = roleHostEvidence.buildRoleVendorEvidence({
+      registry: null,
+      installedAdapters: installedWithWriter,
+      requiredAdapters: [],
+      catalogs: withWriter,
+      descriptors: [],
+    });
+    assert.equal(picked.ok, true, JSON.stringify(picked));
+    assert.equal(picked.vendorSelection.selection.writers[0].toolId, 'sandbox-writer:qoder', '写手位必须落在有写能力的工具上');
+    assert.equal(picked.vendorSelection.selection.testers[0].toolId, 'role-test-adapter', '测试位必须落在通道工具上');
+    const pickedFamilies = [
+      picked.vendorSelection.selection.writers[0].family,
+      picked.vendorSelection.selection.testers[0].family,
+      picked.vendorSelection.selection.reviewers[0].family,
+    ];
+    assert.equal(new Set(pickedFamilies).size, 3, `三方必须异厂：${pickedFamilies.join('/')}`);
+
+    // 控制器兜底：哪怕宿主硬把只有 review 能力的 ds-cli 摆到写手位，批准侧也必须拒。
+    const rig = makeI4gRig(makeTemp('r11i4g-cap-'), {
+      spaceId: 'sp-i4g-cap',
+      selection: {
+        writers: [{ roleId: 'w1', vendor: 'deepseek-chat', toolId: 'ds-cli' }],
+        testers: [{ roleId: 't1', vendor: 'kimi-k2', toolId: 'kimi-cli' }],
+        reviewers: [{ roleId: 'r1', vendor: 'gpt-5', toolId: 'codex-cli' }],
+      },
+      modelSelection: {
+        writers: [{ roleId: 'w1', toolId: 'ds-cli', model: 'deepseek-chat', family: 'deepseek' }],
+        testers: [{ roleId: 't1', toolId: 'kimi-cli', model: 'kimi-k2', family: 'kimi' }],
+        reviewers: [{ roleId: 'r1', toolId: 'codex-cli', model: 'gpt-5', family: 'openai' }],
+      },
+    });
+    // 宿主真把只有 review 能力的 ds-cli 摆到写手位 → 出卡这一步就该拦（不出卡、不认领）。
+    const refused = rig.ctrl.proposePlan({ goal: '复核工具当写手', tasks: [{ taskId: 't1', writes: ['src/a.js'] }] }, rig.owner);
+    assert.equal(refused.ok, false, JSON.stringify(refused));
+    assert.equal(refused.code, 'SELECTION_ROLE_CAPABILITY_MISSING');
+    assert.equal(refused.reason, 'WRITER_TOOL_NOT_WRITABLE');
+    assert.equal(rig.ctrl.getState().pendingPlanCard, null, '没有写手能力时不得出卡');
+    assert.equal(rig.ctrl.getState().planRuns.length, 0, '不得认领运行槽');
+
+    // 控制器兜底：出卡时写手是能写的 codex-cli，批准前目录把它降级成只有 review，
+    // 绑定关系与两侧指纹都没变——也必须被「写手位必须有写能力」拦住。
+    const okRig = makeI4gRig(makeTemp('r11i4g-cap2-'), { spaceId: 'sp-i4g-cap2' });
+    const card = okRig.ctrl.proposePlan({ goal: '写手能力被降级', tasks: [{ taskId: 't1', writes: ['src/a.js'] }] }, okRig.owner);
+    assert.equal(card.ok, true, JSON.stringify(card));
+    okRig.catalogs[0].capabilities = ['review'];
+    const approved = approveOf(okRig, card.card);
+    assert.equal(approved.ok, false, JSON.stringify(approved));
+    assert.equal(approved.code, 'SELECTION_ROLE_CAPABILITY_MISSING');
+    assert.equal(approved.reason, 'WRITER_TOOL_NOT_WRITABLE');
+    assert.equal(approved.toolId, 'codex-cli');
+    assert.ok(!Object.hasOwn(approved, 'claimId'), '不得发认领号');
+    assert.equal(okRig.ctrl.getState().approvedPlanCard, null);
+    assert.equal(okRig.ctrl.getState().planRuns.length, 0);
+  });
+
+  await test('R11-I4G ③ 只改选角外壳（绑定关系不变）→ 独立选角指纹必须抓到并拒批', async () => {
+    const rig = makeI4gRig(makeTemp('r11i4g-shell-'), { spaceId: 'sp-i4g-shell' });
+    const proposed = rig.ctrl.proposePlan({ goal: '选角外壳漂移', tasks: [{ taskId: 't1', writes: ['src/a.js'] }] }, rig.owner);
+    assert.equal(proposed.ok, true, JSON.stringify(proposed));
+
+    // 绑定指纹只看 (group, roleId, toolId, family, model)：外壳字段不在里面。
+    const bindingBefore = roleHostEvidence.bindSelectionToAdapterEvidence({
+      selection: rig.selection,
+      adapterEvidence: {
+        verifiedAdapters: Object.fromEntries(rig.toolIds.map((toolId) => [toolId, { toolId }])),
+        selected: [
+          { roleId: 'w1', group: 'writers', toolId: 'codex-cli', family: 'openai', model: 'gpt-5' },
+          { roleId: 't1', group: 'testers', toolId: 'ds-cli', family: 'deepseek', model: 'deepseek-chat' },
+          { roleId: 'r1', group: 'reviewers', toolId: 'kimi-cli', family: 'kimi', model: 'kimi-k2' },
+        ],
+        catalogs: rig.catalogs,
+      },
+    });
+    assert.equal(bindingBefore.ok, true, JSON.stringify(bindingBefore));
+
+    rig.selection.writers[0] = { ...rig.selection.writers[0], toolShell: 'codex-cli-alt-shell' };
+    const bindingAfter = roleHostEvidence.bindSelectionToAdapterEvidence({
+      selection: rig.selection,
+      adapterEvidence: {
+        verifiedAdapters: Object.fromEntries(rig.toolIds.map((toolId) => [toolId, { toolId }])),
+        selected: [
+          { roleId: 'w1', group: 'writers', toolId: 'codex-cli', family: 'openai', model: 'gpt-5' },
+          { roleId: 't1', group: 'testers', toolId: 'ds-cli', family: 'deepseek', model: 'deepseek-chat' },
+          { roleId: 'r1', group: 'reviewers', toolId: 'kimi-cli', family: 'kimi', model: 'kimi-k2' },
+        ],
+        catalogs: rig.catalogs,
+      },
+    });
+    assert.equal(bindingAfter.ok, true, JSON.stringify(bindingAfter));
+    assert.equal(bindingAfter.bindingFingerprint, bindingBefore.bindingFingerprint, '只改外壳不得改动绑定指纹');
+
+    const approved = approveOf(rig, proposed.card);
+    assert.equal(approved.ok, false, JSON.stringify(approved));
+    assert.equal(approved.code, 'STALE_REVISION');
+    assert.equal(approved.reason, 'VENDOR_SELECTION_CHANGED');
+    assert.ok(!Object.hasOwn(approved, 'claimId'), '不得发认领号');
+    assert.equal(rig.ctrl.getState().planRuns.length, 0);
+  });
+
+  await test('R11-I4G ③ 包装器收到与请求不同的传输模型：以传输实报为准，不拿请求模型覆盖', async () => {
+    const registry = roleExecution.createHostTransportRegistry();
+    const invoker = roleExecution.createExecutionEchoInvoker({
+      registry,
+      adapterId: 'codex-cli',
+      invoke: async ({ call }) => ({
+        ok: true,
+        // 正文自称按请求模型回显——这是不可信数据。
+        response: { echo: { source: 'adapter-response', model: call.requestedModel } },
+        // 宿主从传输层读到的实际模型。
+        meta: { model: 'gpt-5-real', family: 'openai', toolId: 'codex-cli' },
+      }),
+    });
+    assert.equal(typeof invoker, 'function', JSON.stringify(invoker));
+    const call = {
+      callId: 'call-i4g-wrap',
+      sessionId: 'sess-i4g',
+      stageId: 'write',
+      treeHash: 'tree-i4g',
+      role: 'writer',
+      roleId: 'w1',
+      requestedModel: 'gpt-5',
+    };
+    const res = await invoker({ call, phase: 'writer', request: null });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(res.transport.model, 'gpt-5-real', '凭证里必须是传输实报的模型');
+    assert.notEqual(res.transport.model, call.requestedModel, '请求模型不得覆盖传输实报');
+
+    // 拿这张凭证去验回显：回显模型按实报走；与请求模型不同也不会被抹平。
+    const approval = roleHostEvidence.verifyVendorSelection({
+      selection: {
+        writers: [{ roleId: 'w1', vendor: 'gpt-5-real' }],
+        testers: [{ roleId: 't1', vendor: 'deepseek-chat' }],
+        reviewers: [{ roleId: 'r1', vendor: 'kimi-k2' }],
+      },
+      registryEntries: [
+        { id: 'openai', family: 'openai', aliases: ['gpt-5', 'gpt-5-real'] },
+        { id: 'deepseek', family: 'deepseek', aliases: ['deepseek-chat'] },
+        { id: 'kimi', family: 'kimi', aliases: ['kimi-k2'] },
+      ],
+    });
+    assert.equal(approval.ok, true, JSON.stringify(approval));
+    const registryEntries = [
+      { id: 'openai', family: 'openai', aliases: ['gpt-5', 'gpt-5-real'] },
+      { id: 'deepseek', family: 'deepseek', aliases: ['deepseek-chat'] },
+      { id: 'kimi', family: 'kimi', aliases: ['kimi-k2'] },
+    ];
+    // 正文按请求模型自称、凭证是实际模型 → 按实际模型对账并不一致，必须拒（不许拿请求模型抹平）。
+    const conflicted = roleHostEvidence.verifyActualEcho({
+      approval: approval.selection,
+      registryEntries,
+      call,
+      response: res.response,
+      transport: res.transport,
+    });
+    assert.equal(conflicted.ok, false, JSON.stringify(conflicted));
+    assert.equal(conflicted.reason, 'TRANSPORT_CONFLICT');
+    assert.equal(conflicted.field, 'model');
+    assert.equal(conflicted.hostModel, 'gpt-5-real', '对账以宿主实报为准');
+
+    // 正文不声称任何回显时，凭证里的实际模型就是唯一答案。
+    const echoed = roleHostEvidence.verifyActualEcho({
+      approval: approval.selection,
+      registryEntries,
+      call,
+      response: {},
+      transport: res.transport,
+    });
+    assert.equal(echoed.ok, true, JSON.stringify(echoed));
+    assert.equal(echoed.echo.model, 'gpt-5-real', '回显模型必须取传输实报值');
+  });
+
   // ── R11-I4 变异探针：每一条都必须被现有断言抓到（M20–M28，共 9 条）────────
+  // ---------------------------------------------------------------- R11-I4H
+  const i4hChannel = admission.ADAPTER_CAPABILITIES.TESTER_TEXT_CHANNEL;
+  const i4hInstalled = (entries) => {
+    const out = {};
+    for (const { toolId, capabilities, family, model } of entries) {
+      out[toolId] = {
+        installed: true,
+        toolId,
+        toolVersion: '1.0.0',
+        capabilities,
+        family,
+        model,
+        acceptanceFingerprint: admission.computeAdapterFingerprint({
+          toolId,
+          toolVersion: '1.0.0',
+          capabilities,
+          binaryDigest: `bin-${toolId}`,
+        }),
+      };
+    }
+    return out;
+  };
+  const qoder = { toolId: 'sandbox-writer:qoder', model: 'qwen3-coder', family: 'alibaba', capabilities: ['projectWrite'] };
+  const kiro = { toolId: 'cli-reviewer:kiro', model: 'claude-sonnet-4.5', family: 'anthropic', capabilities: ['review'] };
+  const copilot = { toolId: 'cli-reviewer:copilot', model: 'auto', family: 'uncertain', capabilities: ['review'] };
+  const buddy = { toolId: 'cli-reviewer:codebuddy', model: 'hunyuan-code', family: 'tencent', capabilities: ['review'] };
+  const testAdapter = {
+    toolId: 'role-test-adapter',
+    model: 'role-test-adapter',
+    family: 'host',
+    capabilities: [i4hChannel],
+  };
+
+  await test('R11-I4H ① 未核实厂商（uncertain / vendorUncertain）不进任何角色候选池，控制器批准侧同口径兜底', async () => {
+    // 通道工具与唯一写手同厂：排除 copilot 后三方异厂凑不齐，必须拒。
+    const channelSameFamily = {
+      toolId: 'role-test-adapter',
+      model: 'role-test-adapter',
+      family: 'alibaba',
+      capabilities: [i4hChannel],
+    };
+    const refused = roleHostEvidence.buildRoleVendorEvidence({
+      installedAdapters: i4hInstalled([qoder, kiro, copilot, channelSameFamily]),
+      catalogs: [qoder, kiro, copilot],
+      requiredAdapters: [],
+    });
+    // qoder 可写、kiro 可复核、copilot 被排除后凑不齐三方 → 必须拒，并且把被拒的厂商写清。
+    assert.equal(refused.ok, false, '未核实厂商被排除后凑不齐三方，必须拒出卡');
+    assert.equal(refused.reason, 'SELECTION_ADAPTER_FAMILIES_INSUFFICIENT');
+    assert.deepEqual(refused.refusedVendors, [{ toolId: 'cli-reviewer:copilot', family: 'uncertain' }], '被排除的厂商要写清');
+
+    const ok = roleHostEvidence.buildRoleVendorEvidence({
+      installedAdapters: i4hInstalled([qoder, kiro, buddy, testAdapter]),
+      catalogs: [qoder, kiro, buddy],
+      requiredAdapters: [],
+    });
+    assert.equal(ok.ok, true, '四件已核实工具应能出选角');
+    assert.deepEqual(ok.refusedVendors, [], '没有未核实厂商时 refusedVendors 为空');
+
+    // 控制器兜底：宿主递来一份带 uncertain 家族的选角（模拟旧缓存/手写证据）必须拒。
+    const verified = {
+      'sandbox-writer:qoder': { capabilities: ['projectWrite'], family: 'alibaba' },
+      'cli-reviewer:kiro': { capabilities: ['review'], family: 'anthropic' },
+      'cli-reviewer:copilot': { capabilities: ['review'], family: 'uncertain' },
+    };
+    const bound = roleHostEvidence.bindSelectionToAdapterEvidence({
+      selection: {
+        writers: [{ roleId: 'w1', vendor: 'qwen3-coder', family: 'alibaba', toolId: 'sandbox-writer:qoder' }],
+        testers: [{ roleId: 't1', vendor: 'claude-sonnet-4.5', family: 'anthropic', toolId: 'cli-reviewer:kiro' }],
+        reviewers: [{ roleId: 'r1', vendor: 'auto', family: 'uncertain', toolId: 'cli-reviewer:copilot' }],
+      },
+      adapterEvidence: { verifiedAdapters: verified, catalogs: [qoder, kiro, copilot] },
+    });
+    assert.equal(bound.ok, false, '带未核实厂商的选角必须被控制器拒');
+    assert.equal(bound.code, 'UNKNOWN_VENDOR');
+    assert.equal(bound.reason, 'SELECTION_VENDOR_UNVERIFIED');
+    assert.equal(bound.roleId, 'r1');
+  });
+
+  await test('R11-I4H ② 测试位必须有盲测通道（test adapter）；声明了要求却一件没装 → 拒出卡', async () => {
+    const missing = roleHostEvidence.buildRoleVendorEvidence({
+      installedAdapters: i4hInstalled([qoder, kiro, buddy]),
+      catalogs: [qoder, kiro, buddy],
+      requiredAdapters: [{ toolId: 'role-test-adapter', requiredCapability: i4hChannel }],
+    });
+    assert.equal(missing.ok, false, '准入要求盲测通道但一件没装，必须拒出卡');
+    assert.equal(missing.code, 'SELECTION_ROLE_CAPABILITY_MISSING');
+    assert.equal(missing.reason, 'TESTER_CHANNEL_MISSING');
+
+    const withChannel = roleHostEvidence.buildRoleVendorEvidence({
+      installedAdapters: i4hInstalled([qoder, kiro, buddy, testAdapter]),
+      catalogs: [qoder, kiro, buddy],
+      requiredAdapters: [{ toolId: 'role-test-adapter', requiredCapability: i4hChannel }],
+    });
+    assert.equal(withChannel.ok, true, '装了盲测通道就能出选角');
+    assert.equal(withChannel.vendorSelection.selection.testers[0].toolId, 'role-test-adapter', '测试位必须落在盲测通道上');
+    assert.equal(withChannel.testerChannelMissing, false);
+    assert.ok(withChannel.adapterEvidence.catalogs.some((entry) => entry.toolId === 'role-test-adapter'), '通道工具要进证据目录');
+
+    // 控制器兜底：通道已装，测试位却摆着复核工具 → 拒。
+    const verified = {
+      'sandbox-writer:qoder': { capabilities: ['projectWrite'], family: 'alibaba' },
+      'cli-reviewer:kiro': { capabilities: ['review'], family: 'anthropic' },
+      'cli-reviewer:codebuddy': { capabilities: ['review'], family: 'tencent' },
+      'role-test-adapter': { capabilities: [i4hChannel], family: 'host' },
+    };
+    const rejected = roleHostEvidence.bindSelectionToAdapterEvidence({
+      selection: withChannel.vendorSelection.selection,
+      adapterEvidence: { verifiedAdapters: verified, catalogs: withChannel.adapterEvidence.catalogs },
+    });
+    assert.equal(rejected.ok, true, '宿主自己产的选角应与证据对得上');
+    const tampered = roleHostEvidence.bindSelectionToAdapterEvidence({
+      selection: {
+        ...withChannel.vendorSelection.selection,
+        testers: [{ roleId: 'role-tester-1', vendor: 'claude-sonnet-4.5', family: 'anthropic', toolId: 'cli-reviewer:kiro' }],
+      },
+      adapterEvidence: { verifiedAdapters: verified, catalogs: withChannel.adapterEvidence.catalogs },
+    });
+    assert.equal(tampered.ok, false, '测试位摆到没有通道能力的工具上必须拒');
+    assert.equal(tampered.reason, 'TESTER_CHANNEL_MISSING');
+  });
+
+  await test('R11-I4H ③ 写手不再固定取第一个：可写 A/B + 可复核 A/C → 写 B、测 A、复 C', async () => {
+    // R11-I5A ⑥：测试位无条件要求 tester_text_channel —— A 同时具备通道能力，才有合法测试位。
+    const A = { toolId: 'tool-a', model: 'model-a', family: 'alibaba', capabilities: ['projectWrite', 'review', i4hChannel] };
+    const B = { toolId: 'tool-b', model: 'model-b', family: 'anthropic', capabilities: ['projectWrite'] };
+    const C = { toolId: 'tool-c', model: 'model-c', family: 'tencent', capabilities: ['review'] };
+    const picked = roleHostEvidence.buildRoleVendorEvidence({
+      installedAdapters: i4hInstalled([A, B, C]),
+      catalogs: [A, B, C],
+      requiredAdapters: [],
+    });
+    assert.equal(picked.ok, true, '可写 A/B + 可复核 A/C 有可行组合，不许误报凑不齐');
+    assert.equal(picked.vendorSelection.selection.writers[0].toolId, 'tool-b', '写手应选 B：A 让给测试位才能凑齐三方异厂');
+    assert.equal(picked.vendorSelection.selection.testers[0].toolId, 'tool-a');
+
+    assert.equal(picked.vendorSelection.selection.reviewers[0].toolId, 'tool-c');
+    assert.deepEqual([...new Set([
+      picked.vendorSelection.selection.writers[0].family,
+      picked.vendorSelection.selection.testers[0].family,
+      picked.vendorSelection.selection.reviewers[0].family,
+    ])].sort(), ['alibaba', 'anthropic', 'tencent'], '三方必须异厂');
+  });
+
+  await test('R11-I4H ④ 宿主证据源抛出的专用码在重包时必须保留（causeCode / causeReason）', async () => {
+    const dir = makeTemp('r11i4h-cause-');
+    const base = defaultTrustedProposal(dir);
+    const admissionFix = makeValidAdmissionFixture(dir);
+    const spaceId = 'sp-i4h-cause';
+    const ctrl = roleRun.createRoleSplitController({
+      spaceId,
+      getBinding: () => ({ spaceId, folderId: `fld-${spaceId}`, bindingEpoch: 1, realPath: dir }),
+      isAutonomyV2Enabled: () => true,
+      getMemberMode: () => ({ mode: 'auto', modeRevision: 0 }),
+      getAdmissionConfig: () => ({
+        recordPath: admissionFix.recordPath,
+        registryPath: admissionFix.registryPath,
+        acceptanceManifest: admissionFix.acceptanceManifest,
+        installedAdapters: admissionFix.installedAdapters,
+        requiredAdapters: admissionFix.requiredAdapters,
+      }),
+      dataDir: path.join(dir, 'data'),
+      getTrustedProposal: () => {
+        const err = new Error('准入登记要求盲测文本通道，但没有任何已装适配器声明 tester_text_channel');
+        err.code = 'SELECTION_ROLE_CAPABILITY_MISSING';
+        err.reason = 'TESTER_CHANNEL_MISSING';
+        throw err;
+      },
+      getDispatchEvidence: (req) => ({ spaceId: req.spaceId, planId: req.planId, revision: req.revision, bindingEpoch: 1, modeRevision: 0, dispatchAllowed: false, needsCompletion: true, policyVersion: 'r11-i4h-test', tier: 'large', fastTrackKind: null }),
+    });
+    const proposed = ctrl.proposePlan({ goal: '专用码透传', tasks: [{ taskId: 't1', writes: ['src/a.js'] }] }, { role: 'owner', id: 'owner' });
+    assert.equal(proposed.ok, false, '证据源抛错时不许出卡');
+    assert.equal(proposed.code, 'CLASSIFICATION_INCOMPLETE');
+    assert.equal(proposed.causeCode, 'SELECTION_ROLE_CAPABILITY_MISSING', '原始 code 必须保留');
+    assert.equal(proposed.causeReason, 'TESTER_CHANNEL_MISSING', '原始 reason 必须保留');
+    assert.equal(proposed.cause.code, 'SELECTION_ROLE_CAPABILITY_MISSING');
+    assert.equal(ctrl.getState().pendingPlanCard, null);
+    assert.ok(base.evidence, '夹具证据仍然可用（本用例只验证错误重包）');
+  });
+
   await test('R11-I4 变异探针（九条：派发闸门/写手失败/同波新边/步数口径/正文自称回显/派发复验/追加步数/空 toolId 回退/选角错配）全部被捕获，真实实现全拦', async () => {
     const dir = makeTemp('r11i4-mut-');
     defaultTrustedProposal(dir);
@@ -4132,7 +4686,7 @@ async function runRoleRunTests(test) {
        '    if (false) { // 变异点：写手失败也继续'],
     ], 'role-execution.js'))]);
     mutants.push(['M22（同波不复算新边）', await m22Probe(loadRoleRunMutant([
-      ['    if (waveTasks.length > 1) {',
+      ['    if (waveTasks.length > 0) {',
        '    if (false) { // 变异点：同波不复算新边'],
     ], 'role-execution.js'))]);
     mutants.push(['M23（证据自报步数优先）', await m23Probe(loadRoleRunMutant([
@@ -4273,8 +4827,8 @@ async function runRoleRunTests(test) {
       // 返回「坏行为是否发生」：点名工具被丢掉才算变异生效。
       return Boolean(w1 && w1.toolId !== 'codex-cli-alt');
     };
-    const m29AnchorFrom = "        toolId: typeof party.toolId === 'string' && party.toolId.trim() ? party.toolId.trim() : null,";
-    const m29AnchorTo = "        toolId: null, // 变异点：规范化时把点名的工具丢掉";
+    const m29AnchorFrom = "      if (toolIdRead.present) partyOut.toolId = toolIdRead.value;";
+    const m29AnchorTo = "      partyOut.toolId = null; // 变异点：规范化时把点名的工具丢掉";
 
     // M30：跳过「实装适配器指纹」独立比对。多装一件工具：selected 与绑定都不变，
     // 变的只有 verifiedAdapters 与实装指纹。
@@ -4427,6 +4981,123 @@ async function runRoleRunTests(test) {
     const m35AnchorFrom = '      files.push({ path: rel, sha256: sha256Bytes(fs.readFileSync(path.join(root, rel))) });';
     const m35AnchorTo = '      files.push({ path: rel, sha256: sha256Bytes(Buffer.from(rel)) }); // 变异点：只认路径不认内容';
 
+    // M36：跳过「选角指纹」独立比对——只动选角外壳、绑定关系不变时就会放行。
+    const m36Probe = (mod) => {
+      const dir = makeTemp('r11i4g-m36-');
+      const ref = baseEvidenceRef(dir);
+      ref.value = {
+        ...ref.value,
+        vendorSelection: {
+          registryEntries: vendorRegistryEntries,
+          selection: {
+            writers: [{ roleId: 'w1', vendor: 'gpt-5', family: 'openai', toolId: 'codex-cli' }],
+            testers: [{ roleId: 't1', vendor: 'deepseek-chat' }],
+            reviewers: [{ roleId: 'r1', vendor: 'kimi-k2' }],
+          },
+        },
+      };
+      const ctrl = makeEvidenceController(mod, dir, ref, 'sp-m36');
+      const owner = { role: 'owner', id: 'owner' };
+      const proposed = ctrl.proposePlan({ goal: 'm36', tasks: [{ taskId: 't1', writes: ['src/a.js'] }] }, owner);
+      if (!proposed || !proposed.ok) return false;
+      ref.value = {
+        ...ref.value,
+        vendorSelection: {
+          registryEntries: vendorRegistryEntries,
+          selection: {
+            writers: [{ roleId: 'w1', vendor: 'gpt-5', family: 'openai', toolId: 'codex-cli', toolShell: 'codex-cli-alt-shell' }],
+            testers: [{ roleId: 't1', vendor: 'deepseek-chat' }],
+            reviewers: [{ roleId: 'r1', vendor: 'kimi-k2' }],
+          },
+        },
+      };
+      const approved = approveOn(ctrl, proposed.card, owner);
+      return Boolean(approved && approved.ok === true);
+    };
+    const m36AnchorFrom = [
+      '    if (pendingPlanCard.vendorSelectionFingerprint',
+      '      && (!trustedRecheck.selection || trustedRecheck.selection.fingerprint !== pendingPlanCard.vendorSelectionFingerprint)) {',
+    ].join('\n');
+    const m36AnchorTo = '    if (false) { // 变异点：不再独立比对选角指纹';
+
+    // M37：包装器拿请求模型覆盖传输实报模型。
+    const m37Probe = (mod) => {
+      const registry = mod.createHostTransportRegistry();
+      const invoker = mod.createExecutionEchoInvoker({
+        registry,
+        adapterId: 'codex-cli',
+        invoke: async () => ({ ok: true, response: {}, meta: { model: 'gpt-5-real', family: 'openai', toolId: 'codex-cli' } }),
+      });
+      if (typeof invoker !== 'function') return false;
+      return Promise.resolve(invoker({
+        call: {
+          callId: 'call-m37', sessionId: 's-m37', stageId: 'write', treeHash: 't-m37',
+          role: 'writer', roleId: 'w1', requestedModel: 'gpt-5',
+        },
+      })).then((res) => Boolean(res && res.ok === true && res.transport && res.transport.model === 'gpt-5'));
+    };
+    const m37AnchorFrom = '      model: meta.model,';
+    const m37AnchorTo = '      model: call.requestedModel || meta.model, // 变异点：请求模型覆盖传输实报';
+
+    // M38：选角侧把「有 toolId」一律当成没点名（显式无效值于是全被当成缺省）。
+    const m38Probe = (mod) => {
+      const reg = roleTests.makeVendorRegistry(vendorRegistryEntries);
+      if (!reg || !reg.ok) return false;
+      const picked = mod.selectRoleVendors({
+        writers: [{ roleId: 'w1', vendor: 'gpt-5', family: 'openai', toolId: undefined }],
+        testers: [{ roleId: 't1', vendor: 'deepseek-chat' }],
+        reviewers: [{ roleId: 'r1', vendor: 'kimi-k2' }],
+        registry: reg,
+      });
+      return Boolean(picked && picked.ok === true);
+    };
+    const m38AnchorFrom = "    if (!Object.hasOwn(party, 'toolId')) return { ok: true, present: false, value: null };";
+    const m38AnchorTo = "    if (true) return { ok: true, present: false, value: null }; // 变异点：显式无效值也算缺省";
+
+    // M39：宿主选人时不看角色能力，只按家族排序取前三（复核工具会被摆到写手位）。
+    const m39Probe = (mod) => {
+      const catalogsOnlyReviewers = [
+        { toolId: 'cli-reviewer:kiro', kind: 'cli_reviewer', model: 'claude-sonnet-4.5', family: 'anthropic', capabilities: ['review'] },
+        { toolId: 'cli-reviewer:codebuddy', kind: 'cli_reviewer', model: 'hunyuan-t1', family: 'tencent', capabilities: ['review'] },
+        { toolId: 'cli-reviewer:zhipu', kind: 'gateway_reviewer', model: 'glm-4.7-flash', family: 'zhipu', capabilities: ['review'] },
+      ];
+      const installed = Object.fromEntries(catalogsOnlyReviewers.map((entry) => [entry.toolId, {
+        installed: true, toolId: entry.toolId, toolVersion: '1.0.0', capabilities: [], acceptanceFingerprint: 'fp',
+      }]));
+      // 通道工具单独装上：这样「只有复核工具」的判定只被写能力拦住，不被通道缺失抢先。
+      installed['role-test-adapter'] = {
+        installed: true, toolId: 'role-test-adapter', toolVersion: '1.0.0', capabilities: [i4hChannel], acceptanceFingerprint: 'fp',
+      };
+      const picked = mod.buildRoleVendorEvidence({
+        registry: null,
+        installedAdapters: installed,
+        requiredAdapters: [],
+        catalogs: catalogsOnlyReviewers,
+        descriptors: [],
+      });
+      return Boolean(picked && picked.ok === true && String(picked.vendorSelection.selection.writers[0].toolId).startsWith('cli-reviewer:'));
+    };
+    const m39AnchorFrom = '  const writable = verifiedOnly.filter(canWrite);';
+    const m39AnchorTo = '  const writable = verifiedOnly; // 变异点：不看角色能力，谁都能当写手';
+
+    // M40：批准侧去掉「写手位必须有写能力」的兜底。
+    const m40Probe = (mod) => {
+      const res = mod.bindSelectionToAdapterEvidence({
+        selection: {
+          writers: [{ roleId: 'w1', vendor: 'deepseek', family: 'deepseek', toolId: 'ds-cli' }],
+          testers: [], reviewers: [], contributors: [],
+        },
+        adapterEvidence: {
+          verifiedAdapters: { 'ds-cli': { toolId: 'ds-cli' } },
+          selected: [{ roleId: 'w1', group: 'writers', toolId: 'ds-cli', family: 'deepseek', model: 'deepseek-chat' }],
+          catalogs: [{ toolId: 'ds-cli', model: 'deepseek-chat', family: 'deepseek', capabilities: ['review'] }],
+        },
+      });
+      return Boolean(res && res.ok === true);
+    };
+    const m40AnchorFrom = "    if (group !== 'writers' || !toolId || !catalogById.has(toolId)) return null;";
+    const m40AnchorTo = "    if (true) return null; // 变异点：不再核写手位的角色能力";
+
     // 静态守卫：宿主提案缓存键必须含基线树哈希（否则出卡后改内容还会命中旧证据）。
     const runSource = fs.readFileSync(path.join(__dirname, '..', 'project', 'run.js'), 'utf8');
     assert.ok(runSource.includes('baseline.treeHash'), 'run.js 的提案缓存键必须包含基线树哈希');
@@ -4438,11 +5109,151 @@ async function runRoleRunTests(test) {
     mutants.push(['M33（派发忽略调用参数）', m33Probe(loadRoleRunMutant([[m33AnchorFrom, m33AnchorTo]], 'role-run.js'))]);
     mutants.push(['M34（绑定只比家族不比工具）', m34Probe(loadRoleRunMutant([[m34AnchorFrom, m34AnchorTo]], 'role-host-evidence.js'))]);
     mutants.push(['M35（基线树哈希不算内容）', m35Probe(loadRoleRunMutant([[m35AnchorFrom, m35AnchorTo]], 'role-host-evidence.js'))]);
+    assert.equal(m36Probe(roleRun), false, '真实实现：只改选角外壳必须拒批');
+    assert.equal(await m37Probe(roleExecution), false, '真实实现：包装器必须保留传输实报模型');
+    assert.equal(m38Probe(roleTests), false, '真实实现：选角显式无效 toolId 必须拒');
+    assert.equal(m39Probe(roleHostEvidence), false, '真实实现：只有复核工具时不得出写手选角');
+    assert.equal(m40Probe(roleHostEvidence), false, '真实实现：写手位没有写能力必须拒');
+    mutants.push(['M36（跳过独立选角指纹）', m36Probe(loadRoleRunMutant([[m36AnchorFrom, m36AnchorTo]], 'role-run.js'))]);
+    mutants.push(['M37（包装器请求模型覆盖实报）', await m37Probe(loadRoleRunMutant([[m37AnchorFrom, m37AnchorTo]], 'role-execution.js'))]);
+    mutants.push(['M38（选角显式无效当缺省）', m38Probe(loadRoleRunMutant([[m38AnchorFrom, m38AnchorTo]], 'role-tests.js'))]);
+    mutants.push(['M39（选人只看家族不看能力）', m39Probe(loadRoleRunMutant([[m39AnchorFrom, m39AnchorTo]], 'role-host-evidence.js'))]);
+    mutants.push(['M40（写手位不核写能力）', m40Probe(loadRoleRunMutant([[m40AnchorFrom, m40AnchorTo]], 'role-host-evidence.js'))]);
+
+    // ── I4H 追加：未核实厂商 / 盲测通道 / 写手贪心 / 专用码（M41–M46）────────
+    const m41Probe = (mod) => {
+      // 复核池里只剩一件未核实厂商（copilot uncertain）——真实实现必须报 REVIEW_TOOL_NOT_AVAILABLE；
+      // 变异体把 verifiedOnly 放开后，copilot 会顶进复核位并把 cards 出成 ok。
+      const hostChannel = { ...testAdapter, family: 'host' };
+      const res = mod.buildRoleVendorEvidence({
+        installedAdapters: i4hInstalled([qoder, copilot, hostChannel]),
+        catalogs: [qoder, copilot],
+        requiredAdapters: [],
+      });
+      return Boolean(res && res.ok === true);
+    };
+    const m41AnchorFrom = '  const verifiedOnly = sorted.filter(isVerifiedVendorEntry);';
+    const m41AnchorTo = '  const verifiedOnly = sorted; // 变异点：未核实厂商照样进候选池';
+
+    const m42Probe = (mod) => {
+      // 一件通道都没装，requiredAdapters 也不声明——测试位仍不许退回复核池。
+      const res = mod.buildRoleVendorEvidence({
+        installedAdapters: i4hInstalled([qoder, kiro, buddy]),
+        catalogs: [qoder, kiro, buddy],
+        requiredAdapters: [],
+      });
+      return Boolean(res && res.ok === true);
+    };
+    const m42AnchorFrom = '  const testerPool = testerChannels;';
+    const m42AnchorTo = '  const testerPool = testerChannels.length > 0 ? testerChannels : reviewable; // 变异点：没有通道就退回复核池';
+
+    const i4hVerified = () => ({
+      'sandbox-writer:qoder': { capabilities: ['projectWrite'], family: 'alibaba' },
+      'cli-reviewer:kiro': { capabilities: ['review'], family: 'anthropic' },
+      'cli-reviewer:codebuddy': { capabilities: ['review'], family: 'tencent' },
+      'role-test-adapter': { capabilities: [i4hChannel], family: 'host' },
+    });
+    const i4hSelection = (testers) => ({
+      writers: [{ roleId: 'role-writer-1', vendor: 'qwen3-coder', family: 'alibaba', toolId: 'sandbox-writer:qoder' }],
+      testers,
+      reviewers: [{ roleId: 'role-reviewer-1', vendor: 'claude-sonnet-4.5', family: 'anthropic', toolId: 'cli-reviewer:kiro' }],
+    });
+    const m43Probe = (mod) => {
+      const bound = mod.bindSelectionToAdapterEvidence({
+        selection: i4hSelection([{ roleId: 'role-tester-1', vendor: 'hunyuan-code', family: 'tencent', toolId: 'cli-reviewer:codebuddy' }]),
+        adapterEvidence: { verifiedAdapters: i4hVerified(), catalogs: [qoder, kiro, buddy, testAdapter] },
+      });
+      return Boolean(bound && bound.ok === true);
+    };
+    const m43AnchorFrom = "    if (group !== 'testers' || channelToolIds.size === 0) return null;";
+    const m43AnchorTo = '    if (true) return null; // 变异点：测试位不核盲测通道';
+
+    const m44Probe = (mod) => {
+      const A = { toolId: 'tool-a', model: 'model-a', family: 'alibaba', capabilities: ['projectWrite', 'review', i4hChannel] };
+      const B = { toolId: 'tool-b', model: 'model-b', family: 'anthropic', capabilities: ['projectWrite'] };
+      const C = { toolId: 'tool-c', model: 'model-c', family: 'tencent', capabilities: ['review'] };
+      const res = mod.buildRoleVendorEvidence({
+        installedAdapters: i4hInstalled([A, B, C]),
+        catalogs: [A, B, C],
+        requiredAdapters: [],
+      });
+      const writer = res && res.ok ? res.vendorSelection.selection.writers[0] : null;
+      // 坏行为：要么写手仍固定取排序第一个（tool-a），要么干脆凑不出来报不齐家族。
+      if (!res || res.ok !== true) return true;
+      return Boolean(writer && writer.toolId === 'tool-a');
+    };
+    const m44AnchorFrom = '  for (const writerPick of writable) {';
+    const m44AnchorTo = '  for (const writerPick of writable.slice(0, 1)) { // 变异点：写手固定取第一个';
+
+    const m45Probe = (mod) => {
+      const bound = mod.bindSelectionToAdapterEvidence({
+        selection: {
+          writers: [{ roleId: 'w1', vendor: 'qwen3-coder', family: 'alibaba', toolId: 'sandbox-writer:qoder' }],
+          testers: [{ roleId: 't1', vendor: 'role-test-adapter', family: 'host', toolId: 'role-test-adapter' }],
+          reviewers: [{ roleId: 'r1', vendor: 'auto', family: 'uncertain', toolId: 'cli-reviewer:copilot' }],
+        },
+        adapterEvidence: {
+          verifiedAdapters: { ...i4hVerified(), 'cli-reviewer:copilot': { capabilities: ['review'], family: 'uncertain' } },
+          catalogs: [qoder, kiro, buddy, testAdapter, copilot],
+        },
+      });
+      return Boolean(bound && bound.ok === true);
+    };
+    const m45AnchorFrom = "      if ((family && UNVERIFIED_VENDOR_FAMILIES.has(family.trim().toLowerCase())) || (party && party.vendorUncertain === true)) {";
+    const m45AnchorTo = '      if (false) { // 变异点：控制器不核厂商是否核实';
+
+    const m46Probe = (mod) => {
+      const dir = makeTemp('r11i4h-m46-');
+      const fix = makeValidAdmissionFixture(dir);
+      const spaceId = 'sp-m46';
+      const ctrl = mod.createRoleSplitController({
+        spaceId,
+        getBinding: () => ({ spaceId, folderId: `fld-${spaceId}`, bindingEpoch: 1, realPath: dir }),
+        isAutonomyV2Enabled: () => true,
+        getMemberMode: () => ({ mode: 'auto', modeRevision: 0 }),
+        getAdmissionConfig: () => ({
+          recordPath: fix.recordPath,
+          registryPath: fix.registryPath,
+          acceptanceManifest: fix.acceptanceManifest,
+          installedAdapters: fix.installedAdapters,
+          requiredAdapters: fix.requiredAdapters,
+        }),
+        dataDir: path.join(dir, 'data'),
+        getTrustedProposal: () => {
+          const err = new Error('盲测通道缺失');
+          err.code = 'SELECTION_ROLE_CAPABILITY_MISSING';
+          err.reason = 'TESTER_CHANNEL_MISSING';
+          throw err;
+        },
+        getDispatchEvidence: (req) => ({ spaceId: req.spaceId, planId: req.planId, revision: req.revision, bindingEpoch: 1, modeRevision: 0, dispatchAllowed: false, needsCompletion: true, policyVersion: 'r11-i4h-mut', tier: 'large', fastTrackKind: null }),
+      });
+      const proposed = ctrl.proposePlan({ goal: 'm46', tasks: [{ taskId: 't1', writes: ['src/a.js'] }] }, { role: 'owner', id: 'owner' });
+      // 坏行为：重包时把宿主专用码丢了。
+      return Boolean(proposed && proposed.ok === false && proposed.causeCode !== 'SELECTION_ROLE_CAPABILITY_MISSING');
+    };
+    const m46AnchorFrom = '          causeCode,\n          causeReason,';
+    const m46AnchorTo = '          causeCode: null, // 变异点：重包时丢掉宿主专用码\n          causeReason: null,';
+
+    assert.equal(m41Probe(roleHostEvidence), false, '真实实现：未核实厂商不进候选池');
+    assert.equal(m42Probe(roleHostEvidence), false, '真实实现：声明盲测通道却没装必须拒');
+    assert.equal(m43Probe(roleHostEvidence), false, '真实实现：测试位必须在通道工具上');
+    assert.equal(m44Probe(roleHostEvidence), false, '真实实现：写手要按可行组合挑，不固定第一个');
+    assert.equal(m45Probe(roleHostEvidence), false, '真实实现：控制器要拒未核实厂商');
+    assert.equal(m46Probe(roleRun), false, '真实实现：专用码必须透传');
+    mutants.push(['M41（未核实厂商进候选池）', m41Probe(loadRoleRunMutant([[m41AnchorFrom, m41AnchorTo]], 'role-host-evidence.js'))]);
+    mutants.push(['M42（盲测通道声明不强制）', m42Probe(loadRoleRunMutant([
+      [m42AnchorFrom, m42AnchorTo],
+      ['  if (testerChannels.length === 0) {', '  if (false) { // 变异点：一件通道都没装也照样出卡'],
+    ], 'role-host-evidence.js'))]);
+    mutants.push(['M43（测试位不核通道）', m43Probe(loadRoleRunMutant([[m43AnchorFrom, m43AnchorTo]], 'role-host-evidence.js'))]);
+    mutants.push(['M44（写手固定取第一个）', m44Probe(loadRoleRunMutant([[m44AnchorFrom, m44AnchorTo]], 'role-host-evidence.js'))]);
+    mutants.push(['M45（控制器不核厂商核实）', m45Probe(loadRoleRunMutant([[m45AnchorFrom, m45AnchorTo]], 'role-host-evidence.js'))]);
+    mutants.push(['M46（重包丢专用码）', m46Probe(loadRoleRunMutant([[m46AnchorFrom, m46AnchorTo]], 'role-run.js'))]);
 
     for (const [label, caught] of mutants) {
       assert.equal(caught, true, `${label} 必须被捕获`);
     }
-    console.log(`  R11-I4 + I4F 变异探针：${mutants.filter(([, caught]) => caught).length}/${mutants.length} 条全部被捕获（M20–M35）`);
+    console.log(`  R11-I4 / I4F / I4H 变异探针：${mutants.filter(([, caught]) => caught).length}/${mutants.length} 条全部被捕获（M20–M46）`);
   });
 
   // R11-I1：可信提案/适配器证据/实际回显的专项回归（独立文件，经此处注册进 npm test）。

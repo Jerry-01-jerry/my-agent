@@ -641,8 +641,8 @@ function checkPostFreezeNewEdges({
   candidateExtraCalls = 0,
 } = {}) {
   const tasks = Array.isArray(waveTasks) ? waveTasks.filter((t) => t && t.taskId) : [];
-  if (tasks.length <= 1) {
-    return { ok: true, hasConflict: false, conflicts: [], serialOrder: tasks, needsDeltaApproval: false };
+  if (tasks.length === 0) {
+    return { ok: true, hasConflict: false, conflicts: [], serialOrder: tasks, needsDeltaApproval: false, addedPaths: [] };
   }
 
   const conflicts = [];
@@ -662,16 +662,33 @@ function checkPostFreezeNewEdges({
     }
   }
 
-  if (conflicts.length === 0) {
-    return { ok: true, hasConflict: false, conflicts: [], serialOrder: tasks, needsDeltaApproval: false };
-  }
-
   const serialOrder = tasks.slice().sort(compareStableTaskOrder);
   const approvedSet = new Set(Array.isArray(approvedPaths) ? approvedPaths : []);
   const actualPaths = Array.isArray(candidateActualPaths)
     ? candidateActualPaths
     : tasks.flatMap((t) => (Array.isArray(t.writes) ? t.writes : []));
   const addedPaths = [...new Set(actualPaths.filter((p) => !approvedSet.has(p)))];
+
+  // R11-I5A ③：单任务波次也要复算——写后真实树出现批准外文件同样算新边，
+  // 宿主必须废差额并停下等老板，不能因为「只有一个任务」就直接放行。
+  if (conflicts.length === 0) {
+    // 没有实报路径（candidateActualPaths）时不能拿计划写集顶替——那是提案而不是真实树，
+    // 否则单任务波次每次都会被自己声明的写路径判成「新边」。
+    const realAdded = Array.isArray(candidateActualPaths) ? addedPaths : [];
+    if (realAdded.length === 0) {
+      return { ok: true, hasConflict: false, conflicts: [], serialOrder: tasks, needsDeltaApproval: false, addedPaths: [] };
+    }
+    return {
+      ok: false,
+      hasConflict: false,
+      discardParallelDiffs: false,
+      conflicts: [],
+      serialOrder,
+      needsDeltaApproval: true,
+      delta: { addedPaths: realAdded, addedContracts: [], addedCalls: 0, reasons: [] },
+      addedPaths: realAdded,
+    };
+  }
 
   const approvedContractIds = new Set((Array.isArray(approvedContracts) ? approvedContracts : []).map((c) => c.id));
   const addedContracts = (Array.isArray(afterContracts) ? afterContracts : [])
@@ -1565,10 +1582,19 @@ function createRoleSplitController({
     try {
       raw = provider({ spaceId, binding, modeState, tasks, goal });
     } catch (err) {
+      // R11-I4H ④：宿主证据源抛出的专用码（WRITER_TOOL_NOT_WRITABLE / TESTER_CHANNEL_MISSING /
+      // UNKNOWN_VENDOR …）不能在重包时丢掉——项目管理器和转发它的 IPC 要能读到原因。
+      const causeCode = err && typeof err.code === 'string' && err.code ? err.code : null;
+      const causeReason = err && typeof err.reason === 'string' && err.reason ? err.reason : null;
       return fail(
         'CLASSIFICATION_INCOMPLETE',
         `宿主可信提案证据读取失败：${err && err.message ? err.message : String(err)}`,
-        { reason: 'EVIDENCE_UNAVAILABLE' }
+        {
+          reason: 'EVIDENCE_UNAVAILABLE',
+          causeCode,
+          causeReason,
+          cause: causeCode ? { code: causeCode, reason: causeReason } : null,
+        }
       );
     }
     if (!isPlainRecord(raw) || !isPlainRecord(raw.evidence)) {
@@ -1629,6 +1655,8 @@ function createRoleSplitController({
         checkedAdapters: checked.checkedAdapters,
         verifiedAdapters: checked.verifiedAdapters,
         selected: Array.isArray(checked.selected) ? checked.selected : [],
+        // R11-I4G ②：目录（含 projectWrite / review 能力表）一并留下，批准侧才能核「写手位是不是写手工具」。
+        catalogs: Array.isArray(checked.catalogs) ? checked.catalogs : [],
       };
     }
 

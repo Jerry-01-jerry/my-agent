@@ -1115,10 +1115,14 @@ function makeVendorRegistry(entries) {
     if (!isRecord(raw)) return fail('INVALID_REGISTRY', '厂商条目必须是对象。');
     const id = normalizeVendorId(raw.id || raw.vendor);
     if (!id) return fail('INVALID_REGISTRY', '厂商条目必须写明 id。');
-    if (id === 'unknown') return fail('INVALID_REGISTRY', 'unknown 不能登记成厂商。');
+    // R11-I4H ①：uncertain 与 unknown 一样不能当厂商登记——未核实的家族没有资格参与选角。
+    if (id === 'unknown' || id === 'uncertain') return fail('INVALID_REGISTRY', `${id} 不能登记成厂商。`);
     if (registry.has(id)) return fail('DUPLICATE_VENDOR', `厂商重复登记：${id}`);
     const family = normalizeVendorId(raw.family || raw.modelFamily);
     if (!family) return fail('INVALID_REGISTRY', `厂商 ${id} 没有模型家族。`);
+    if (family === 'unknown' || family === 'uncertain') {
+      return fail('INVALID_REGISTRY', `厂商 ${id} 的模型家族未经核实（${family}），不能登记。`);
+    }
     const entry = {
       id,
       family,
@@ -1144,12 +1148,15 @@ function resolveVendor(registry, raw) {
   if (raw === null || raw === undefined || raw === '') return fail('UNKNOWN_VENDOR', '没有给出厂商。');
   const declared = isRecord(raw) ? raw : { vendor: raw };
   const key = normalizeVendorId(declared.vendor || declared.id || declared.vendorId);
-  if (!key || key === 'unknown') return fail('UNKNOWN_VENDOR', `厂商不明：${key || '(空)'}`);
+  if (!key || key === 'unknown' || key === 'uncertain') return fail('UNKNOWN_VENDOR', `厂商不明：${key || '(空)'}`);
   const id = registry.byAlias.get(key) || (registry.registry.has(key) ? key : null);
   if (!id) return fail('UNKNOWN_VENDOR', `厂商未登记：${key}`);
   const entry = registry.registry.get(id);
   if (!entry || entry.verified !== true || !entry.family) {
     return fail('UNKNOWN_VENDOR', `厂商 ${id} 的模型家族未经核实。`);
+  }
+  if (entry.family === 'unknown' || entry.family === 'uncertain') {
+    return fail('UNKNOWN_VENDOR', `厂商 ${id} 的模型家族未经核实（${entry.family}）。`);
   }
   const declaredFamily = normalizeVendorId(declared.modelFamily || declared.family);
   if (declaredFamily && declaredFamily !== entry.family && !entry.familyAliases.includes(declaredFamily)) {
@@ -1184,6 +1191,23 @@ function selectRoleVendors({ writers, testers, reviewers, contributors = [], reg
     }
   }
 
+  // R11-I4G ①：选角侧的自有 toolId 必须**规范化前**按原始字段校验，与实装侧同口径——
+  // 只有键真的不存在才算「没点名」；显式 undefined / 空串 / 纯空白 / 数字 / null 一律拒，
+  // 不能悄悄归一成缺省，否则「点位工具」与「没点名」在绑定层看起来一模一样。
+  const readPartyToolId = (party, roleId) => {
+    if (!Object.hasOwn(party, 'toolId')) return { ok: true, present: false, value: null };
+    const raw = party.toolId;
+    if (typeof raw !== 'string' || !raw.trim()) {
+      return fail('INVALID_PARTY', `${roleId} 的 toolId 必须是点了名的工具 ID；要按模型匹配请把该字段整个去掉。`, {
+        reason: 'PARTY_TOOL_ID_INVALID',
+        roleId,
+        toolIdType: raw === null ? 'null' : typeof raw,
+        toolIdValue: typeof raw === 'string' ? raw : null,
+      });
+    }
+    return { ok: true, present: true, value: raw.trim() };
+  };
+
   const resolved = { writers: [], testers: [], reviewers: [], contributors: [] };
   const roleIds = new Set();
   const resolveGroup = (name, list) => {
@@ -1193,17 +1217,22 @@ function selectRoleVendors({ writers, testers, reviewers, contributors = [], reg
       if (!roleId) return fail('MISSING_ROLE_ID', `${name} 的成员必须写明 roleId。`);
       if (roleIds.has(roleId)) return fail('DUPLICATE_ROLE', `角色重复登记：${roleId}`);
       roleIds.add(roleId);
+      const toolIdRead = readPartyToolId(party, roleId);
+      if (!toolIdRead.ok) return toolIdRead;
       const vendor = resolveVendor(resolvedRegistry, { ...party, roleId });
       if (!vendor.ok) return vendor;
-      resolved[name].push({
+      const partyOut = {
         roleId,
         vendor: vendor.vendor,
         family: vendor.family,
         toolShell: party.toolShell ? String(party.toolShell) : null,
-        // R11-I4F ③：选角规范化必须保留点名的工具。过去这里只留家族，绑定就退化成
-        // 「同一家族里随便哪个工具都算对上」，同家族点名 tool-A、实装选中 tool-B 也过。
-        toolId: typeof party.toolId === 'string' && party.toolId.trim() ? party.toolId.trim() : null,
-      });
+      };
+      // R11-I4F ③：选角规范化必须保留点名的工具。过去这里只留家族，绑定就退化成
+      // 「同一家族里随便哪个工具都算对上」，同家族点名 tool-A、实装选中 tool-B 也过。
+      // R11-I4G ①：规范化结果里**不能**写 toolId: null——那会被下一次校验当成「显式无效值」而自锁；
+      // 没点名就直接不带这个键（缺省 = 按模型匹配）。
+      if (toolIdRead.present) partyOut.toolId = toolIdRead.value;
+      resolved[name].push(partyOut);
     }
     return { ok: true };
   };
@@ -1221,15 +1250,13 @@ function selectRoleVendors({ writers, testers, reviewers, contributors = [], reg
     if (scope !== 'implementation' && scope !== 'tests') {
       return fail('CONTRIBUTOR_SCOPE_UNKNOWN', `${roleId} 必须写明 contributesTo（implementation / tests）。`);
     }
+    const toolIdRead = readPartyToolId(party, roleId);
+    if (!toolIdRead.ok) return toolIdRead;
     const vendor = resolveVendor(resolvedRegistry, { ...party, roleId });
     if (!vendor.ok) return vendor;
-    resolved.contributors.push({
-      roleId,
-      vendor: vendor.vendor,
-      family: vendor.family,
-      contributesTo: scope,
-      toolId: typeof party.toolId === 'string' && party.toolId.trim() ? party.toolId.trim() : null,
-    });
+    const contributorOut = { roleId, vendor: vendor.vendor, family: vendor.family, contributesTo: scope };
+    if (toolIdRead.present) contributorOut.toolId = toolIdRead.value;
+    resolved.contributors.push(contributorOut);
   }
 
   // 判定一律按**实际模型家族**：工具外壳、厂商名、自报家族都不能改变这一层。

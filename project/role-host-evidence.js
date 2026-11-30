@@ -128,6 +128,41 @@ const ROLE_GROUP_BY_CALL = Object.freeze({
   contributor: 'contributors',
 });
 
+// R11-I4H ①：厂商没核实就没有资格进任何角色候选池。目录里 family 写成 uncertain / unknown
+// 的（例如 Copilot：family uncertain、默认模型 auto、厂商策略对 auto 返回 vendorKnown:false），
+// 一律按未核实处理。
+const UNVERIFIED_VENDOR_FAMILIES = new Set(['uncertain', 'unknown']);
+// R11-I5A ⑦：目录里的模型也必须过厂商策略。之前只信 family 字符串，`model: 'auto'`
+// （resolveModelVendorPolicy 返回 vendorKnown:false）能被写成 openai 混进候选池。
+let resolveModelVendorPolicyFn = null;
+function modelVendorPolicy(model) {
+  if (!resolveModelVendorPolicyFn) {
+    try {
+      const workers = require('../workers');
+      resolveModelVendorPolicyFn = typeof workers.resolveModelVendorPolicy === 'function'
+        ? workers.resolveModelVendorPolicy
+        : null;
+    } catch (_) {
+      resolveModelVendorPolicyFn = null;
+    }
+  }
+  if (!resolveModelVendorPolicyFn) return { vendor: null, vendorKnown: true };
+  try {
+    return resolveModelVendorPolicyFn(model) || { vendor: null, vendorKnown: true };
+  } catch (_) {
+    return { vendor: null, vendorKnown: true };
+  }
+}
+// R11-I4H ②：盲测通道能力，由 role-admission 的适配器登记声明。
+const TESTER_CHANNEL_CAPABILITY = 'tester_text_channel';
+
+function isVerifiedVendorEntry(entry) {
+  const family = entry && typeof entry.family === 'string' ? entry.family.trim().toLowerCase() : '';
+  if (!family || UNVERIFIED_VENDOR_FAMILIES.has(family)) return false;
+  if (entry && entry.vendorUncertain === true) return false;
+  return true;
+}
+
 function isPlainRecord(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
@@ -389,16 +424,46 @@ function normalizeCatalogEntries(catalogs) {
     if (!toolId || !model || !family) {
       return fail('INVALID_ADAPTER_EVIDENCE', '适配器目录条目必须写明 toolId / model / family。', { toolId: toolId || null });
     }
-    if (seen.has(toolId)) return fail('INVALID_ADAPTER_EVIDENCE', `适配器目录重复登记：${toolId}`, { toolId });
+    // R11-I5A ⑦（P2-2）：每条目录模型都过一遍厂商策略，结论随条目一起保留。
+    // 但只有「自动选厂」（auto/fusion，厂商根本无法核实）才直接判未核实——旧目录里
+    // qoder-pro / glm-4.7-flash 这类别名写成字符串本身仍指向确定厂商，不能一刀切杀掉。
+    const policy = modelVendorPolicy(model);
+    const vendorUncertain = raw.vendorUncertain === true || policy.isAuto === true;
+    const vendorPolicy = {
+      vendor: policy.vendor || null,
+      vendorKnown: policy.vendorKnown !== false,
+      isAuto: policy.isAuto === true,
+    };
+    const capabilities = Array.isArray(raw.capabilities)
+      ? [...new Set(raw.capabilities.filter((cap) => typeof cap === 'string'))].sort()
+      : [];
+    if (seen.has(toolId)) {
+      // R11-I5A ⑦：同一件工具既在目录里、又作为盲测通道登记，是**同一件工具的两份证据**，
+      // 能力取并集即可；过去这里报「重复登记」，把通道工具直接顶掉。
+      const existing = out.find((entry) => entry.toolId === toolId);
+      if (!existing) return fail('INVALID_ADAPTER_EVIDENCE', `适配器目录重复登记：${toolId}`, { toolId });
+      if (existing.model !== model || existing.family !== family) {
+        return fail('INVALID_ADAPTER_EVIDENCE', `同一件工具登记了互相矛盾的目录证据：${toolId}`, {
+          toolId,
+          merged: { model: existing.model, family: existing.family },
+          incoming: { model, family },
+        });
+      }
+      existing.capabilities = [...new Set([...existing.capabilities, ...capabilities])].sort();
+      existing.vendorUncertain = existing.vendorUncertain === true || vendorUncertain;
+      existing.vendorPolicy = existing.vendorPolicy || vendorPolicy;
+      existing.kind = existing.kind || (typeof raw.kind === 'string' ? raw.kind : null);
+      continue;
+    }
     seen.add(toolId);
     out.push({
       toolId,
       kind: typeof raw.kind === 'string' ? raw.kind : null,
       model,
       family,
-      capabilities: Array.isArray(raw.capabilities)
-        ? [...new Set(raw.capabilities.filter((cap) => typeof cap === 'string'))].sort()
-        : [],
+      vendorUncertain,
+      vendorPolicy,
+      capabilities,
     });
   }
   return { ok: true, entries: out.sort((a, b) => a.toolId.localeCompare(b.toolId)) };
@@ -460,6 +525,49 @@ function bindSelectionToAdapterEvidence({ selection, adapterEvidence } = {}) {
   }
   const admitted = new Set(Object.keys(verified));
   const selected = Array.isArray(adapterEvidence.selected) ? adapterEvidence.selected : [];
+  // R11-I4G ② 控制器兜底：宿主万一递来一件「复核工具当写手」的选角，这里也必须拒。
+  // 目录条目带能力表（projectWrite / review）；查不到条目就不插手，交给下面的未绑定分支。
+  const catalogById = new Map();
+  const catalogInput = Array.isArray(adapterEvidence.catalogs) ? adapterEvidence.catalogs : [];
+  for (const raw of catalogInput) {
+    if (!isPlainRecord(raw) || typeof raw.toolId !== 'string') continue;
+    const capabilities = Array.isArray(raw.capabilities)
+      ? raw.capabilities.filter((cap) => typeof cap === 'string')
+      : [];
+    catalogById.set(raw.toolId.trim(), capabilities);
+  }
+  const assertRoleCapability = (group, roleId, toolId) => {
+    if (group !== 'writers' || !toolId || !catalogById.has(toolId)) return null;
+    const capabilities = catalogById.get(toolId);
+    if (capabilities.includes('projectWrite')) return null;
+    // 目录条目没声明任何能力 = 这份证据说不清它能干什么（老夹具/旧证据），不在这里替它下结论；
+    // 只要声明了能力（真实目录都会声明 projectWrite / review），写手位就必须有 projectWrite。
+    if (capabilities.length === 0) return null;
+    return fail(
+      'SELECTION_ROLE_CAPABILITY_MISSING',
+      `选角把 ${roleId} 摆在写手位，但 ${toolId} 没有写能力（能力：${capabilities.join('/') || '未声明'}），拒绝这个选角。`,
+      { reason: 'WRITER_TOOL_NOT_WRITABLE', roleId, group, toolId, capabilities }
+    );
+  };
+  // R11-I4H ② 控制器兜底：只要准入里出现了盲测通道工具，测试位就必须落在它上面；
+  // 一件通道都没装（合成夹具）时不在这里替它下结论，交给出卡侧记 testerChannelMissing。
+  const channelToolIds = new Set();
+  for (const [toolId, meta] of Object.entries(verified)) {
+    const capabilities = meta && Array.isArray(meta.capabilities) ? meta.capabilities : [];
+    if (capabilities.includes(TESTER_CHANNEL_CAPABILITY)) channelToolIds.add(toolId);
+  }
+  for (const [toolId, capabilities] of catalogById.entries()) {
+    if (capabilities.includes(TESTER_CHANNEL_CAPABILITY)) channelToolIds.add(toolId);
+  }
+  const assertTesterChannel = (group, roleId, toolId) => {
+    if (group !== 'testers' || channelToolIds.size === 0) return null;
+    if (channelToolIds.has(toolId)) return null;
+    return fail(
+      'SELECTION_ROLE_CAPABILITY_MISSING',
+      `选角把 ${roleId} 摆在测试位，但 ${toolId} 没有盲测通道能力（只认 tester_text_channel），拒绝这个选角。`,
+      { reason: 'TESTER_CHANNEL_MISSING', roleId, group, toolId, channelToolIds: [...channelToolIds].sort() }
+    );
+  };
   const bound = [];
   const missing = [];
   for (const group of ['writers', 'testers', 'reviewers', 'contributors']) {
@@ -467,6 +575,14 @@ function bindSelectionToAdapterEvidence({ selection, adapterEvidence } = {}) {
     for (const party of parties) {
       const roleId = party && typeof party.roleId === 'string' ? party.roleId : null;
       const family = party && typeof party.family === 'string' ? party.family : null;
+      // R11-I4H ① 控制器兜底：选角里带未核实厂商，一律拒批，不许进任何角色位。
+      if ((family && UNVERIFIED_VENDOR_FAMILIES.has(family.trim().toLowerCase())) || (party && party.vendorUncertain === true)) {
+        return fail(
+          'UNKNOWN_VENDOR',
+          `选角里 ${roleId || '(未署名)'} 的厂商未核实（家族：${family || '未声明'}），不能出现在分工里。`,
+          { reason: 'SELECTION_VENDOR_UNVERIFIED', roleId, group, family }
+        );
+      }
       const detail = selected.find((item) => item && item.roleId === roleId && item.group === group) || null;
       if (detail) {
         if (family && detail.family !== family) {
@@ -493,6 +609,10 @@ function bindSelectionToAdapterEvidence({ selection, adapterEvidence } = {}) {
             { reason: 'SELECTION_TOOL_NOT_ADMITTED', roleId, group, toolId: detail.toolId }
           );
         }
+        const capabilityFailure = assertRoleCapability(group, roleId, detail.toolId);
+        if (capabilityFailure) return capabilityFailure;
+        const testerFailure = assertTesterChannel(group, roleId, detail.toolId);
+        if (testerFailure) return testerFailure;
         bound.push({ roleId, group, toolId: detail.toolId, family: detail.family, model: detail.model ?? null });
         continue;
       }
@@ -501,6 +621,10 @@ function bindSelectionToAdapterEvidence({ selection, adapterEvidence } = {}) {
         missing.push({ roleId, group, toolId });
         continue;
       }
+      const fallbackCapabilityFailure = assertRoleCapability(group, roleId, toolId);
+      if (fallbackCapabilityFailure) return fallbackCapabilityFailure;
+      const fallbackTesterFailure = assertTesterChannel(group, roleId, toolId);
+      if (fallbackTesterFailure) return fallbackTesterFailure;
       bound.push({ roleId, group, toolId, family, model: null });
     }
   }
@@ -698,6 +822,9 @@ function verifyAdapterEvidence({
     checkedAdapters: verified.checkedAdapters,
     // R11-I4：把「每个选角成员落在哪个工具」的明细一并交出去，供 bindSelectionToAdapterEvidence 逐项比对。
     selected,
+    // R11-I4G ②：目录条目（含能力表）也要往下传，否则批准侧的「写手工具必须有写能力」兜底
+    // 看不到 projectWrite / review，只能干瞪眼。
+    catalogs: catalog.entries,
     adapterEvidenceFingerprint,
   };
 }
@@ -1163,6 +1290,22 @@ function readBaselineFiles(root) {
  * 采不全（缺注册表/缺三种家族/没有可用工具）就返回 ok:false 的**证据缺失**，
  * 让控制器在批准侧按 SELECTION_ADAPTER_UNBOUND 拒，而不是编一份空证据糊过去。
  */
+// R11-I5A ⑦：通道工具与目录条目可能是同一件工具——合并成一条（能力取并集），
+// 不要造出两条同 ID 的目录证据让批准侧复验判「重复登记」。
+function mergeChannelCatalogs(catalogs, channels) {
+  const base = Array.isArray(catalogs) ? catalogs.map((entry) => ({ ...entry })) : [];
+  for (const channel of Array.isArray(channels) ? channels : []) {
+    const hit = base.find((entry) => entry && entry.toolId === channel.toolId);
+    if (!hit) {
+      base.push({ ...channel });
+      continue;
+    }
+    hit.capabilities = [...new Set([...(hit.capabilities || []), ...(channel.capabilities || [])])].sort();
+    if (hit.vendorUncertain === true) hit.vendorUncertain = true;
+  }
+  return base;
+}
+
 function buildRoleVendorEvidence({ registry, installedAdapters, requiredAdapters = [], catalogs = [], descriptors = [] } = {}) {
   const catalog = normalizeCatalogEntries(catalogs);
   if (!catalog.ok) return catalog;
@@ -1174,16 +1317,121 @@ function buildRoleVendorEvidence({ registry, installedAdapters, requiredAdapters
       admittedToolIds,
     });
   }
-  const byFamily = new Map();
-  for (const entry of usable) if (!byFamily.has(entry.family)) byFamily.set(entry.family, entry);
-  const families = [...byFamily.keys()].sort();
-  if (families.length < 3) {
-    return fail('SELECTION_ADAPTER_UNBOUND', `可选家族只有 ${families.length} 个，凑不齐写手/测试员/复核员的异厂要求。`, {
-      reason: 'SELECTION_ADAPTER_FAMILIES_INSUFFICIENT',
-      families,
+  // R11-I4G ②：按**角色能力**选人，不按位置填。
+  // 目录里写手条目带 projectWrite、复核条目带 review（workers/index.js:637–662）；
+  // 以前这里只按家族排序取前三，结果会把 cli-reviewer:kiro 当写手发出去，派下去一定跑不动。
+  const byTool = (left, right) => (left.family === right.family
+    ? left.toolId.localeCompare(right.toolId)
+    : left.family.localeCompare(right.family));
+  const sorted = [...usable].sort(byTool);
+  const canWrite = (entry) => entry.capabilities.includes('projectWrite');
+  const canReview = (entry) => entry.capabilities.includes('review');
+  // R11-I4H ①：未核实厂商（uncertain / unknown / vendorUncertain）不进任何候选池。
+  // 以前这里只看能力表和家族字符串，Copilot（family uncertain）就能被摆上复核位并拿到认领。
+  const verifiedOnly = sorted.filter(isVerifiedVendorEntry);
+  const writable = verifiedOnly.filter(canWrite);
+  const reviewable = verifiedOnly.filter(canReview);
+  const refusedVendors = sorted.filter((entry) => !isVerifiedVendorEntry(entry))
+    .map((entry) => ({ toolId: entry.toolId, family: entry.family }));
+  if (writable.length === 0) {
+    return fail('SELECTION_ROLE_CAPABILITY_MISSING', '宿主没有任何具备写能力的已装工具，拒绝出卡：这样的选角派下去写手一定跑不动。', {
+      reason: 'WRITER_TOOL_NOT_WRITABLE',
+      role: 'writers',
+      admittedToolIds,
+      refusedVendors,
+      catalog: sorted.map((entry) => ({ toolId: entry.toolId, family: entry.family, capabilities: entry.capabilities })),
     });
   }
-  const picks = families.slice(0, 3).map((family) => byFamily.get(family));
+  if (reviewable.length === 0) {
+    return fail('SELECTION_ROLE_CAPABILITY_MISSING', '宿主没有任何具备复核能力的、厂商已核实的已装工具，拒绝出卡。', {
+      reason: 'REVIEW_TOOL_NOT_AVAILABLE',
+      role: 'reviewers',
+      admittedToolIds,
+      refusedVendors,
+      catalog: sorted.map((entry) => ({ toolId: entry.toolId, family: entry.family, capabilities: entry.capabilities })),
+    });
+  }
+
+  // R11-I4H ②：测试位必须有盲测通道。通道来自准入登记里带 tester_text_channel 的适配器；
+  // 声明了要求却一件都没装 → 直接拒出卡（TESTER_CHANNEL_MISSING）。
+  const admittedEntries = isPlainRecord(installedAdapters) ? Object.entries(installedAdapters) : [];
+  const channelCandidates = admittedEntries
+    .filter(([, meta]) => isPlainRecord(meta)
+      && Array.isArray(meta.capabilities)
+      && meta.capabilities.includes(TESTER_CHANNEL_CAPABILITY))
+    .map(([toolId, meta]) => {
+      const model = typeof meta.model === 'string' && meta.model.trim() ? meta.model.trim() : toolId;
+      const family = typeof meta.family === 'string' && meta.family.trim() ? meta.family.trim().toLowerCase() : 'host';
+      const policy = modelVendorPolicy(model);
+      return {
+        toolId,
+        kind: 'tester',
+        model,
+        family,
+        // auto/fusion 这类「让模型自己挑厂」的通道一律不入池：它的家族是自报的。
+        vendorUncertain: meta.vendorUncertain === true || policy.isAuto === true,
+        vendorPolicy: {
+          vendor: policy.vendor || null,
+          vendorKnown: policy.vendorKnown !== false,
+          isAuto: policy.isAuto === true,
+        },
+        capabilities: [TESTER_CHANNEL_CAPABILITY],
+      };
+    });
+  // R11-I5A ⑦：通道工具的模型也要过厂商策略（auto / uncertain 一律不入池）。
+  const testerChannels = channelCandidates.filter((entry) => entry.vendorUncertain !== true);
+  const refusedChannels = channelCandidates
+    .filter((entry) => entry.vendorUncertain === true)
+    .map((entry) => ({ toolId: entry.toolId, family: entry.family }));
+  // R11-I5A ⑥：测试位**无条件**必须是登记了 tester_text_channel 的工具——不再「声明才强制」，
+  // 也不再从复核池回退。一件通道都没有就不出卡。
+  if (testerChannels.length === 0) {
+    return fail(
+      'SELECTION_ROLE_CAPABILITY_MISSING',
+      '没有任何已装适配器登记 tester_text_channel（或登记的通道工具厂商未核实），测试位无私有盲测通道，拒绝出卡。',
+      {
+        reason: 'TESTER_CHANNEL_MISSING',
+        role: 'testers',
+        testerChannelMissing: true,
+        admittedToolIds,
+        requiredAdapters,
+        refusedChannels,
+      }
+    );
+  }
+
+  // R11-I4H ③：不再固定 writable[0]。枚举「写手 × 测试 × 复核」三方异厂、互不重复工具的组合，
+  // 取排序后的第一个可行解——固定首个写手时，可写 A/B + 可复核 A/C 会误报凑不齐。
+  const testerPool = testerChannels;
+  let combo = null;
+  for (const writerPick of writable) {
+    for (const testerPick of testerPool) {
+      for (const reviewerPick of reviewable) {
+        const tools = new Set([writerPick.toolId, testerPick.toolId, reviewerPick.toolId]);
+        const families = new Set([writerPick.family, testerPick.family, reviewerPick.family]);
+        if (tools.size < 3 || families.size < 3) continue;
+        combo = { writerPick, testerPick, reviewerPick };
+        break;
+      }
+      if (combo) break;
+    }
+    if (combo) break;
+  }
+  if (!combo) {
+    const families = [...new Set(verifiedOnly.map((entry) => entry.family))].sort();
+    return fail('SELECTION_ADAPTER_UNBOUND', `已核实的工具只覆盖 ${families.length} 个家族，凑不齐写手/测试员/复核员的异厂要求。`, {
+      reason: 'SELECTION_ADAPTER_FAMILIES_INSUFFICIENT',
+      families,
+      refusedVendors,
+      roleCapabilities: {
+        writers: writable.map((e) => e.toolId),
+        testers: testerPool.map((e) => e.toolId),
+        reviewers: reviewable.map((e) => e.toolId),
+      },
+    });
+  }
+  const { writerPick, testerPick, reviewerPick } = combo;
+  const picks = [writerPick, testerPick, reviewerPick];
   const registryEntries = picks.map((entry) => ({ id: entry.family, family: entry.family, aliases: [entry.model] }));
   const member = (roleId, entry, contributesTo = null) => {
     const party = { roleId, vendor: entry.model, family: entry.family, toolId: entry.toolId, model: entry.model };
@@ -1205,9 +1453,23 @@ function buildRoleVendorEvidence({ registry, installedAdapters, requiredAdapters
   return {
     ok: true,
     vendorSelection: { selection, registryEntries },
-    adapterEvidence: { registry, installedAdapters, requiredAdapters, catalogs, modelSelection },
+    // 复验时目录里必须能查到测试通道条目，否则 verifyAdapterEvidence 会把测试员判成未安装。
+    adapterEvidence: {
+      registry,
+      installedAdapters,
+      requiredAdapters,
+      catalogs: mergeChannelCatalogs(catalogs, testerChannels),
+      modelSelection,
+    },
+    testerChannels: testerChannels.map((entry) => entry.toolId),
+    testerChannelMissing: testerChannels.length === 0,
+    refusedVendors,
     toolIds: picks.map((entry) => entry.toolId),
-    families,
+    families: [...new Set(picks.map((entry) => entry.family))].sort(),
+    roleCapabilities: {
+      writers: writable.map((entry) => entry.toolId),
+      reviewers: reviewable.map((entry) => entry.toolId),
+    },
     descriptorCount: Array.isArray(descriptors) ? descriptors.length : 0,
   };
 }

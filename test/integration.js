@@ -4452,6 +4452,16 @@ app.whenReady().then(async () => {
         acceptanceFingerprint: fp,
       };
     }
+    // R11-I5A ⑥：测试位无条件要求 tester_text_channel（不再「声明才强制」，也不再从复核池
+    // 回退）。夹具只补这一件登记了通道能力的工具，别的一概不动，卡面期望值保持原样。
+    const testerToolId = 'role-test-adapter';
+    const testerFp = roleAdm.computeAdapterFingerprint({
+      toolId: testerToolId,
+      toolVersion: '1.0.0',
+      capabilities: [roleAdm.ADAPTER_CAPABILITIES.TESTER_TEXT_CHANNEL],
+      binaryDigest: `bin-${testerToolId}`,
+    });
+
     const registryPath = path.join(admDir, 'adapter-registry.json');
     fs.writeFileSync(registryPath, JSON.stringify({
       schemaVersion: 1,
@@ -4463,6 +4473,12 @@ app.whenReady().then(async () => {
           enabled: true,
         },
         ...vendorAdapters,
+        [testerToolId]: {
+          toolVersion: '1.0.0',
+          capabilities: [roleAdm.ADAPTER_CAPABILITIES.TESTER_TEXT_CHANNEL],
+          acceptanceFingerprint: testerFp,
+          enabled: true,
+        },
       },
     }), 'utf8');
 
@@ -4495,6 +4511,13 @@ app.whenReady().then(async () => {
             acceptanceFingerprint: cliFp,
           },
           ...vendorInstalled,
+          [testerToolId]: {
+            installed: true,
+            toolId: testerToolId,
+            toolVersion: '1.0.0',
+            capabilities: [roleAdm.ADAPTER_CAPABILITIES.TESTER_TEXT_CHANNEL],
+            acceptanceFingerprint: testerFp,
+          },
         },
         requiredAdapters: [
           { toolId: 'codex-cli', requiredCapability: roleAdm.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE },
@@ -4502,6 +4525,7 @@ app.whenReady().then(async () => {
             toolId: tool.toolId,
             requiredCapability: roleAdm.ADAPTER_CAPABILITIES.CLI_FREEZE_RECOMPUTE,
           })),
+          { toolId: testerToolId, requiredCapability: roleAdm.ADAPTER_CAPABILITIES.TESTER_TEXT_CHANNEL },
         ],
       });
       assert.strictEqual(pmA.getRoleSplitState().enabled, true);
@@ -5061,6 +5085,120 @@ app.whenReady().then(async () => {
       assert.strictEqual(unsupUnlock.code, roleInt.BLOCKER.JOURNAL_VERSION_UNSUPPORTED);
       assert.deepStrictEqual(fs.readFileSync(coordEntry.journalPath), bytesBeforeUnsup);
 
+      // 6f) R11-I5A ①③④：批准之后不经任何人工注入，正式路径自己把受控写手拉起来，
+      // 每波写后按真实树复算，冻结后再走 D 私有盲测。B 群是干净项目，单独跑这一条。
+      const pmB = spacesManager.getRuntime(spB.spaceId).leader.projectManager;
+      const i5aApprove = (proposal, requestId) => pmB.approveRoleSplitPlan({
+        planId: proposal.card.planId,
+        revision: proposal.card.revision,
+        expectedModeRevision: proposal.card.modeRevision,
+        maxCalls: proposal.card.budget.maxCalls,
+        requestId,
+      });
+
+      // 没有任何受控写手传输时如实失败，绝不静默跳过写手。
+      const noTransportPropose = pmB.proposeRoleSplit({
+        goal: 'I5A 无写手传输',
+        tasks: [{ taskId: 'w0', writes: ['a.js'] }],
+        requestId: 'g2-i5a-propose-0',
+      });
+      assert.strictEqual(noTransportPropose.ok, true, JSON.stringify(noTransportPropose));
+      assert.strictEqual(noTransportPropose.card.vendorSelection.testers[0].toolId, testerToolId,
+        '测试位必须是无条件登记 tester_text_channel 的那件工具');
+      const noTransportApprove = i5aApprove(noTransportPropose, 'g2-i5a-approve-0');
+      assert.strictEqual(noTransportApprove.ok, true, JSON.stringify(noTransportApprove));
+      assert.strictEqual(noTransportApprove.dispatch.started, true, '批准后必须由正式路径起调度');
+      await waitUntil(() => pmB.getRoleSplitRunState(noTransportApprove.claimId)?.settled === true);
+      const noTransportRun = pmB.getRoleSplitRunState(noTransportApprove.claimId);
+      assert.strictEqual(noTransportRun.status, 'failed', JSON.stringify(noTransportRun));
+      assert.strictEqual(noTransportRun.code, 'WRITER_TOOL_NOT_WRITABLE');
+      assert.strictEqual(noTransportRun.reason, 'WRITER_TRANSPORT_UNAVAILABLE');
+
+      // 装上测试替身传输层 + 盲测驱动：同一份生产代码继续跑。
+      const i5aCalls = [];
+      global.__TEST_ROLE_SPLIT_WRITER_TRANSPORT__ = async ({ call, phase, request }) => {
+        i5aCalls.push({ call, phase, toolId: request.toolId, sandboxDir: request.sandboxDir });
+        return {
+          ok: true,
+          meta: {
+            callId: call.callId,
+            sessionId: call.sessionId,
+            stageId: call.stageId,
+            treeHash: call.treeHash,
+            model: call.model,
+            toolId: call.toolId,
+            family: call.family,
+          },
+          response: { edits: [{ path: 'a.js', content: 'module.exports = "i5a-written";\n' }] },
+        };
+      };
+      global.__TEST_ROLE_SPLIT_BLIND_TEST__ = async ({ tester, waves }) => ({
+        ok: true,
+        channel: 'tester_text_channel',
+        toolId: tester.toolId,
+        waves: Array.isArray(waves) ? waves.length : 0,
+        passed: true,
+      });
+
+      const i5aPropose = pmB.proposeRoleSplit({
+        goal: 'I5A 生产执行链路',
+        tasks: [{ taskId: 'w1', writes: ['a.js'] }],
+        requestId: 'g2-i5a-propose-1',
+      });
+      assert.strictEqual(i5aPropose.ok, true, JSON.stringify(i5aPropose));
+      const i5aApproveRes = i5aApprove(i5aPropose, 'g2-i5a-approve-1');
+      assert.strictEqual(i5aApproveRes.ok, true, JSON.stringify(i5aApproveRes));
+      assert.strictEqual(i5aApproveRes.dispatch.started, true);
+      await waitUntil(() => pmB.getRoleSplitRunState(i5aApproveRes.claimId)?.settled === true);
+      const i5aRun = pmB.getRoleSplitRunState(i5aApproveRes.claimId);
+      assert.strictEqual(i5aRun.status, 'writers-done', JSON.stringify(i5aRun));
+      assert.strictEqual(i5aRun.code, null, JSON.stringify(i5aRun));
+      assert.deepStrictEqual(i5aRun.waves, [['w1']]);
+      assert.strictEqual(i5aRun.blindTest.channel, 'tester_text_channel');
+      assert.strictEqual(i5aRun.blindTest.toolId, testerToolId);
+      assert.strictEqual(i5aRun.blindTest.passed, true);
+      assert.strictEqual(i5aCalls.length, 1, '一件任务只许调一次写手');
+      assert.strictEqual(i5aCalls[0].phase, 'writer');
+      assert.strictEqual(i5aCalls[0].call.toolId, i5aPropose.card.vendorSelection.writers[0].toolId);
+      assert.ok(i5aCalls[0].call.treeHash && i5aCalls[0].call.treeHash.length === 64, '回显必须带私有副本树哈希');
+      assert.notStrictEqual(i5aCalls[0].sandboxDir, projB, '写手只能写 C2 私有副本，不能直接写老板项目');
+      assert.strictEqual(fs.readFileSync(path.join(i5aCalls[0].sandboxDir, 'a.js'), 'utf8'), 'module.exports = "i5a-written";\n');
+      assert.strictEqual(fs.readFileSync(path.join(projB, 'a.js'), 'utf8'), 'module.exports = "b-a";\n',
+        'D 私有盲测之前老板项目一个字节都不许动');
+      assert.ok(i5aRun.attribution === null && i5aRun.deltaCard === null, '干净一波不该产生差额卡或归因');
+
+      // 6g) R11-I5A ⑥⑦（P3-1）：抽掉唯一一件通道工具后，出卡必须直接拒，
+      // 且原因一路带到项目管理器返回值（真入口，不是替身控制器）。
+      const baseAdmission = global.__TEST_ROLE_SPLIT_ADMISSION__;
+      const registryBytesBackup = fs.readFileSync(registryPath, 'utf8');
+      const registryDoc = JSON.parse(registryBytesBackup);
+      delete registryDoc.adapters[testerToolId];
+      fs.writeFileSync(registryPath, JSON.stringify(registryDoc, null, 2), 'utf8');
+      global.__TEST_ROLE_SPLIT_ADMISSION__ = () => {
+        const cfg = baseAdmission();
+        const installed = { ...cfg.installedAdapters };
+        delete installed[testerToolId];
+        return {
+          ...cfg,
+          installedAdapters: installed,
+          requiredAdapters: cfg.requiredAdapters.filter((item) => item.toolId !== testerToolId),
+        };
+      };
+      const noChannelPropose = pmB.proposeRoleSplit({
+        goal: 'I5A 没有盲测通道',
+        tasks: [{ taskId: 'n1', writes: ['a.js'] }],
+        requestId: 'g2-i5a-nochannel',
+      });
+      assert.strictEqual(noChannelPropose.ok, false, JSON.stringify(noChannelPropose));
+      assert.strictEqual(noChannelPropose.code, 'CLASSIFICATION_INCOMPLETE', JSON.stringify(noChannelPropose));
+      assert.strictEqual(noChannelPropose.causeCode, 'SELECTION_ROLE_CAPABILITY_MISSING', JSON.stringify(noChannelPropose));
+      assert.strictEqual(noChannelPropose.causeReason, 'TESTER_CHANNEL_MISSING', JSON.stringify(noChannelPropose));
+      assert.strictEqual(pmB.getRoleSplitState().pendingPlanCard, null, '没有通道时一张卡都不许出');
+      globals_restore: {
+        fs.writeFileSync(registryPath, registryBytesBackup, 'utf8');
+        global.__TEST_ROLE_SPLIT_ADMISSION__ = baseAdmission;
+      }
+
       // 8) 适配器版本变化与报告篡改立即拒派
       liveCliVersion = '2.2.0';
       const verMismatch = await lwc.executeJavaScript(`window.leaderApi.roleSplitPropose(${JSON.stringify({
@@ -5080,6 +5218,8 @@ app.whenReady().then(async () => {
       delete global.__TEST_SPACE_AUTONOMY_V2__;
       delete global.__TEST_ROLE_SPLIT_ADMISSION__;
       delete global.__TEST_ROLE_SPLIT_APPLY__;
+      delete global.__TEST_ROLE_SPLIT_WRITER_TRANSPORT__;
+      delete global.__TEST_ROLE_SPLIT_BLIND_TEST__;
       for (const spId of [spA?.spaceId, spB?.spaceId].filter(Boolean)) {
         try { spacesManager.getRuntime(spId)?.leader?.closeMemberStores?.(); } catch (_) {}
       }

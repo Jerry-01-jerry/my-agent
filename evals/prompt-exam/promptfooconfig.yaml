@@ -1,0 +1,10 @@
+description: my-agent prompt exam
+sharing: false
+prompts:
+  - '{{wire}}'
+providers:
+  - id: 'exec: node ./bin/candidate.cjs codex'
+    label: codex
+  - id: 'exec: node ./bin/candidate.cjs dsh'
+    label: dsh
+tests: file://./cases.yaml

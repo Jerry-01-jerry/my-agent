@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "promptfooVersion": "0.126.0",
+  "candidates": [
+    {
+      "label": "codex",
+      "vendor": "openai",
+      "family": "openai",
+      "adapter": "codex",
+      "cliPath": "/Users/a1/.npm-global/bin/codex",
+      "cliVersion": "0.171.0",
+      "model": "gpt-6.2-sol",
+      "tier": "medium",
+      "readOnly": true,
+      "inputTransport": "stdin",
+      "outputFormat": "jsonl",
+      "timeoutMs": 90000,
+      "maxInputBytes": 262144,
+      "maxOutputBytes": 262144
+    },
+    {
+      "label": "dsh",
+      "vendor": "deepseek",
+      "family": "deepseek",
+      "adapter": "dsh",
+      "cliPath": "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh",
+      "cliVersion": "0.2.2-rc.5",
+      "model": "deepseek-v4.1-flash",
+      "tier": "high",
+      "readOnly": true,
+      "inputTransport": "stdin",
+      "outputFormat": "jsonl",
+      "timeoutMs": 90000,
+      "maxInputBytes": 262144,
+      "maxOutputBytes": 262144
+    }
+  ]
+}

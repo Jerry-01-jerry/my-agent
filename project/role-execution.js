@@ -114,7 +114,25 @@ function createExecutionEchoInvoker({ registry, invoke, adapterId = null, requir
  * 分工执行主流程。每一步都返回可审计的 stage 结果，失败时带上阶段名，宿主据此决定
  * 「要不要差额卡 / 要不要重排 / 要不要交老板」。
  */
-async function runRoleSplitExecution({
+async function runRoleSplitExecution(options = {}) {
+  const attribute = options && typeof options.attribute === 'function' ? options.attribute : null;
+  const result = await executeRoleSplitRun(options);
+  if (!result || result.ok !== false || !attribute) return result;
+  // R11-I5A ⑤：任何阶段失败都要过 E 归因（同一份归因器，不分工位），归因结果随失败一起上报。
+  let attribution = null;
+  try {
+    attribution = await attribute(result);
+  } catch (err) {
+    attribution = {
+      ok: false,
+      code: 'ATTRIBUTION_FAILED',
+      detail: `归因器抛错：${(err && err.message) || String(err)}`,
+    };
+  }
+  return { ...result, attribution };
+}
+
+async function executeRoleSplitRun({
   controller,
   planId,
   revision,
@@ -136,6 +154,12 @@ async function runRoleSplitExecution({
   freeze = null,
   release = null,
   onEvent = () => {},
+  // R11-I5A ③：每波结束（含单任务波）宿主用写后真实树复算 C1 新边的钩子。
+  afterWave = null,
+  // R11-I5A ④：冻结复算 C2 之后的 D 私有盲测。
+  blindTest = null,
+  // R11-I5A ③：检出新边时把差额卡暂存下来（返回 deltaCardId），再停下等老板。
+  stageConflict = null,
 } = {}) {
   const events = [];
   const emit = (event) => {
@@ -233,8 +257,13 @@ async function runRoleSplitExecution({
       };
     }
 
-    // 4) 同波多任务：冻结后按真实生成/修改的文件复算新边。
-    if (waveTasks.length > 1) {
+    // 4) R11-I5A ③：每一波（**含单任务波**）都按写手写后的真实文件复算新边。
+    //    过去这里只对多任务波做，单任务波直接跳过，等于单任务波从不复算。
+    const waveActualPaths = settled.flatMap((item) => {
+      const actual = item && item.result && item.result.actualPaths;
+      return Array.isArray(actual) ? actual : [];
+    });
+    if (waveTasks.length > 0) {
       const edges = checkPostFreezeNewEdges({
         waveTasks,
         baselineGraph: dependencyGraph,
@@ -245,10 +274,68 @@ async function runRoleSplitExecution({
         approvedContracts: approvedContracts || beforeContracts,
         currentPlan,
         remainingCalls,
-        candidateActualPaths,
+        candidateActualPaths: waveActualPaths.length > 0 ? waveActualPaths : candidateActualPaths,
         candidateExtraCalls,
       });
+      if (edges.ok && typeof afterWave === 'function') {
+        const hostCheck = await afterWave({
+          waveIndex,
+          stage: 'freeze-conflict',
+          tasks: waveTasks,
+          results: settled,
+          actualPaths: waveActualPaths,
+        });
+        if (!hostCheck || hostCheck.ok !== true) {
+          const failedWave = hostCheck || {};
+          let deltaCard = null;
+          if (failedWave.needsDeltaApproval && typeof stageConflict === 'function') {
+            try {
+              deltaCard = await stageConflict({
+                waveIndex,
+                conflicts: failedWave.conflicts || [],
+                serialOrder: failedWave.serialOrder || [],
+                delta: failedWave.delta || null,
+                actualPaths: waveActualPaths,
+              });
+            } catch (err) {
+              deltaCard = { ok: false, detail: (err && err.message) || String(err) };
+            }
+          }
+          emit({ type: 'freeze-conflict', waveIndex, conflicts: failedWave.conflicts || [] });
+          blockedWaves.push({ waveIndex, conflicts: failedWave.conflicts || [] });
+          return {
+            ok: false,
+            code: failedWave.code || (failedWave.needsDeltaApproval ? 'DELTA_APPROVAL_REQUIRED' : 'FREEZE_CONFLICT'),
+            error: failedWave.code || (failedWave.needsDeltaApproval ? 'DELTA_APPROVAL_REQUIRED' : 'FREEZE_CONFLICT'),
+            detail: failedWave.detail || '宿主写后复算拒绝这一波的实际差异，本轮中止（不冻结、不发布）。',
+            stage: 'freeze-conflict',
+            started: true,
+            waveIndex,
+            conflicts: failedWave.conflicts || [],
+            serialOrder: failedWave.serialOrder || [],
+            delta: failedWave.delta || null,
+            deltaCard: deltaCard || null,
+            discardParallelDiffs: failedWave.discardParallelDiffs === true,
+            writerResults,
+            events,
+          };
+        }
+      }
       if (!edges.ok) {
+        let deltaCard = null;
+        if (edges.needsDeltaApproval && typeof stageConflict === 'function') {
+          try {
+            deltaCard = await stageConflict({
+              waveIndex,
+              conflicts: edges.conflicts || [],
+              serialOrder: edges.serialOrder || [],
+              delta: edges.delta || null,
+              actualPaths: waveActualPaths,
+            });
+          } catch (err) {
+            deltaCard = { ok: false, detail: (err && err.message) || String(err) };
+          }
+        }
         emit({ type: 'freeze-conflict', waveIndex, conflicts: edges.conflicts || [] });
         blockedWaves.push({ waveIndex, conflicts: edges.conflicts || [] });
         return {
@@ -264,6 +351,7 @@ async function runRoleSplitExecution({
           conflicts: edges.conflicts || [],
           serialOrder: edges.serialOrder || [],
           delta: edges.delta || null,
+          deltaCard: deltaCard || null,
           discardParallelDiffs: edges.discardParallelDiffs === true,
           writerResults,
           events,
@@ -302,6 +390,25 @@ async function runRoleSplitExecution({
         stage: 'scope',
         started: true,
         scope,
+        writerResults,
+        events,
+      };
+    }
+  }
+
+  // 5b) R11-I5A ④：冻结复算 C2 之后跑 D 私有盲测（只经 tester_text_channel 派）。
+  let blind = null;
+  if (typeof blindTest === 'function') {
+    blind = await blindTest({ waves: plannedWaves, writerResults, scope });
+    if (!blind || blind.ok !== true) {
+      return {
+        ok: false,
+        code: (blind && (blind.code || blind.error)) || 'TESTER_CHANNEL_MISSING',
+        error: (blind && (blind.code || blind.error)) || 'TESTER_CHANNEL_MISSING',
+        detail: (blind && blind.detail) || 'D 私有盲测未通过，本轮中止。',
+        stage: 'blind',
+        started: true,
+        blindTest: blind || null,
         writerResults,
         events,
       };
@@ -355,6 +462,7 @@ async function runRoleSplitExecution({
     waves: plannedWaves.map((wave) => wave.map((task) => task.taskId)),
     writerResults,
     scope,
+    blindTest: blind,
     expectedSteps,
     releaseEvidence,
     events,

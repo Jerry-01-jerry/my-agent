@@ -49,6 +49,9 @@ const { createMemberDispatch, createDispatchQuestions, planRecovery, revisePendi
 const { createRoleSplitController } = require('./role-run');
 const { buildHostProposalEvidence, buildRoleVendorEvidence, readBaselineFiles } = require('./role-host-evidence');
 const { readAdapterRegistry } = require('./role-admission');
+const roleExecution = require('./role-execution');
+const roleScope = require('./role-scope');
+const roleDeps = require('./role-dependencies');
 const { actionRoles, canonicalize, openMemberEventStore, parseIJson } = require('./member-events');
 const { autonomyActionRoles, openAutonomyEventStore, readAutonomyEvents, selectRunEventVersion } = require('./autonomy-events');
 const {
@@ -3224,6 +3227,9 @@ function createProjectManager(deps = {}) {
       if (!vendor.ok) {
         const err = new Error(vendor.detail || vendor.code || '宿主无法采集选角与适配器证据');
         err.code = vendor.code;
+        // R11-I5A ⑦（P3-1）：具体原因（WRITER_TOOL_NOT_WRITABLE / TESTER_CHANNEL_MISSING …）
+        // 必须一路带到项目管理器返回值上，否则上层只能看到大类码。
+        err.reason = vendor.reason || vendor.detail || null;
         throw err;
       }
       return {
@@ -10423,6 +10429,595 @@ function createProjectManager(deps = {}) {
     return { ok: true };
   }
 
+
+  // ══════════════════════════════════════════════════════════════════════════
+  // R11-I5A：生产执行入口·前半（批准 → 写完 + 盲测）
+  // 链路：approvePlan 成功（拿到 claimId）→ C2 私有副本 + 租约 → 经适配器启动受控写手
+  //（每次调用走 createExecutionEchoInvoker）→ 每波写后真实树复算 C1 新边（含单任务波，
+  // 冲突则暂存差额卡并停下）→ 冻结复算 C2 → D 私有盲测（只经 tester_text_channel）→
+  // 失败过 E 归因。发布（F/合并卡）不在本行范围内。
+  // ══════════════════════════════════════════════════════════════════════════
+  const ROLE_SPLIT_RUN_VERSION = 'r11-i5a.1';
+  const roleSplitRuns = new Map(); // claimId -> 运行台账（宿主自己记，渲染端只读）
+
+  function roleSplitRunBaseDir() {
+    return autonomyDataDir || deps.memberDataDir || path.join(backupBaseDir, 'role-split');
+  }
+
+  // 写手传输层：注入的只是**传输**（模型/CLI 那一步），宿主的私有副本、租约、回显凭证、
+  // 写前拦截、写后复算都在这里（生产代码）完成。
+  function roleSplitWriterTransport() {
+    if (deps && typeof deps.roleSplitWriterTransport === 'function') return deps.roleSplitWriterTransport;
+    if (typeof global.__TEST_ROLE_SPLIT_WRITER_TRANSPORT__ === 'function') {
+      return global.__TEST_ROLE_SPLIT_WRITER_TRANSPORT__;
+    }
+    return null;
+  }
+
+  function roleSplitBlindTestDriver() {
+    if (deps && typeof deps.roleSplitBlindTest === 'function') return deps.roleSplitBlindTest;
+    if (typeof global.__TEST_ROLE_SPLIT_BLIND_TEST__ === 'function') return global.__TEST_ROLE_SPLIT_BLIND_TEST__;
+    return null;
+  }
+
+  function safeRoleSplitSegment(raw) {
+    const text = typeof raw === 'string' ? raw : String(raw === undefined ? '' : raw);
+    const cleaned = text.replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^\.+/, '_').slice(0, 64);
+    return cleaned || 'item';
+  }
+
+  // C2 私有副本：只复制项目树，不带 .git / node_modules / 宿主私有目录，也不跟随符号链接。
+  function copyRoleSplitProjectTree(srcRoot, dstRoot) {
+    fs.mkdirSync(dstRoot, { recursive: true, mode: 0o700 });
+    fs.cpSync(srcRoot, dstRoot, {
+      recursive: true,
+      force: true,
+      dereference: false,
+      filter: (src) => {
+        const rel = path.relative(srcRoot, src);
+        if (!rel) return true;
+        const top = rel.split(path.sep)[0];
+        return !['.git', 'node_modules', '.my-agent', '.DS_Store'].includes(top);
+      },
+    });
+    return dstRoot;
+  }
+
+  function listRoleSplitTree(root) {
+    const out = [];
+    const walk = (dir, prefix) => {
+      let entries = [];
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch (_) {
+        return;
+      }
+      for (const entry of entries) {
+        const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+        const abs = path.join(dir, entry.name);
+        if (entry.isSymbolicLink()) {
+          out.push({ path: rel, symlink: true });
+          continue;
+        }
+        if (entry.isDirectory()) {
+          walk(abs, rel);
+          continue;
+        }
+        if (entry.isFile()) out.push({ path: rel, abs });
+      }
+    };
+    walk(root, '');
+    return out.sort((a, b) => a.path.localeCompare(b.path));
+  }
+
+  function roleSplitTreeHash(root) {
+    const hash = crypto.createHash('sha256');
+    for (const item of listRoleSplitTree(root)) {
+      hash.update(item.path);
+      hash.update('\0');
+      if (item.symlink) hash.update('<symlink>');
+      else {
+        try {
+          hash.update(fs.readFileSync(item.abs));
+        } catch (_) {
+          hash.update('<unreadable>');
+        }
+      }
+      hash.update('\0');
+    }
+    return hash.digest('hex');
+  }
+
+  // 写前拦截：只有批准写集内的相对路径能落地，越界/受保护/路径逃逸一律整任务拒绝。
+  function applyRoleSplitEdits({ sandboxDir, allowedPaths, edits }) {
+    if (!Array.isArray(edits) || edits.length === 0) {
+      return { ok: true, written: [], actualPaths: [], treeHash: roleSplitTreeHash(sandboxDir) };
+    }
+    const allowed = new Set((Array.isArray(allowedPaths) ? allowedPaths : []).map((item) => String(item).replace(/\\/g, '/')));
+    const written = [];
+    for (const edit of edits) {
+      const relRaw = edit && typeof edit.path === 'string' ? edit.path.replace(/\\/g, '/') : '';
+      const rel = path.posix.normalize(relRaw);
+      if (!rel || rel.startsWith('../') || rel === '..' || path.posix.isAbsolute(rel)) {
+        return { ok: false, code: 'SCOPE_VIOLATION', detail: `写手给出的路径越出沙盒：${relRaw}`, path: relRaw };
+      }
+      if (!allowed.has(rel)) {
+        return { ok: false, code: 'WRITE_NOT_APPROVED', detail: `写手试图写批准写集之外的路径：${rel}`, path: rel };
+      }
+      if (roleScope.isProtectedScopePath(rel).hit) {
+        return { ok: false, code: 'PROTECTED_PATH', detail: `写手试图写受保护路径：${rel}`, path: rel };
+      }
+      const abs = path.join(sandboxDir, ...rel.split('/'));
+      const relCheck = path.relative(sandboxDir, abs);
+      if (!relCheck || relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
+        return { ok: false, code: 'SCOPE_VIOLATION', detail: `路径逃逸：${rel}`, path: rel };
+      }
+      try {
+        fs.mkdirSync(path.dirname(abs), { recursive: true, mode: 0o700 });
+        fs.writeFileSync(abs, typeof edit.content === 'string' ? edit.content : '', 'utf8');
+      } catch (err) {
+        return { ok: false, code: 'WRITE_FAILED', detail: `写盘失败：${(err && err.message) || String(err)}`, path: rel };
+      }
+      written.push(rel);
+    }
+    // actualPaths 只报「这一轮真的被写过的路径」：整棵树的比对归 afterWave 的基线快照复算做，
+    // 否则私有副本自带的基线文件会被当成写手新增，把每一波都判成冲突。
+    return { ok: true, written, actualPaths: written.slice(), treeHash: roleSplitTreeHash(sandboxDir) };
+  }
+
+  function roleSplitWriterSelection(card, task) {
+    const selection = card && card.vendorSelection ? card.vendorSelection : null;
+    const writers = selection && Array.isArray(selection.writers) ? selection.writers : [];
+    if (writers.length === 0) return null;
+    const pick = writers.find((w) => w && w.roleId && task && w.roleId === task.ownerRoleId) || writers[0];
+    return pick || null;
+  }
+
+  function roleSplitTesterSelection(card) {
+    const selection = card && card.vendorSelection ? card.vendorSelection : null;
+    const testers = selection && Array.isArray(selection.testers) ? selection.testers : [];
+    return testers[0] || null;
+  }
+
+  // ③：每波写后按**真实文件树**复算 C1 新边。单任务波同样复算。
+  function roleSplitWaveRecompute({ tasks, sandboxes, approvedPaths, baselinePaths = null }) {
+    const approved = new Set((Array.isArray(approvedPaths) ? approvedPaths : []).map((item) => String(item).replace(/\\/g, '/')));
+    // 只把「复制快照里本来没有的文件」算成新边：私有副本自带整棵基线，不能当成写手新增。
+    const baseline = baselinePaths instanceof Set
+      ? baselinePaths
+      : new Set(Array.isArray(baselinePaths) ? baselinePaths : []);
+    const actual = new Set();
+    for (const dir of sandboxes) {
+      for (const item of listRoleSplitTree(dir)) {
+        if (item.symlink) continue;
+        actual.add(item.path);
+      }
+    }
+    // 私有副本里的基线文件不是写手写出来的，复算入口只该看到「相对基线新增」的那部分。
+    const candidatePaths = [...actual].filter((rel) => !baseline.has(rel)).sort();
+    const addedPaths = candidatePaths.filter((rel) => !approved.has(rel));
+    const candidateGraph = (() => {
+      for (const dir of sandboxes) {
+        const entries = [...actual].filter((rel) => /\.(?:js|cjs|mjs)$/.test(rel));
+        try {
+          const graph = roleDeps.buildDependencyGraph({ root: dir, entries });
+          if (graph && graph.nodes) return graph;
+        } catch (_) { /* 单个沙盒图不可用就换下一个 */ }
+      }
+      return null;
+    })();
+    const edges = roleExecution.checkPostFreezeNewEdges({
+      waveTasks: tasks,
+      baselineGraph: null,
+      candidateGraph,
+      beforeContracts: [],
+      afterContracts: [],
+      approvedPaths: [...approved],
+      currentPlan: null,
+      remainingCalls: 0,
+      candidateActualPaths: candidatePaths,
+      candidateExtraCalls: 0,
+    });
+    if (edges && edges.ok === false) {
+      return {
+        ok: false,
+        code: edges.needsDeltaApproval ? 'DELTA_APPROVAL_REQUIRED' : 'FREEZE_CONFLICT',
+        detail: edges.needsDeltaApproval
+          ? '写后复算检出新边，必须补差额卡批准再串行重做。'
+          : '写后复算检出新边，本轮并行差异作废。',
+        needsDeltaApproval: edges.needsDeltaApproval === true,
+        conflicts: edges.conflicts || [],
+        serialOrder: edges.serialOrder || [],
+        delta: edges.delta || { addedPaths, addedContracts: [], addedCalls: 0 },
+        actualPaths: [...actual],
+      };
+    }
+    if (addedPaths.length > 0) {
+      return {
+        ok: false,
+        code: 'DELTA_APPROVAL_REQUIRED',
+        detail: '写手实际改动的路径超出批准写集，必须补差额卡批准。',
+        needsDeltaApproval: true,
+        conflicts: [],
+        serialOrder: tasks.map((t) => ({ taskId: t.taskId })),
+        delta: { addedPaths, addedContracts: [], addedCalls: 0 },
+        actualPaths: [...actual],
+      };
+    }
+    return { ok: true, conflicts: [], actualPaths: [...actual], candidateGraph };
+  }
+
+  function recordRoleSplitRun(claimId, patch) {
+    const key = String(claimId);
+    const prev = roleSplitRuns.get(key) || { claimId: key, version: ROLE_SPLIT_RUN_VERSION };
+    const next = { ...prev, ...patch, updatedAt: Date.now() };
+    roleSplitRuns.set(key, next);
+    return next;
+  }
+
+  // 批准之后的真实调度：占运行槽、建私有副本、发租约、启动写手、复算、盲测。
+  async function runApprovedRoleSplitPlan({ card, claimId, claimKey }) {
+    const binding = currentMemberBinding();
+    const claim = String(claimId);
+    if (!binding || typeof binding.realPath !== 'string' || !binding.realPath) {
+      return recordRoleSplitRun(claim, {
+        status: 'failed', code: 'INVALID_BINDING', detail: '批准后没有可用的项目绑定目录，写手不启动。',
+      });
+    }
+    const transport = roleSplitWriterTransport();
+    const writerSel = roleSplitWriterSelection(card, (card.tasks || [])[0]);
+    if (!transport) {
+      // 没有任何受控写手传输：如实报「写手工具不可写」，绝不静默跳过写手。
+      return recordRoleSplitRun(claim, {
+        status: 'failed',
+        code: 'WRITER_TOOL_NOT_WRITABLE',
+        reason: 'WRITER_TRANSPORT_UNAVAILABLE',
+        detail: '没有可用的受控写手传输层（适配器未接入宿主写通道），拒绝派发。',
+        toolId: writerSel ? writerSel.toolId : null,
+      });
+    }
+
+    const runRoot = path.join(roleSplitRunBaseDir(), 'runs', safeRoleSplitSegment(memberSpaceId), safeRoleSplitSegment(claim));
+    fs.mkdirSync(runRoot, { recursive: true, mode: 0o700 });
+    const ledger = roleScope.createLeaseLedger({ storePath: path.join(runRoot, 'leases.json') });
+    const leaseRunId = `${safeRoleSplitSegment(memberSpaceId)}:${safeRoleSplitSegment(claim)}`;
+    const opened = ledger.openRun({
+      runId: leaseRunId,
+      bindingId: binding.bindingId || binding.realPath,
+      protectedPaths: [],
+    });
+    if (!opened.ok) {
+      return recordRoleSplitRun(claim, { status: 'failed', code: opened.error, detail: opened.detail });
+    }
+
+    const approvedPaths = Array.isArray(card.approvedPaths)
+      ? card.approvedPaths
+      : (card.tasks || []).flatMap((task) => (Array.isArray(task.writes) ? task.writes : []));
+    const registry = roleExecution.createHostTransportRegistry();
+    const invoker = roleExecution.createExecutionEchoInvoker({
+      registry,
+      adapterId: (card.adapterEvidence && card.adapterEvidence.adapterId) || null,
+      invoke: (args) => transport(args),
+    });
+
+    recordRoleSplitRun(claim, {
+      status: 'running', runRoot, startedAt: Date.now(), planId: card.planId, claimKey: claimKey || null,
+    });
+
+    const startWriter = async ({ task, waveIndex, stage }) => {
+      const pick = roleSplitWriterSelection(card, task);
+      if (!pick || !pick.toolId) {
+        return { ok: false, code: 'WRITER_TOOL_NOT_WRITABLE', detail: '卡上没有可用的写手工具。' };
+      }
+      const sandboxDir = path.join(runRoot, `wave-${waveIndex}`, safeRoleSplitSegment(task.taskId));
+      // 再留一份只读基线副本：写后差异与冻结复算都拿它当基线，绝不跟着写手一起变。
+      const baselineDir = path.join(runRoot, `wave-${waveIndex}`, `${safeRoleSplitSegment(task.taskId)}.baseline`);
+      copyRoleSplitProjectTree(binding.realPath, baselineDir);
+      copyRoleSplitProjectTree(binding.realPath, sandboxDir);
+      const baselinePaths = listRoleSplitTree(baselineDir).map((item) => item.path);
+      const writes = Array.isArray(task.writes) ? task.writes.map((item) => String(item).replace(/\\/g, '/')) : [];
+      const granted = ledger.grant({
+        runId: leaseRunId,
+        stage,
+        taskId: task.taskId,
+        paths: writes,
+        bindingId: binding.bindingId || binding.realPath,
+        note: `role-split ${card.planId}`,
+      });
+      if (!granted.ok) return { ok: false, code: granted.error, detail: granted.detail };
+      const call = {
+        callId: `${claim}:${task.taskId}`,
+        sessionId: `${memberSpaceId}:${claim}`,
+        stageId: `${stage}:${waveIndex}`,
+        treeHash: roleSplitTreeHash(sandboxDir),
+        model: pick.model || pick.toolId,
+        toolId: pick.toolId,
+        family: pick.family || null,
+      };
+      const invoked = await invoker({
+        call,
+        phase: 'writer',
+        request: {
+          goal: card.goal || '',
+          task,
+          sandboxDir,
+          allowedPaths: writes,
+          toolId: pick.toolId,
+          waveIndex,
+        },
+      });
+      if (!invoked.ok) return invoked;
+      const response = invoked.response || {};
+      const applied = applyRoleSplitEdits({ sandboxDir, allowedPaths: writes, edits: response.edits });
+      if (!applied.ok) return applied;
+      const baselineHashes = {};
+      for (const rel of applied.actualPaths) {
+        const abs = path.join(baselineDir, ...rel.split('/'));
+        try {
+          baselineHashes[rel] = fs.existsSync(abs)
+            ? crypto.createHash('sha256').update(fs.readFileSync(abs)).digest('hex')
+            : null;
+        } catch (_) {
+          baselineHashes[rel] = null;
+        }
+      }
+      ledger.close({ leaseId: granted.lease.leaseId, generation: granted.lease.generation, frozenHash: applied.treeHash });
+      return {
+        ok: true,
+        taskId: task.taskId,
+        toolId: pick.toolId,
+        sandboxDir,
+        callId: call.callId,
+        transportFingerprint: invoked.transportFingerprint,
+        actualPaths: applied.actualPaths,
+        baselinePaths,
+        baselineDir,
+        baselineHashes,
+        treeHash: applied.treeHash,
+      };
+    };
+
+    const afterWave = async ({ waveIndex, tasks, results }) => {
+      const sandboxes = results
+        .map((item) => (item && item.result && item.result.sandboxDir) || null)
+        .filter(Boolean);
+      const baselinePaths = new Set();
+      for (const item of results) {
+        const paths = item && item.result && item.result.baselinePaths;
+        if (Array.isArray(paths)) for (const rel of paths) baselinePaths.add(rel);
+      }
+      const check = roleSplitWaveRecompute({ tasks, sandboxes, approvedPaths, baselinePaths });
+      recordRoleSplitRun(claim, {
+        status: check.ok ? 'running' : 'blocked',
+        lastWave: waveIndex,
+        lastWaveCheck: check.ok ? 'clean' : check.code,
+      });
+      return check;
+    };
+
+    const stageConflict = async ({ waveIndex, conflicts, serialOrder, delta }) => {
+      const payloadDelta = delta || { addedPaths: [], addedContracts: [], addedCalls: 0 };
+      const order = Array.isArray(serialOrder) && serialOrder.length > 0
+        ? serialOrder
+        : (card.tasks || []).map((task) => ({ taskId: task.taskId }));
+      const staged = roleSplitController.stageDeltaCard({
+        reason: `C1 写后复算检出新边（第 ${waveIndex} 波）`,
+        delta: payloadDelta,
+        serialOrder: order,
+        recompute: { delta: payloadDelta, serialOrder: order },
+      });
+      recordRoleSplitRun(claim, {
+        status: staged && staged.ok ? 'awaiting-delta' : 'failed',
+        deltaCode: staged && staged.ok ? null : (staged && staged.code) || 'DELTA_STAGE_FAILED',
+        conflicts: conflicts || [],
+      });
+      return staged;
+    };
+
+    const freeze = async ({ writerResults }) => {
+      const rows = writerResults
+        .filter((item) => item && item.ok && item.result && item.result.sandboxDir)
+        .map((item) => item.result);
+      const dirs = rows.map((res) => res.sandboxDir);
+      const baselineDirs = rows.map((res) => res.baselineDir);
+      const scopeViolations = [];
+      for (const dir of dirs) {
+        for (const item of listRoleSplitTree(dir)) {
+          if (item.symlink) scopeViolations.push({ path: item.path, reason: 'symlink-not-allowed' });
+        }
+      }
+      if (scopeViolations.length > 0) {
+        return { ok: false, code: 'SCOPE_VIOLATION', detail: 'C2 私有副本里出现符号链接，拒绝冻结。', scopeViolations };
+      }
+      // 归属表按「写手真的写过的路径」建：modify 带基线哈希，add 声明基线里不存在。
+      const entries = [];
+      const stages = [];
+      for (const item of writerResults) {
+        const res = item && item.result;
+        if (!res || !res.sandboxDir) continue;
+        const stage = `wave-${item.waveIndex}`;
+        if (!stages.includes(stage)) stages.push(stage);
+        for (const rel of Array.isArray(res.actualPaths) ? res.actualPaths : []) {
+          const hash = res.baselineHashes ? res.baselineHashes[rel] : null;
+          entries.push({
+            moduleId: `${stage}:${res.taskId}:${rel}`,
+            taskId: res.taskId,
+            stage,
+            acceptanceId: `${claim}:${res.taskId}`,
+            path: rel,
+            operation: hash ? 'modify' : 'add',
+            role: 'implementation',
+            ...(hash ? { baselineHash: hash } : { expectAbsent: true }),
+          });
+        }
+      }
+      if (entries.length === 0) {
+        return { ok: false, code: 'EMPTY_SCOPE', detail: '这一轮没有任何写手产出，冻结复算没有可校验的归属条目。' };
+      }
+      const table = roleScope.buildScopeTable({ entries, protectedPaths: [], stageOrder: stages });
+      if (!table || table.ok !== true) {
+        return { ok: false, code: (table && table.error) || 'INVALID_TABLE', detail: (table && table.detail) || '归属表不合法。' };
+      }
+      // 每一对「基线副本 ↔ 写后副本」都按同一张归属表复算，任何一对越界就整轮作废。
+      const verdicts = [];
+      for (let index = 0; index < dirs.length; index += 1) {
+        const verdict = roleScope.recomputeCandidateScope({
+          baselineDir: baselineDirs[index],
+          candidateDir: dirs[index],
+          table,
+          stage: null,
+          protectedPaths: [],
+          ignoreDirs: ['.git', 'node_modules', '.my-agent'],
+        });
+        verdicts.push(verdict);
+        if (!verdict || verdict.ok !== true || verdict.mergeable !== true) {
+          return {
+            ok: false,
+            code: (verdict && verdict.error) || 'SCOPE_VIOLATION',
+            detail: (verdict && verdict.detail) || '冻结后归属复算失败。',
+            violations: (verdict && verdict.violations) || [],
+            verdict,
+          };
+        }
+      }
+      return {
+        ok: true,
+        baselineDir: baselineDirs[0],
+        candidateDir: dirs[0] || runRoot,
+        table,
+        stage: null,
+        directories: dirs,
+        baselineDirectories: baselineDirs,
+        verdicts,
+        treeHash: null,
+      };
+    };
+
+    const blindTest = async ({ waves, writerResults }) => {
+      const tester = roleSplitTesterSelection(card);
+      if (!tester || !tester.toolId) {
+        return {
+          ok: false,
+          code: 'TESTER_CHANNEL_MISSING',
+          detail: '卡上没有登记 tester_text_channel 的测试位工具，拒绝派发盲测。',
+        };
+      }
+      const driver = roleSplitBlindTestDriver();
+      if (!driver) {
+        return {
+          ok: false,
+          code: 'TESTER_CHANNEL_MISSING',
+          reason: 'BLIND_TEST_DRIVER_UNAVAILABLE',
+          detail: `测试位工具 ${tester.toolId} 的盲测通道未接入宿主驱动，拒绝跳过盲测。`,
+          toolId: tester.toolId,
+        };
+      }
+      const verdict = await driver({
+        card,
+        tester: { toolId: tester.toolId, model: tester.model || null, family: tester.family || null },
+        waves,
+        writerResults,
+      });
+      if (!verdict || verdict.ok !== true) return verdict || { ok: false, code: 'TESTER_INVOCATION_FAILED' };
+      if (verdict.channel !== 'tester_text_channel') {
+        return {
+          ok: false,
+          code: 'TESTER_CHANNEL_MISSING',
+          reason: 'BLIND_CHANNEL_MISMATCH',
+          detail: `盲测只能经 tester_text_channel 派，实际通道：${String(verdict.channel || 'unknown')}`,
+        };
+      }
+      if (verdict.toolId && verdict.toolId !== tester.toolId) {
+        return {
+          ok: false,
+          code: 'TESTER_CHANNEL_MISSING',
+          reason: 'BLIND_TOOL_MISMATCH',
+          detail: `盲测工具必须是卡上的测试位工具 ${tester.toolId}，实际 ${verdict.toolId}。`,
+        };
+      }
+      return verdict;
+    };
+
+    // ⑤：E 归因贯穿——任何阶段失败都过同一份归因器。
+    const attribute = async (failure) => {
+      try {
+        const recovery = require('./role-recovery');
+        const decided = typeof recovery.decideActionForCategory === 'function'
+          ? recovery.decideActionForCategory(failure.code || 'UNKNOWN')
+          : null;
+        return { ok: true, stage: failure.stage || null, code: failure.code || null, action: decided };
+      } catch (err) {
+        return { ok: false, detail: `归因器不可用：${(err && err.message) || String(err)}` };
+      }
+    };
+
+    let result = null;
+    try {
+      result = await roleExecution.runRoleSplitExecution({
+        controller: roleSplitController,
+        planId: card.planId,
+        revision: card.revision,
+        claimId: claim,
+        tasks: card.tasks || [],
+        approvedPaths,
+        startWriter,
+        freeze,
+        afterWave,
+        stageConflict,
+        blindTest,
+        attribute,
+      });
+    } catch (err) {
+      result = { ok: false, code: 'ROLE_SPLIT_RUN_THREW', detail: (err && err.message) || String(err) };
+    }
+    const status = result && result.ok === true
+      ? 'writers-done'
+      : (result && result.code === 'DELTA_APPROVAL_REQUIRED' ? 'awaiting-delta' : 'failed');
+    return recordRoleSplitRun(claim, {
+      status,
+      code: result && result.ok ? null : (result && (result.code || result.error)) || 'UNKNOWN',
+      detail: result && result.ok ? null : (result && result.detail) || null,
+      stage: result && result.stage ? result.stage : null,
+      deltaCard: (result && result.deltaCard) || null,
+      attribution: (result && result.attribution) || null,
+      blindTest: (result && result.blindTest) || null,
+      waves: (result && result.waves) || null,
+      finishedAt: Date.now(),
+    });
+  }
+
+  function startApprovedRoleSplitDispatch({ card, claimId, claimKey }) {
+    const claim = String(claimId);
+    // 派发是批准之后的后台推进：IPC 先回批准结果，写手在后台起（不吞异常）。
+    const promise = Promise.resolve()
+      .then(() => runApprovedRoleSplitPlan({ card, claimId: claim, claimKey }))
+      .catch((err) => recordRoleSplitRun(claim, {
+        status: 'failed', code: 'ROLE_SPLIT_RUN_THREW', detail: (err && err.message) || String(err),
+      }));
+    recordRoleSplitRun(claim, { status: 'dispatching', planId: card.planId, promise });
+    // 后台推进落定后打上 settled：调用方据此判断这一轮是否已经结束（不能靠 thenable 猜）。
+    const markSettled = () => recordRoleSplitRun(claim, { settled: true });
+    promise.then(markSettled, markSettled);
+    return { ok: true, started: true, claimId: claim, version: ROLE_SPLIT_RUN_VERSION };
+  }
+
+  function getRoleSplitRunState(claimId = null) {
+    if (claimId === null || claimId === undefined) {
+      return [...roleSplitRuns.values()].map((item) => {
+        const { promise, ...rest } = item;
+        return { ...rest, settled: item.settled === true || !promise };
+      });
+    }
+    const hit = roleSplitRuns.get(String(claimId));
+    if (!hit) return null;
+    const { promise, ...rest } = hit;
+    return { ...rest, settled: hit.settled === true || !promise };
+  }
+
+  if (typeof global !== 'undefined') {
+    global.__TEST_ROLE_SPLIT_RUN_STATE__ = (claimId) => getRoleSplitRunState(claimId);
+  }
+
   return {
     folderRegistry,
     lockManager,
@@ -10502,7 +11097,14 @@ function createProjectManager(deps = {}) {
     readLeaderFileSnippet: (relPath, opts = {}) => readLeaderFileSnippet(currentMemberBinding(), relPath, opts),
     getRoleSplitState: () => roleSplitController.getState(),
     proposeRoleSplit: (payload) => roleSplitController.proposePlan(payload),
-    approveRoleSplitPlan: (payload, actor = memberOwner) => roleSplitController.approvePlan(payload, actor),
+    approveRoleSplitPlan: (payload, actor = memberOwner) => {
+      const res = roleSplitController.approvePlan(payload, actor);
+      if (!res || res.ok !== true) return res;
+      // R11-I5A ①：批准拿到认领之后，由正式路径直接进入调度（不再等人工注入）。
+      const dispatch = startApprovedRoleSplitDispatch({ card: res.card, claimId: res.claimId, claimKey: res.claimKey });
+      return { ...res, dispatch };
+    },
+    getRoleSplitRunState,
     stageRoleSplitDeltaCard: (payload) => roleSplitController.stageDeltaCard(payload),
     approveRoleSplitDelta: (payload, actor = memberOwner) => roleSplitController.approveDelta(payload, actor),
     stageRoleSplitMergeCard: (payload) => roleSplitController.stageMergeCard(payload),
