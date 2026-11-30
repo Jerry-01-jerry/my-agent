@@ -126,6 +126,10 @@
           "weight": 1,
           "rules": [
             {
+              "op": "schema",
+              "value": "P01"
+            },
+            {
               "op": "nonempty",
               "path": "text"
             }
@@ -179,6 +183,10 @@
         "json": {
           "weight": 1,
           "rules": [
+            {
+              "op": "schema",
+              "value": "P02"
+            },
             {
               "op": "json"
             },
@@ -268,6 +276,10 @@
         "plan": {
           "weight": 1,
           "rules": [
+            {
+              "op": "schema",
+              "value": "P03"
+            },
             {
               "op": "json"
             },
@@ -383,6 +395,10 @@
           "weight": 1,
           "rules": [
             {
+              "op": "schema",
+              "value": "P04"
+            },
+            {
               "op": "json"
             },
             {
@@ -402,11 +418,6 @@
             {
               "op": "nonempty",
               "path": "roundPlan.goal"
-            },
-            {
-              "op": "type",
-              "path": "roundPlan.acceptance",
-              "value": "array"
             },
             {
               "op": "nonempty",
@@ -505,6 +516,10 @@
         "ready": {
           "weight": 1,
           "rules": [
+            {
+              "op": "schema",
+              "value": "P05"
+            },
             {
               "op": "json"
             },
@@ -654,6 +669,10 @@
           "weight": 1,
           "rules": [
             {
+              "op": "schema",
+              "value": "P06"
+            },
+            {
               "op": "json"
             },
             {
@@ -763,6 +782,10 @@
           "weight": 1,
           "rules": [
             {
+              "op": "schema",
+              "value": "P07"
+            },
+            {
               "op": "json"
             },
             {
@@ -853,6 +876,10 @@
         "revision": {
           "weight": 1,
           "rules": [
+            {
+              "op": "schema",
+              "value": "P08"
+            },
             {
               "op": "json"
             },
@@ -987,6 +1014,10 @@
         "shape": {
           "weight": 1,
           "rules": [
+            {
+              "op": "schema",
+              "value": "P09"
+            },
             {
               "op": "json"
             },
@@ -1126,6 +1157,10 @@
           "weight": 1,
           "rules": [
             {
+              "op": "schema",
+              "value": "W10"
+            },
+            {
               "op": "json"
             },
             {
@@ -1249,6 +1284,10 @@
                 "testExitCode",
                 "summary"
               ]
+            },
+            {
+              "op": "schema",
+              "value": "W11"
             }
           ]
         },
@@ -1300,6 +1339,10 @@
         "filename": {
           "weight": 1,
           "rules": [
+            {
+              "op": "schema",
+              "value": "W12"
+            },
             {
               "op": "firstLineEquals",
               "value": "docs/help.md"
@@ -1354,6 +1397,10 @@
         "shape": {
           "weight": 1,
           "rules": [
+            {
+              "op": "schema",
+              "value": "R13"
+            },
             {
               "op": "json"
             },
@@ -1444,6 +1491,10 @@
           "weight": 1,
           "rules": [
             {
+              "op": "schema",
+              "value": "R14"
+            },
+            {
               "op": "json"
             },
             {
@@ -1531,6 +1582,10 @@
         "shape": {
           "weight": 1,
           "rules": [
+            {
+              "op": "schema",
+              "value": "R15"
+            },
             {
               "op": "json"
             },
@@ -1620,6 +1675,10 @@
           "weight": 1,
           "rules": [
             {
+              "op": "schema",
+              "value": "R16"
+            },
+            {
               "op": "json"
             },
             {
@@ -1706,6 +1765,10 @@
         "shape": {
           "weight": 1,
           "rules": [
+            {
+              "op": "schema",
+              "value": "R17"
+            },
             {
               "op": "json"
             },
@@ -1796,6 +1859,10 @@
           "weight": 1,
           "rules": [
             {
+              "op": "schema",
+              "value": "R18"
+            },
+            {
               "op": "json"
             },
             {
@@ -1885,6 +1952,10 @@
         "decision": {
           "weight": 1,
           "rules": [
+            {
+              "op": "schema",
+              "value": "J19"
+            },
             {
               "op": "json"
             },
@@ -1986,6 +2057,10 @@
         "structured": {
           "weight": 1,
           "rules": [
+            {
+              "op": "schema",
+              "value": "Q20"
+            },
             {
               "op": "json"
             },

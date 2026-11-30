@@ -951,6 +951,33 @@ async function runRolePlanTests(test) {
       }
     );
   });
+
+  await test('R11-I5A6 P2-3（残余套件转正）：纯 deletes 任务（writes 为空）分类写集纳入 deletes 且允许派发、阻断小任务直通', () => {
+    makeBaseContext(
+      { 'src/a/keep.js': 'exports.k = 1;', 'src/a/obsolete.js': 'exports.old = 1;' },
+      {
+        run: ({ graph, baselineFiles }) => {
+          const adapter = makeAdapter();
+          const draft = {
+            acceptanceItems: [{ id: 'AC-DEL', text: '删除废弃模块 obsolete.js' }],
+            tasks: [{ id: 't-del', writer: 'qoder', acceptanceIds: ['AC-DEL'], writes: [], deletes: ['src/a/obsolete.js'] }],
+          };
+          const res = classifyProjectPlan({
+            draft,
+            baselineFiles,
+            dependencyGraph: graph,
+            adapter,
+            testFingerprint: makeTestFingerprint(),
+          });
+          assert.equal(res.needsCompletion, false, `纯 deletes 任务不应被判缺失写集：${JSON.stringify(res.unverifiableIssues)}`);
+          assert.equal(res.dispatchAllowed, true);
+          assert.equal(res.risks.hasDelete, true);
+          assert.deepEqual(res.writePaths, ['src/a/obsolete.js']);
+          assert.equal(res.tier, 'architecture', '含删除的任务绝不走小任务直通');
+        },
+      }
+    );
+  });
 }
 
 if (require.main === module) {

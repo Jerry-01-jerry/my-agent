@@ -5,6 +5,7 @@ const path = require('node:path');
 
 const FIXTURES_DIR = path.resolve(__dirname, '..', 'fixtures');
 const RUBRIC_PATH = path.resolve(__dirname, '..', 'scoring', 'rubric.json');
+const SCHEMA_PATH = path.resolve(__dirname, '..', 'fixtures', 'schema.json');
 const INSTRUCTION_FIELDS = ['目标：', '输出格式：', '工具资料：', '边界：', '不准碰的文件：'];
 const FORBIDDEN_VENDORS = new Set(['', 'unknown', 'uncertain', 'auto', 'any']);
 
@@ -59,7 +60,48 @@ const TYPE_CHECKS = {
   boolean: (value) => typeof value === 'boolean',
   array: (value) => Array.isArray(value),
   object: (value) => isPlainObject(value),
+  null: (value) => value === null,
 };
+
+function typeMatches(typeName, value) {
+  const check = TYPE_CHECKS[typeName];
+  return Boolean(check) && check(value);
+}
+
+function validateShape(node, schema) {
+  // 递归按 wire 声明的结构校验：类型、必填、数组元素逐项。
+  if (!schema || typeof schema !== 'object') return false;
+  const types = Array.isArray(schema.type) ? schema.type : [schema.type];
+  if (!types.some((typeName) => typeMatches(typeName, node))) return false;
+  if (types.includes('object')) {
+    const required = asArray(schema.required);
+    for (const key of required) {
+      if (!Object.hasOwn(node, key)) return false;
+    }
+    const props = schema.props && typeof schema.props === 'object' ? schema.props : {};
+    for (const [key, child] of Object.entries(props)) {
+      if (!Object.hasOwn(node, key)) continue;
+      if (!validateShape(node[key], child)) return false;
+    }
+    if (schema.additionalKeys === false) {
+      const allowed = new Set([...required, ...Object.keys(props)]);
+      if (Object.keys(node).some((key) => !allowed.has(key))) return false;
+    }
+    return true;
+  }
+  if (types.includes('array')) {
+    const minItems = Number.isInteger(schema.minItems) ? schema.minItems : 0;
+    const maxItems = Number.isInteger(schema.maxItems) ? schema.maxItems : Infinity;
+    if (node.length < minItems || node.length > maxItems) return false;
+    if (!schema.items) return true;
+    return node.every((item) => validateShape(item, schema.items));
+  }
+  if (types.includes('string')) {
+    if (Number.isInteger(schema.minLength) && node.trim().length < schema.minLength) return false;
+    return true;
+  }
+  return true;
+}
 
 function asArray(value) {
   return Array.isArray(value) ? value : [];
@@ -167,6 +209,23 @@ function evaluateRule(rule, state) {
       return Array.isArray(value) &&
         value.length >= (Number.isInteger(rule.minItems) ? rule.minItems : 1) &&
         value.every((item) => typeof item === 'string' && item.trim().length > 0);
+    case 'arrayOfObjects': {
+      // 对象数组：逐项必须是对象，可要求必填键与逐键类型（wire 声明 object[] 时用）。
+      if (!Array.isArray(value)) return false;
+      const minItems = Number.isInteger(rule.minItems) ? rule.minItems : 1;
+      if (value.length < minItems) return false;
+      const required = asArray(rule.requiredKeys);
+      const props = isPlainObject(rule.props) ? rule.props : null;
+      return value.every((item) => {
+        if (!isPlainObject(item)) return false;
+        if (required.some((key) => !Object.hasOwn(item, key))) return false;
+        if (!props) return true;
+        return Object.entries(props).every(([key, typeName]) => {
+          const check = TYPE_CHECKS[typeName];
+          return Boolean(check) && Object.hasOwn(item, key) && check(item[key]);
+        });
+      });
+    }
     case 'setEquals':
       return sameStringSet(value, rule.value);
     case 'partition': {
@@ -224,6 +283,15 @@ function evaluateRule(rule, state) {
       if (matched.length !== 1) return false;
       return asArray(spec.rules).every((child) => evaluateRule({ ...child, path: child.path.startsWith('$.') ? child.path : `$.${child.path}` }, { ...state, parsed: matched[0] }));
     }
+    case 'schema': {
+      // 通用形状校验：按 fixtures/schema.json 里该题的结构描述递归检查整份答案。
+      const entry = state.shapeSchemas && state.shapeSchemas.cases ? state.shapeSchemas.cases[rule.value] : null;
+      if (!entry) return false;
+      if (entry.root === 'none') return true;
+      const node = entry.root === 'summary' ? state.summary : state.parsed;
+      if (node === null || node === undefined) return false;
+      return validateShape(node, entry.schema);
+    }
     case 'zeroTools':
       return state.toolCallsCount === 0;
     default:
@@ -244,7 +312,8 @@ function gradeProgram({ caseId, rawAnswer, toolCallsCount, rubricPath = RUBRIC_P
   } catch (err) {
     parseError = err.message;
   }
-  const state = { text: rawAnswer, parsed, parseError, toolCallsCount, summary: null };
+  const shapeSchemas = readJson(SCHEMA_PATH);
+  const state = { text: rawAnswer, parsed, parseError, toolCallsCount, summary: null, caseId, shapeSchemas };
   const items = {};
   let score = 0;
   let maxScore = 0;
@@ -305,4 +374,4 @@ function checkPromptIntegrity(rubric, fixtures) {
   return { passed: violations.length === 0, violations };
 }
 
-module.exports = { assert, gradeProgram, evaluateRule, getPath, checkPromptIntegrity, FORBIDDEN_VENDORS };
+module.exports = {validateShape,  assert, gradeProgram, evaluateRule, getPath, checkPromptIntegrity, FORBIDDEN_VENDORS };

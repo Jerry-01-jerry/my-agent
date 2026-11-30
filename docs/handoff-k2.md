@@ -2,6 +2,58 @@
 
 执行环境：Node `v24.22.1`。全程未运行任何 `git` 命令（包括 `git status`），未读取 `.env` 或登录凭证，未联网 `npm install`，未调用任何真实模型或裁判；未修改 K1 的 `bin/`、`candidates.json`、`promptfooconfig.yaml`、`package.json`。实现仅落在本行允许的 fixtures、assertions、scoring、test/k2.cjs；另按任务要求更新 `tasks/BOARD.md` 的 K2 状态。
 
+## K2I 修卷（本轮，DeepSeek 行）
+
+### 起因
+
+`docs/review-k2h.md` 复核 K2H 后给出 4 条 P2，全部属于同一类：**结构声明与程序断言脱节**——wire 写了 `string[]`、`object[]`、`string`，rubric 只查语义（`includes`、`recordWhere` 命中项），于是标量/数组互换、非对象元素、额外畸形记录都能拿满分。
+
+- **P2-1** R13–R18 的 `evidence:string[]` 可退化成标量字符串（H1 139/0 绿）。
+- **P2-2** J19 的 `reason:string` 可退化成数组（H2 139/0 绿）。
+- **P2-3** P04 的 `acceptance:object[]` 可写成 `[7]`（H3 139/0 绿）。
+- **P2-4** W10 的 `acceptanceEvidence` 可混入 `{acceptanceId:'A2',evidence:42}`（H4 139/0 绿）。
+
+这四条不是四个孤立的洞，而是「没有把 wire 的声明翻译成机器可读结构」这一个洞。所以本轮不再逐题补 `arrayOfStrings`、`arrayOfObjects` 这类临时规则，而是加一层通用形状校验。
+
+### 改了什么（按文件：根因 → 修法 → 回归）
+
+1. **`evals/prompt-exam/fixtures/schema.json`（新增）**
+   - 根因：wire 是自然语言，程序读不懂；20 题的输出结构没有任何机器可读副本。
+   - 修法：把 20 题的 wire【输出】段逐条翻译成 JSON 结构描述，字段名、类型（含 `number|null` 联合）、必填、数组元素类型、`minItems`/`maxItems`/`minLength` 全部写进去；`root` 标明校验根（`parsed` 整段 JSON、`summary` 末行摘要 JSON、`none` 纯文本题 P01/W12）。
+   - 回归：S1（wire 声明的字段必须在 schema 里存在）、S1b（每题都挂了 schema 规则）。
+2. **`evals/prompt-exam/assertions/check.js`**
+   - 根因：规则引擎只能按路径取标量再比较，无法表达「这层必须是对象、这个数组每项必须是 {acceptanceId:string,evidence:string}」。
+   - 修法：新增 `validateShape(node, schema)` 递归校验——类型（多类型联合求其一）、`required` 必填、`props` 逐键递归、数组 `minItems`/`maxItems` 与 `items` 逐元素递归、字符串 `minLength`、`additionalKeys:false` 时禁多余键；新增规则 `op:'schema'`（`value` 为题号，按 `state.shapeSchemas` 取结构、按 `root` 选 `parsed`/`summary` 根）；`gradeProgram` 载入 `fixtures/schema.json` 并注入 `state`；`TYPE_CHECKS` 补 `null`。
+   - 回归：S1c（顶层标量/错误根类型）、S1d（P02 questions 含 null、Q20 why 为数组、P07 acceptanceIds 为标量）。
+3. **`evals/prompt-exam/scoring/rubric.json`**
+   - 根因：同上；K2H 加的逐题临时断言（evidence 的 `arrayOfStrings`、R13–R18 summary 的 `type`、J19 reason 的 `type`、P04 的 `arrayOfObjects`、W10 的 `arrayOfObjects`）只补了被点名的四处。
+   - 修法：**删掉**上述逐题临时断言，改由 schema 统一承担；20 题各在自己的结构项首位插入 `{"op":"schema","value":"题号"}`（W11 因为 `summary` 由 `lastLineJson` 提取，schema 规则放在该提取之后）；原有语义规则（集合比较、按 ID 取任务、按主键取记录、零工具、禁语）全部保留不动。
+   - 回归：H1/H1b/H1c/H2/H3/H4/H4b 由 schema 单独拦截；H4c 锁定边界——W10 追加一条**类型合法**的 A2 记录仍满分（schema 只约束形状，不做 ID 白名单）。
+
+### K2I 串行验证
+
+| 命令 | 结果 |
+| --- | --- |
+| `node evals/prompt-exam/test/k2.cjs` | **151 passed, 0 failed** |
+| `node evals/prompt-exam/test/k1.cjs` | **9 passed, 0 failed** |
+
+Node `v24.22.1`。未运行任何 `git` 命令、未读 `.env`、未拦截 git、未跳过或屏蔽测试；按本行约束只跑上述两项，未跑根 `npm test`。
+
+### K2I 变异（`/tmp/k2i-mut` 独立副本，每轮从基线重拷，8/8 被捕获）
+
+| 编号 | 变异 | 计数 | 结果 |
+| --- | --- | --- | --- |
+| S-1 | `schema` 规则恒真（关掉通用校验） | 143 / 8 | 红：H1、H1b、H2、H3、H4、H1c、H4b、S1d |
+| S-2 | `validateShape` 不递归 `props`（只查顶层） | 143 / 8 | 红：同上 |
+| S-3 | 数组不递归 `items`（跳过数组元素） | 147 / 4 | 红：H1b、H3、H4、H4b |
+| S-4 | 忽略 `required`（不查必填） | 149 / 2 | 红：H3、H4b |
+| S-5 | 类型判定恒真（放宽类型） | 143 / 8 | 红：N1b、H1、H1b、H2、H3、… |
+| S-6 | `schema.json` 删掉 R13 的 `evidence` | 150 / 1 | 红：H1 |
+| S-7 | `schema.json` 删掉 W10 的 `acceptanceEvidence` | 148 / 3 | 红：H4、H4b、S1 |
+| S-8 | rubric 漏挂 R18 的 `schema` 规则 | 148 / 3 | 红：H1b、H1c、S1b |
+
+对应关系：关掉通用校验 → S-1；只查顶层 → S-2；跳过数组元素 → S-3；忽略必填 → S-4；schema 与 wire 脱节 → S-6/S-7（由 S1 自检抓）；题漏挂 → S-8（由 S1b 抓）。
+
 ## K2H 修卷（本轮，DeepSeek 行）
 
 ### 起因

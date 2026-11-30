@@ -144,11 +144,21 @@ function diffTrees(baselineDir, candidateDir, options = {}) {
  * 真实差异必须落在批准写集内：写手自报的 edits 不参与范围判定。
  * 符号链接一律算越界（沙盒里出现链接就是异常）。
  */
-function assertWriterScope({ changedPaths, allowedPaths, symlinks = [] } = {}) {
-  const allowed = new Set((Array.isArray(allowedPaths) ? allowedPaths : []).map((item) => String(item).replace(/\\/g, '/')));
-  const paths = Array.isArray(changedPaths) ? changedPaths.map((item) => String(item).replace(/\\/g, '/')) : [];
+function assertWriterScope({
+  changedPaths,
+  allowedPaths,
+  symlinks = [],
+  allowedWrites = null,
+  allowedDeletes = null,
+  added = null,
+  modified = null,
+  deleted = null,
+} = {}) {
+  const norm = (item) => String(item).replace(/\\/g, '/').replace(/^\.\//, '');
+  const allowed = new Set((Array.isArray(allowedPaths) ? allowedPaths : []).map(norm));
+  const paths = Array.isArray(changedPaths) ? changedPaths.map(norm) : [];
   const outside = paths.filter((rel) => !allowed.has(rel));
-  const links = (Array.isArray(symlinks) ? symlinks : []).filter((rel) => !allowed.has(String(rel)));
+  const links = (Array.isArray(symlinks) ? symlinks : []).filter((rel) => !allowed.has(norm(rel)));
   if (links.length > 0) {
     return fail('WRITE_NOT_APPROVED', `写后副本里出现符号链接：${links.slice(0, 5).join('、')}`, {
       paths: outside, symlinks: links,
@@ -158,6 +168,32 @@ function assertWriterScope({ changedPaths, allowedPaths, symlinks = [] } = {}) {
     return fail('WRITE_NOT_APPROVED', `写手改动了批准写集之外的文件（以真实差异为准）：${outside.slice(0, 5).join('、')}`, {
       paths: outside,
     });
+  }
+  // R11-I5A6（P2-2）：写后真实差异必须按操作类型（add/modify/delete）核对批准的 writes/deletes。
+  // 普通 writes 授权下删除私有副本文件（即使路径在 writes 内）一律拒收，不许进入 writers-done 或冻结归属。
+  const hasOpCheck = Array.isArray(allowedWrites) || Array.isArray(allowedDeletes);
+  if (hasOpCheck) {
+    const writeSet = new Set((Array.isArray(allowedWrites) ? allowedWrites : []).map(norm));
+    const deleteSet = new Set((Array.isArray(allowedDeletes) ? allowedDeletes : []).map(norm));
+    const deletedList = Array.isArray(deleted) ? deleted.map(norm) : [];
+    const addedList = Array.isArray(added) ? added.map(norm) : [];
+    const modifiedList = Array.isArray(modified) ? modified.map(norm) : [];
+    const unauthorizedDeletes = deletedList.filter((rel) => !deleteSet.has(rel));
+    if (unauthorizedDeletes.length > 0) {
+      return fail(
+        'OPERATION_NOT_APPROVED',
+        `写手删除了未批准删除的文件（普通 writes 授权不允许删除）：${unauthorizedDeletes.slice(0, 5).join('、')}`,
+        { reason: 'DELETE_NOT_APPROVED', paths: unauthorizedDeletes, operation: 'delete' }
+      );
+    }
+    const unauthorizedWrites = [...addedList, ...modifiedList].filter((rel) => !writeSet.has(rel));
+    if (unauthorizedWrites.length > 0) {
+      return fail(
+        'OPERATION_NOT_APPROVED',
+        `写手写入了仅批准删除的文件：${unauthorizedWrites.slice(0, 5).join('、')}`,
+        { reason: 'WRITE_OP_NOT_APPROVED', paths: unauthorizedWrites, operation: 'write' }
+      );
+    }
   }
   return { ok: true, paths, outside: [] };
 }
@@ -226,12 +262,14 @@ function createExecutionEchoInvoker({ registry, invoke, adapterId = null, requir
       recordedAt: meta.recordedAt,
     });
     if (!recorded.ok) return recorded;
+    const callsUsed = Number.isSafeInteger(meta.calls) && meta.calls > 0 ? meta.calls : 1;
     return {
       ok: true,
       callId: call.callId,
       response: raw.response === undefined ? null : raw.response,
       transport: recorded.transport,
       transportFingerprint: recorded.transportFingerprint,
+      callsUsed,
       requireHostTransport,
     };
   };
@@ -541,6 +579,8 @@ async function executeRoleSplitRun({
         stage: 'blind',
         started: true,
         blindTest: blind || null,
+        ...(blind && blind.deltaCard ? { deltaCard: blind.deltaCard } : {}),
+        ...(blind && blind.delta ? { delta: blind.delta } : {}),
         writerResults,
         events,
       };

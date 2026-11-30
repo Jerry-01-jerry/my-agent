@@ -3146,7 +3146,7 @@ function createProjectManager(deps = {}) {
     if (!baseline.ok) return baseline;
     const cacheKey = JSON.stringify([
       binding && binding.bindingEpoch, modeState && modeState.modeRevision,
-      taskList.map(task => [task && task.taskId, task && task.writes]), typeof goal === 'string' ? goal : '',
+      taskList.map(task => [task && task.taskId, task && task.writes, task && task.deletes]), typeof goal === 'string' ? goal : '',
       baseline.treeHash,
     ]);
     const cached = hostProposalCache.get(cacheKey);
@@ -10705,6 +10705,332 @@ function createProjectManager(deps = {}) {
     return testers[0] || null;
   }
 
+  // R11-I5A5（缺口 ②）：宿主直接从基线树与写后候选树提取导出面签名，不信任写手返回体来隐瞒契约变更。
+  // R11-I5A7（P2-1）：改用已装 acorn 解析 AST 提取导出面，完整支持单条 const/let/var 多 declarator 声明与间接导出；
+  // 解析失败时一律保守返回 parseError: true（视导出面未知），由 derivePostWriteContracts 触发 C1 差额卡，绝不当无变化放行。
+  function extractModuleExportSurface(absFilePath) {
+    if (!absFilePath || !fs.existsSync(absFilePath)) return { exists: false, exports: [] };
+    let text = '';
+    try {
+      if (!fs.lstatSync(absFilePath).isFile()) return { exists: false, exports: [] };
+      text = fs.readFileSync(absFilePath, 'utf8');
+    } catch (_) {
+      return { exists: false, exports: [] };
+    }
+    if (/\.json$/i.test(absFilePath)) {
+      try {
+        const parsed = JSON.parse(text);
+        const keys = isPlainObject(parsed) ? Object.keys(parsed).sort() : [];
+        return { exists: true, exports: [{ name: 'default', kind: 'json', keys }] };
+      } catch (err) {
+        return { exists: true, parseError: true, error: (err && err.message) || 'invalid-json', exports: [] };
+      }
+    }
+    let acornMod = null;
+    try {
+      acornMod = require('acorn');
+    } catch (_) {
+      acornMod = null;
+    }
+    if (!acornMod || typeof acornMod.parse !== 'function') {
+      return { exists: true, parseError: true, error: 'parser-unavailable', exports: [] };
+    }
+    let ast = null;
+    let lastParseErr = null;
+    const tryModes = /\.mjs$/i.test(absFilePath) ? ['module', 'script'] : ['script', 'module'];
+    for (const sourceType of tryModes) {
+      try {
+        ast = acornMod.parse(text, {
+          ecmaVersion: 'latest',
+          sourceType,
+          ...(sourceType === 'script' ? { allowReturnOutsideFunction: true } : {}),
+        });
+        break;
+      } catch (err) {
+        lastParseErr = err;
+      }
+    }
+    if (!ast || !Array.isArray(ast.body)) {
+      return {
+        exists: true,
+        parseError: true,
+        error: (lastParseErr && lastParseErr.message) || 'parse-error',
+        exports: [],
+      };
+    }
+
+    const found = new Map();
+    const recordExport = (name, kind, arity = null) => {
+      const clean = String(name || '').trim();
+      if (!clean) return;
+      found.set(clean, { name: clean, kind, ...(arity !== null ? { arity } : {}) });
+    };
+    const getFnArity = (fnNode) => (fnNode && Array.isArray(fnNode.params) ? fnNode.params.length : 0);
+    const describeExpr = (node) => {
+      if (!node) return { kind: 'value' };
+      if (node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression' || node.type === 'FunctionDeclaration') {
+        return { kind: 'function', arity: getFnArity(node) };
+      }
+      if (node.type === 'ClassExpression' || node.type === 'ClassDeclaration') {
+        return { kind: 'class' };
+      }
+      if (node.type === 'ObjectExpression') {
+        return { kind: 'object', node };
+      }
+      if (node.type === 'Identifier') {
+        return { kind: 'alias', target: node.name };
+      }
+      return { kind: 'value' };
+    };
+    const getPropName = (prop) => {
+      if (!prop || !prop.key) return null;
+      if (!prop.computed && prop.key.type === 'Identifier') return prop.key.name;
+      if (prop.key.type === 'Literal' && (typeof prop.key.value === 'string' || typeof prop.key.value === 'number')) {
+        return String(prop.key.value);
+      }
+      return null;
+    };
+    const getMemberPropName = (memberExpr) => {
+      if (!memberExpr || memberExpr.type !== 'MemberExpression') return null;
+      if (!memberExpr.computed && memberExpr.property && memberExpr.property.type === 'Identifier') {
+        return memberExpr.property.name;
+      }
+      if (memberExpr.computed && memberExpr.property && memberExpr.property.type === 'Literal' && typeof memberExpr.property.value === 'string') {
+        return memberExpr.property.value;
+      }
+      return null;
+    };
+    const isModuleExportsExpr = (node) => Boolean(
+      node && node.type === 'MemberExpression'
+      && !node.computed
+      && node.object && node.object.type === 'Identifier' && node.object.name === 'module'
+      && node.property && node.property.type === 'Identifier' && node.property.name === 'exports'
+    );
+
+    // 第一遍：收集顶层所有局部绑定（涵盖一条 const/let/var 语句中的全部 declarator、函数/类声明与顶层赋值）。
+    const localBindings = new Map();
+    const collectVarDecl = (varDecl) => {
+      for (const decl of Array.isArray(varDecl && varDecl.declarations) ? varDecl.declarations : []) {
+        if (decl && decl.id && decl.id.type === 'Identifier') {
+          localBindings.set(decl.id.name, describeExpr(decl.init));
+        }
+      }
+    };
+    for (const stmt of ast.body) {
+      if (!stmt) continue;
+      if (stmt.type === 'FunctionDeclaration' && stmt.id && stmt.id.name) {
+        localBindings.set(stmt.id.name, { kind: 'function', arity: getFnArity(stmt) });
+      } else if (stmt.type === 'ClassDeclaration' && stmt.id && stmt.id.name) {
+        localBindings.set(stmt.id.name, { kind: 'class' });
+      } else if (stmt.type === 'VariableDeclaration') {
+        collectVarDecl(stmt);
+      } else if (stmt.type === 'ExpressionStatement' && stmt.expression && stmt.expression.type === 'AssignmentExpression' && stmt.expression.operator === '=') {
+        const { left, right } = stmt.expression;
+        if (left && left.type === 'Identifier' && left.name !== 'exports') {
+          localBindings.set(left.name, describeExpr(right));
+        }
+      } else if (stmt.type === 'ExportNamedDeclaration' && stmt.declaration) {
+        if (stmt.declaration.type === 'FunctionDeclaration' && stmt.declaration.id && stmt.declaration.id.name) {
+          localBindings.set(stmt.declaration.id.name, { kind: 'function', arity: getFnArity(stmt.declaration) });
+        } else if (stmt.declaration.type === 'ClassDeclaration' && stmt.declaration.id && stmt.declaration.id.name) {
+          localBindings.set(stmt.declaration.id.name, { kind: 'class' });
+        } else if (stmt.declaration.type === 'VariableDeclaration') {
+          collectVarDecl(stmt.declaration);
+        }
+      } else if (stmt.type === 'ExportDefaultDeclaration' && stmt.declaration) {
+        if (stmt.declaration.type === 'FunctionDeclaration' && stmt.declaration.id && stmt.declaration.id.name) {
+          localBindings.set(stmt.declaration.id.name, { kind: 'function', arity: getFnArity(stmt.declaration) });
+        } else if (stmt.declaration.type === 'ClassDeclaration' && stmt.declaration.id && stmt.declaration.id.name) {
+          localBindings.set(stmt.declaration.id.name, { kind: 'class' });
+        }
+      }
+    }
+    const resolveLocal = (ident) => {
+      let cur = String(ident || '').trim();
+      const visited = new Set();
+      while (cur && !visited.has(cur)) {
+        visited.add(cur);
+        const hit = localBindings.get(cur);
+        if (!hit) return null;
+        if (hit.kind === 'alias') {
+          cur = hit.target;
+          continue;
+        }
+        return hit;
+      }
+      return null;
+    };
+    const recordExprAsExport = (exportName, exprNode) => {
+      const desc = describeExpr(exprNode);
+      if (desc.kind === 'function') {
+        recordExport(exportName, 'function', desc.arity);
+      } else if (desc.kind === 'class') {
+        recordExport(exportName, 'class');
+      } else if (desc.kind === 'alias') {
+        const resolved = resolveLocal(desc.target);
+        if (resolved && resolved.kind === 'function') recordExport(exportName, 'function', resolved.arity);
+        else if (resolved && resolved.kind === 'class') recordExport(exportName, 'class');
+        else recordExport(exportName, 'value');
+      } else {
+        recordExport(exportName, 'value');
+      }
+    };
+    const recordFromObjectNode = (objNode, seenNodes = new Set()) => {
+      if (!objNode || objNode.type !== 'ObjectExpression' || seenNodes.has(objNode)) return;
+      seenNodes.add(objNode);
+      for (const prop of Array.isArray(objNode.properties) ? objNode.properties : []) {
+        if (!prop) continue;
+        if (prop.type === 'SpreadElement' && prop.argument) {
+          if (prop.argument.type === 'ObjectExpression') {
+            recordFromObjectNode(prop.argument, seenNodes);
+          } else if (prop.argument.type === 'Identifier') {
+            const resolved = resolveLocal(prop.argument.name);
+            if (resolved && resolved.kind === 'object') recordFromObjectNode(resolved.node, seenNodes);
+          }
+          continue;
+        }
+        if (prop.type !== 'Property') continue;
+        const keyName = getPropName(prop);
+        if (!keyName) continue;
+        if (prop.method === true || (prop.value && (prop.value.type === 'FunctionExpression' || prop.value.type === 'ArrowFunctionExpression'))) {
+          recordExport(keyName, 'function', getFnArity(prop.value));
+        } else {
+          recordExprAsExport(keyName, prop.value);
+        }
+      }
+    };
+    const recordDefaultTarget = (exprNode) => {
+      if (!exprNode) {
+        recordExport('default', 'value');
+        return;
+      }
+      if (exprNode.type === 'ObjectExpression') {
+        recordFromObjectNode(exprNode);
+        return;
+      }
+      if (exprNode.type === 'FunctionDeclaration' || exprNode.type === 'FunctionExpression' || exprNode.type === 'ArrowFunctionExpression') {
+        recordExport('default', 'function', getFnArity(exprNode));
+        return;
+      }
+      if (exprNode.type === 'ClassDeclaration' || exprNode.type === 'ClassExpression') {
+        recordExport('default', 'class');
+        return;
+      }
+      if (exprNode.type === 'Identifier') {
+        const resolved = resolveLocal(exprNode.name);
+        if (resolved && resolved.kind === 'function') recordExport('default', 'function', resolved.arity);
+        else if (resolved && resolved.kind === 'object') recordFromObjectNode(resolved.node);
+        else if (resolved && resolved.kind === 'class') recordExport('default', 'class');
+        else recordExport('default', 'value');
+        return;
+      }
+      recordExport('default', 'value');
+    };
+
+    // 第二遍：提取 CJS（module.exports / exports.x）与 ESM（export / export default / export *）全部导出面。
+    for (const stmt of ast.body) {
+      if (!stmt) continue;
+      if (stmt.type === 'ExpressionStatement' && stmt.expression && stmt.expression.type === 'AssignmentExpression' && stmt.expression.operator === '=') {
+        const { left, right } = stmt.expression;
+        if (isModuleExportsExpr(left)) {
+          recordDefaultTarget(right);
+        } else if (left && left.type === 'MemberExpression' && left.object && left.object.type === 'Identifier' && left.object.name === 'exports') {
+          const propName = getMemberPropName(left);
+          if (propName) recordExprAsExport(propName, right);
+        } else if (left && left.type === 'MemberExpression' && isModuleExportsExpr(left.object)) {
+          const propName = getMemberPropName(left);
+          if (propName) recordExprAsExport(propName, right);
+        }
+      } else if (stmt.type === 'ExportNamedDeclaration') {
+        if (stmt.declaration) {
+          if (stmt.declaration.type === 'FunctionDeclaration' && stmt.declaration.id && stmt.declaration.id.name) {
+            recordExport(stmt.declaration.id.name, 'function', getFnArity(stmt.declaration));
+          } else if (stmt.declaration.type === 'ClassDeclaration' && stmt.declaration.id && stmt.declaration.id.name) {
+            recordExport(stmt.declaration.id.name, 'class');
+          } else if (stmt.declaration.type === 'VariableDeclaration') {
+            for (const decl of Array.isArray(stmt.declaration.declarations) ? stmt.declaration.declarations : []) {
+              if (decl && decl.id && decl.id.type === 'Identifier') {
+                recordExprAsExport(decl.id.name, decl.init);
+              }
+            }
+          }
+        }
+        if (Array.isArray(stmt.specifiers)) {
+          for (const spec of stmt.specifiers) {
+            if (!spec || spec.type !== 'ExportSpecifier') continue;
+            const expName = spec.exported && (spec.exported.name || spec.exported.value);
+            const localName = spec.local && (spec.local.name || spec.local.value);
+            if (!expName) continue;
+            const resolved = localName ? resolveLocal(localName) : null;
+            if (resolved && resolved.kind === 'function') recordExport(expName, 'function', resolved.arity);
+            else if (resolved && resolved.kind === 'class') recordExport(expName, 'class');
+            else recordExport(expName, 'value');
+          }
+        }
+      } else if (stmt.type === 'ExportDefaultDeclaration') {
+        recordDefaultTarget(stmt.declaration);
+      } else if (stmt.type === 'ExportAllDeclaration' && stmt.source && typeof stmt.source.value === 'string') {
+        recordExport(`*:${stmt.source.value}`, 'reexport');
+      }
+    }
+    return {
+      exists: true,
+      exports: [...found.values()].sort((a, b) => a.name.localeCompare(b.name)),
+    };
+  }
+
+  // R11-I5A6（P2-1）+ R11-I5A7（P2-1）：宿主只从本写手实际改动且导出面真变了（或 AST 解析失败视作未知）的端点派生契约变化。
+  // 返回体自报契约（declaredContracts）在没有宿主签名证据时绝不替换或新增契约，仅保留作提示；
+  // 且每个写手只带回自己真改过的契约，避免波内合并时用后一份沙盒的旧签名覆盖前一份的实算新签名。
+  function derivePostWriteContracts({ baselineDir, candidateDir, approvedContracts = [], actualPaths = [], declaredContracts = null }) {
+    const touchedSet = new Set((Array.isArray(actualPaths) ? actualPaths : []).map((p) => String(p).replace(/\\/g, '/').replace(/^\.\//, '')));
+    const declaredById = new Map();
+    if (Array.isArray(declaredContracts)) {
+      for (const dc of declaredContracts) {
+        if (dc && typeof dc.id === 'string' && dc.id.trim()) {
+          declaredById.set(dc.id.trim(), dc);
+        }
+      }
+    }
+    const changedContracts = [];
+    for (const approved of Array.isArray(approvedContracts) ? approvedContracts : []) {
+      if (!approved || typeof approved.id !== 'string' || !approved.id.trim()) continue;
+      const id = approved.id.trim();
+      const from = String(approved.from || approved.fromModule || '').replace(/\\/g, '/').replace(/^\.\//, '');
+      const to = String(approved.to || approved.toModule || '').replace(/\\/g, '/').replace(/^\.\//, '');
+      const endpoints = [...new Set([from, to].filter(Boolean))];
+      const hostSurfaceChanges = {};
+      for (const ep of endpoints) {
+        if (!touchedSet.has(ep)) continue;
+        const baseAbs = baselineDir ? path.join(baselineDir, ...ep.split('/')) : null;
+        const candAbs = candidateDir ? path.join(candidateDir, ...ep.split('/')) : null;
+        const baseSurf = extractModuleExportSurface(baseAbs);
+        const candSurf = extractModuleExportSurface(candAbs);
+        const surfaceUnknown = Boolean(baseSurf.parseError || candSurf.parseError);
+        if (surfaceUnknown || (baseSurf.exists && JSON.stringify(baseSurf) !== JSON.stringify(candSurf))) {
+          hostSurfaceChanges[ep] = surfaceUnknown
+            ? { exists: Boolean(candSurf.exists), unknown: true, parseError: true }
+            : candSurf;
+        }
+      }
+      if (Object.keys(hostSurfaceChanges).length > 0) {
+        const baseSig = isPlainObject(approved.signature) ? approved.signature : { value: approved.signature ?? null };
+        const declared = declaredById.get(id);
+        changedContracts.push({
+          ...approved,
+          id,
+          from,
+          to,
+          fromModule: from,
+          toModule: to,
+          signature: { ...baseSig, __hostSurface: hostSurfaceChanges },
+          ...(declared && declared.signature !== undefined ? { declaredHint: declared.signature } : {}),
+        });
+      }
+    }
+    return changedContracts;
+  }
+
   // ③：每波写后按**真实文件树**复算 C1 新边与外部依赖变化。单任务波与多沙盒波同样复算。
   function roleSplitWaveRecompute({
     tasks,
@@ -10717,6 +11043,8 @@ function createProjectManager(deps = {}) {
     approvedContracts = [],
     afterContracts = null,
     remainingCalls = 0,
+    budgetOverrunCalls = 0,
+    planRevision = 1,
     sandboxOwnerByPath = null,
   }) {
     const approved = new Set((Array.isArray(approvedPaths) ? approvedPaths : []).map((item) => String(item).replace(/\\/g, '/')));
@@ -10772,19 +11100,41 @@ function createProjectManager(deps = {}) {
         ? roleDeps.mergeDependencyGraphs(builtGraphs, { ownerByPath: remappedOwner })
         : builtGraphs[0];
     })();
-    // R11-I5A4（P2-2）：基线图、写后契约、真实剩余调用预算与外部依赖比对一律进复算。
+    // R11-I5A5（缺口 ②）：传入真实 currentPlan 与按剩余调用预算实算的 candidateExtraCalls，
+    // 不再硬编码 currentPlan: null 和 candidateExtraCalls: 0。
+    const safeRemainingCalls = Math.max(0, Number(remainingCalls) || 0);
+    const waveTaskList = Array.isArray(tasks) ? tasks.filter((t) => t && t.taskId) : [];
+    const currentPlan = waveTaskList.length > 0
+      ? {
+          revision: Number.isInteger(planRevision) ? planRevision : 1,
+          tasks: waveTaskList.map((t) => ({
+            id: t.taskId,
+            status: 'pending',
+            writeScope: [
+              ...(Array.isArray(t.writes) ? t.writes : []),
+              ...(Array.isArray(t.deletes) ? t.deletes : []),
+            ],
+            acceptanceIds: Array.isArray(t.acceptanceIds) && t.acceptanceIds.length > 0
+              ? t.acceptanceIds
+              : (t.acceptanceId ? [t.acceptanceId] : []),
+          })),
+        }
+      : null;
+    const candidateExtraCalls = Math.max(0, waveTaskList.length - safeRemainingCalls);
+    const safeBudgetOverrun = Math.max(0, Number(budgetOverrunCalls) || 0);
     const edges = roleExecution.checkPostFreezeNewEdges({
-      waveTasks: tasks,
+      waveTasks: waveTaskList,
       baselineGraph,
       candidateGraph,
       beforeContracts: approvedContracts,
       afterContracts: Array.isArray(afterContracts) ? afterContracts : approvedContracts,
       approvedContracts,
       approvedPaths: [...approved],
-      currentPlan: null,
-      remainingCalls,
+      currentPlan,
+      remainingCalls: safeRemainingCalls,
       candidateActualPaths: changedPaths,
-      candidateExtraCalls: 0,
+      candidateExtraCalls,
+      budgetOverrunCalls: safeBudgetOverrun,
       baselineDir,
       candidateDirs: sandboxes,
     });
@@ -10793,13 +11143,14 @@ function createProjectManager(deps = {}) {
         ok: false,
         code: (edges.needsDeltaApproval || edges.needsDeltaCard) ? 'DELTA_APPROVAL_REQUIRED' : 'FREEZE_CONFLICT',
         detail: (edges.needsDeltaApproval || edges.needsDeltaCard)
-          ? '写后复算检出新边或外部依赖变化，必须补差额卡批准再串行重做。'
+          ? '写后复算检出新边、契约变更或外部依赖变化，必须补差额卡批准再串行重做。'
           : '写后复算检出新边，本轮并行差异作废。',
         needsDeltaApproval: edges.needsDeltaApproval === true || edges.needsDeltaCard === true,
         discardParallelDiffs: edges.discardParallelDiffs === true,
         conflicts: edges.conflicts || [],
         serialOrder: edges.serialOrder || [],
-        delta: edges.delta || { addedPaths, addedContracts: [], addedCalls: 0 },
+        delta: edges.delta || { addedPaths, addedContracts: [], addedCalls: candidateExtraCalls },
+        changedContracts: Array.isArray(edges.changedContracts) ? edges.changedContracts : [],
         addedUnresolvedPackages: Array.isArray(edges.addedUnresolvedPackages) ? edges.addedUnresolvedPackages : [],
         manifestDependencyChanges: Array.isArray(edges.manifestDependencyChanges) ? edges.manifestDependencyChanges : [],
         actualPaths: [...actual],
@@ -10813,8 +11164,8 @@ function createProjectManager(deps = {}) {
         detail: '写手实际改动的路径超出批准写集，必须补差额卡批准。',
         needsDeltaApproval: true,
         conflicts: [],
-        serialOrder: tasks.map((t) => ({ taskId: t.taskId })),
-        delta: { addedPaths, addedContracts: [], addedCalls: 0 },
+        serialOrder: waveTaskList.map((t) => ({ taskId: t.taskId })),
+        delta: { addedPaths, addedContracts: [], addedCalls: candidateExtraCalls },
         actualPaths: [...actual],
         changedPaths,
       };
@@ -10915,7 +11266,44 @@ function createProjectManager(deps = {}) {
     return next;
   }
 
-  function roleSplitFailureEvidence(claim, failure, testFailureCount) {
+  function computeRoleSplitContractKey(failure) {
+    const before = Array.isArray(failure && failure.beforeContracts) ? failure.beforeContracts : [];
+    const writes = Array.isArray(failure && failure.writes) ? failure.writes.slice().sort() : [];
+    const deletes = Array.isArray(failure && failure.deletes) ? failure.deletes.slice().sort() : [];
+    const raw = JSON.stringify({
+      contracts: before
+        .filter((c) => c && c.id)
+        .map((c) => ({
+          id: String(c.id).trim(),
+          from: String(c.from || c.fromModule || '').trim(),
+          to: String(c.to || c.toModule || '').trim(),
+          signature: c.signature === undefined ? {} : c.signature,
+        }))
+        .sort((a, b) => a.id.localeCompare(b.id)),
+      writes,
+      deletes,
+    });
+    return crypto.createHash('sha256').update(raw).digest('hex').slice(0, 16);
+  }
+
+  function isRoleSplitSameContract(failure, realCount) {
+    if (failure && failure.sameContract === false) return false;
+    if (Array.isArray(failure && failure.beforeContracts) && Array.isArray(failure && failure.afterContracts)) {
+      const normalize = (list) => list
+        .filter((c) => c && c.id)
+        .map((c) => ({
+          id: String(c.id).trim(),
+          from: String(c.from || c.fromModule || '__unknown__').trim() || '__unknown__',
+          to: String(c.to || c.toModule || '__unknown__').trim() || '__unknown__',
+          signature: c.signature === undefined ? {} : c.signature,
+        }));
+      const cmp = roleDeps.compareContracts(normalize(failure.beforeContracts), normalize(failure.afterContracts));
+      if (!cmp.known || cmp.changes.length > 0) return false;
+    }
+    return realCount >= 2 || Boolean(failure && failure.reproducedOnSameContract === true);
+  }
+
+  function roleSplitFailureEvidence(claim, failure, testFailureCount, sameContract) {
     const code = String((failure && failure.code) || 'UNKNOWN');
     const evidenceId = `role-split:${claim}:${(failure && failure.stage) || 'run'}:${code}`;
     const base = {
@@ -10937,7 +11325,7 @@ function createProjectManager(deps = {}) {
       return { ...base, contextLimitExceeded: true };
     }
     if (/TOOL_NOT_WRITABLE|CHANNEL_MISSING|CAPABILITY|TOOL_NOT_AVAILABLE|NO_WRITER|NO_TESTER|TESTER_FAILED/i.test(code)) {
-      return { ...base, reproducibleTestFailure: true, testFailureCount, sameContract: true };
+      return { ...base, reproducibleTestFailure: true, testFailureCount, sameContract: Boolean(sameContract) };
     }
     return base;
   }
@@ -10947,18 +11335,32 @@ function createProjectManager(deps = {}) {
       const { storePath, countsPath } = roleSplitRecoveryPaths();
       const code = String((failure && failure.code) || 'UNKNOWN');
       const stage = (failure && failure.stage) || 'run';
-      const counterKey = `${(failure && failure.planId) || memberSpaceId}:${stage}:${code}`;
+      // R11-I5A5（缺口 ④）：失败计数键按「计划 ID + 任务 ID + 契约签名摘要 + 阶段 + 错误码」隔离，
+      // 不再回退到粗粒度 spaceId:stage:code，避免两张不同任务卡各失败一次被误累加为 weak_capability。
+      const planScope = (failure && typeof failure.planId === 'string' && failure.planId.trim())
+        ? failure.planId.trim()
+        : String(claim || memberSpaceId);
+      const taskScope = (failure && typeof failure.taskId === 'string' && failure.taskId.trim())
+        ? failure.taskId.trim()
+        : ((failure && typeof failure.failedTaskId === 'string' && failure.failedTaskId.trim())
+          ? failure.failedTaskId.trim()
+          : String(claim || 'unknown-task'));
+      const contractKey = computeRoleSplitContractKey(failure);
+      const counterKey = `${planScope}:${taskScope}:${contractKey}:${stage}:${code}`;
       const isReproducibleKind = /TOOL_NOT_WRITABLE|CHANNEL_MISSING|CAPABILITY|TOOL_NOT_AVAILABLE|NO_WRITER|NO_TESTER|TESTER_FAILED/i.test(code);
       const realCount = isReproducibleKind
         ? nextReproducibleFailureCount(countsPath, counterKey, failure && failure.testFailureCount)
         : 0;
-      const evidence = roleSplitFailureEvidence(claim, failure, realCount);
+      const sameContract = isReproducibleKind ? isRoleSplitSameContract(failure, realCount) : false;
+      const evidence = roleSplitFailureEvidence(claim, failure, realCount, sameContract);
       const decided = decideRoleRecovery({
         storePath,
         now: () => Date.now(),
-        taskId: (failure && failure.taskId) || String(claim),
+        taskId: taskScope,
         stage,
         evidence,
+        ...(Array.isArray(failure && failure.beforeContracts) ? { beforeContracts: failure.beforeContracts } : {}),
+        ...(Array.isArray(failure && failure.afterContracts) ? { afterContracts: failure.afterContracts } : {}),
         currentMember: (failure && failure.currentMember) || { roleId: (failure && failure.roleId) || 'role-split-host', vendor: (failure && failure.vendor) || 'host' },
         externalTestOwnership: (failure && failure.externalTestOwnership) || null,
       });
@@ -10969,6 +11371,8 @@ function createProjectManager(deps = {}) {
         code,
         evidenceId: evidence.evidenceId,
         storePath,
+        counterKey,
+        sameContract,
         testFailureCount: realCount,
         category: (attribution && attribution.category) || (decided && decided.category) || null,
         status: (attribution && attribution.status) || (decided && decided.status) || null,
@@ -10984,11 +11388,24 @@ function createProjectManager(deps = {}) {
   async function runApprovedRoleSplitPlan({ card, claimId, claimKey }) {
     const binding = currentMemberBinding();
     const claim = String(claimId);
+    const primaryTask = (card && Array.isArray(card.tasks) && card.tasks[0]) || null;
     // R11-I5A3 ④（P2-4）：配置/准备阶段的早退也要过 E 归因，不能只有波内失败才归因。
     const abortRun = async (code, detail, extra = {}, stage = 'dispatch') => {
       let attribution = null;
       try {
-        attribution = await attributeRoleSplitFailure({ claim, failure: { code, detail, stage } });
+        attribution = await attributeRoleSplitFailure({
+          claim,
+          failure: {
+            code,
+            detail,
+            stage,
+            planId: card && card.planId,
+            taskId: primaryTask ? primaryTask.taskId : String(claim),
+            writes: primaryTask && Array.isArray(primaryTask.writes) ? primaryTask.writes : [],
+            deletes: primaryTask && Array.isArray(primaryTask.deletes) ? primaryTask.deletes : [],
+            beforeContracts: (card && Array.isArray(card.tasks)) ? card.tasks.flatMap((t) => (Array.isArray(t.contracts) ? t.contracts : [])) : [],
+          },
+        });
       } catch (err) {
         attribution = { ok: false, detail: `归因器不可用：${(err && err.message) || String(err)}` };
       }
@@ -11031,7 +11448,10 @@ function createProjectManager(deps = {}) {
 
     const approvedPaths = Array.isArray(card.approvedPaths)
       ? card.approvedPaths
-      : (card.tasks || []).flatMap((task) => (Array.isArray(task.writes) ? task.writes : []));
+      : [...new Set((card.tasks || []).flatMap((task) => [
+          ...(Array.isArray(task.writes) ? task.writes : []),
+          ...(Array.isArray(task.deletes) ? task.deletes : []),
+        ]))];
     // R11-I5A3 ①（P2-2）：排波与波后复算都必须用**宿主现算的真实基线图**，不能传 null。
     // 过去这里没传图，两个同波任务一进 detectConflict 就访问空图，写手 0 次、整轮 ROLE_SPLIT_RUN_THREW。
     const baselineProposal = hostProposalFor({
@@ -11051,8 +11471,17 @@ function createProjectManager(deps = {}) {
     const approvedContracts = (card.tasks || []).flatMap((task) => (Array.isArray(task.contracts) ? task.contracts : []));
     let latestAfterContracts = approvedContracts.map((c) => ({ ...c }));
     const maxCallsBudget = card.budget && Number.isSafeInteger(card.budget.maxCalls) ? card.budget.maxCalls : 0;
+    const acceptanceReserveCalls = card.budget && card.budget.acceptanceReserve && Number.isSafeInteger(card.budget.acceptanceReserve.calls)
+      ? card.budget.acceptanceReserve.calls
+      : 0;
+    const requiredTesterCalls = Math.max(1, acceptanceReserveCalls);
     let spentCalls = 0;
-    const currentRemainingCalls = () => Math.max(0, maxCallsBudget - spentCalls);
+    const currentRemainingCalls = () => Math.max(0, maxCallsBudget - acceptanceReserveCalls - spentCalls);
+    const currentBudgetOverrunCalls = () => {
+      if (maxCallsBudget <= 0) return 0;
+      const writerCap = Math.max(0, maxCallsBudget - requiredTesterCalls);
+      return Math.max(0, spentCalls - writerCap);
+    };
     const registry = roleExecution.createHostTransportRegistry();
     const invoker = roleExecution.createExecutionEchoInvoker({
       registry,
@@ -11076,10 +11505,11 @@ function createProjectManager(deps = {}) {
       copyRoleSplitProjectTree(binding.realPath, sandboxDir);
       const baselinePaths = listRoleSplitTree(baselineDir).map((item) => item.path);
       const writes = Array.isArray(task.writes) ? task.writes.map((item) => String(item).replace(/\\/g, '/')) : [];
-      // R11-I5A4（P2-4）：按基线文件实际存在性授予真实操作类型（add / modify / delete）与基线哈希，
-      // 不再把既有文件的租约一律按字符串默认成 add 导致修改既有文件报 OPERATION_MISMATCH。
-      const deleteSet = new Set(Array.isArray(task.deletes) ? task.deletes.map((p) => String(p).replace(/\\/g, '/')) : []);
-      const leasePaths = writes.map((rel) => {
+      const deletes = Array.isArray(task.deletes) ? task.deletes.map((p) => String(p).replace(/\\/g, '/')) : [];
+      // R11-I5A4 + R11-I5A5（缺口 ③）：按批准的 writes/deletes 与基线存在性授予真实操作类型（add / modify / delete）与基线哈希。
+      const deleteSet = new Set(deletes);
+      const allowedTaskPaths = [...new Set([...writes, ...deletes])];
+      const leasePaths = allowedTaskPaths.map((rel) => {
         const absBase = path.join(baselineDir, ...rel.split('/'));
         if (fs.existsSync(absBase)) {
           let baselineHash = null;
@@ -11094,7 +11524,7 @@ function createProjectManager(deps = {}) {
             ...(baselineHash ? { baselineHash } : {}),
           };
         }
-        return { path: rel, operation: 'add' };
+        return { path: rel, operation: deleteSet.has(rel) ? 'delete' : 'add' };
       });
       const granted = ledger.grant({
         runId: leaseRunId,
@@ -11150,13 +11580,16 @@ function createProjectManager(deps = {}) {
             sandboxDir,
             baselineDir,
             bindingId: binding.bindingId || binding.realPath,
-            allowedPaths: writes,
+            allowedPaths: allowedTaskPaths,
             toolId: pick.toolId,
             waveIndex,
-            instruction: `${card.goal || ''}${card.goal ? '\n' : ''}任务 ${task.taskId}：只改 ${writes.join('、') || '（空）'}`,
+            instruction: `${card.goal || ''}${card.goal ? '\n' : ''}任务 ${task.taskId}：只改 ${allowedTaskPaths.join('、') || '（空）'}`,
           },
         });
         if (!invoked.ok) return { ...invoked, lease: { leaseId, generation } };
+        if (Number.isSafeInteger(invoked.callsUsed) && invoked.callsUsed > 1) {
+          spentCalls += (invoked.callsUsed - 1);
+        }
         // R11-I5A3 ②（P2-1）：先复验实际回显——适配器真正用的模型/家族必须等于批准给写手的选角。
         // 回显只认宿主传输层凭证（verifyActualEcho 内部再核对正文自称与凭证是否矛盾）。
         const echo = roleSplitEchoCheck({
@@ -11173,7 +11606,7 @@ function createProjectManager(deps = {}) {
         const response = invoked.response || {};
         // R11-I5A2：写手怎么写都行，宿主只认「私有副本 ↔ 基线副本」的真实差异。
         // 自报 edits 只用来做写前拦截，实际写集一律以差异为准（改了没报也会现形）。
-        const applied = applyRoleSplitEdits({ sandboxDir, allowedPaths: writes, edits: response.edits, authorizer });
+        const applied = applyRoleSplitEdits({ sandboxDir, allowedPaths: allowedTaskPaths, edits: response.edits, authorizer });
         if (!applied.ok) return applied;
         const diff = roleExecution.diffTrees(baselineDir, sandboxDir, { ignoreDirs: ['.git', 'node_modules', '.my-agent'] });
         if (!diff || diff.ok !== true) {
@@ -11181,8 +11614,13 @@ function createProjectManager(deps = {}) {
         }
         const scoped = roleExecution.assertWriterScope({
           changedPaths: diff.changedPaths,
-          allowedPaths: writes,
+          allowedPaths: allowedTaskPaths,
           symlinks: diff.symlinks,
+          allowedWrites: writes,
+          allowedDeletes: deletes,
+          added: diff.added,
+          modified: diff.modified,
+          deleted: diff.deleted,
         });
         if (!scoped.ok) {
           return { ...scoped, diff: { added: diff.added, modified: diff.modified, deleted: diff.deleted } };
@@ -11225,7 +11663,13 @@ function createProjectManager(deps = {}) {
           leaseClose: true,
           authorized: applied.authorized || [],
           actualPaths,
-          contracts: Array.isArray(response.contracts) ? response.contracts : null,
+          contracts: derivePostWriteContracts({
+            baselineDir,
+            candidateDir: sandboxDir,
+            approvedContracts,
+            actualPaths,
+            declaredContracts: response.contracts,
+          }),
           diff: { added: diff.added, modified: diff.modified, deleted: diff.deleted },
           baselinePaths,
           baselineDir,
@@ -11245,6 +11689,9 @@ function createProjectManager(deps = {}) {
       const baselinePaths = new Set();
       let waveBaselineDir = binding.realPath;
       const updatedContracts = new Map(latestAfterContracts.map((c) => [c.id, c]));
+      // R11-I5A6（P2-1）：按改动合并波内写手契约，绝不用后一份沙盒的旧签名覆盖前一份的实算新签名；
+      // 同一契约 ID 在多份沙盒出现不同实算签名时合并保留并标记冲突，确保触发 C1 差额卡。
+      const waveContractsById = new Map();
       for (const item of results) {
         const res = item && item.result;
         if (!res) continue;
@@ -11259,7 +11706,29 @@ function createProjectManager(deps = {}) {
         }
         if (Array.isArray(res.contracts)) {
           for (const c of res.contracts) {
-            if (c && typeof c.id === 'string' && c.id.trim()) updatedContracts.set(c.id.trim(), c);
+            if (!c || typeof c.id !== 'string' || !c.id.trim()) continue;
+            const cid = c.id.trim();
+            const prev = waveContractsById.get(cid);
+            if (!prev) {
+              waveContractsById.set(cid, c);
+              updatedContracts.set(cid, c);
+            } else {
+              const prevSurf = prev.signature && isPlainObject(prev.signature.__hostSurface) ? prev.signature.__hostSurface : {};
+              const nextSurf = c.signature && isPlainObject(c.signature.__hostSurface) ? c.signature.__hostSurface : {};
+              const divergent = JSON.stringify(prev.signature) !== JSON.stringify(c.signature);
+              const merged = {
+                ...prev,
+                ...c,
+                signature: {
+                  ...(isPlainObject(prev.signature) ? prev.signature : {}),
+                  ...(isPlainObject(c.signature) ? c.signature : {}),
+                  __hostSurface: { ...prevSurf, ...nextSurf },
+                  ...(divergent ? { __waveConflict: true } : {}),
+                },
+              };
+              waveContractsById.set(cid, merged);
+              updatedContracts.set(cid, merged);
+            }
           }
         }
       }
@@ -11279,13 +11748,17 @@ function createProjectManager(deps = {}) {
         approvedContracts,
         afterContracts: latestAfterContracts,
         remainingCalls: currentRemainingCalls(),
+        budgetOverrunCalls: currentBudgetOverrunCalls(),
+        planRevision: card.revision,
         sandboxOwnerByPath,
       });
       recordRoleSplitRun(claim, {
         status: check.ok ? 'running' : 'blocked',
         lastWave: waveIndex,
         lastWaveCheck: check.ok ? 'clean' : check.code,
+        spentCalls,
         remainingCalls: currentRemainingCalls(),
+        budgetOverrunCalls: currentBudgetOverrunCalls(),
         discardParallelDiffs: check.discardParallelDiffs === true,
         addedEdges: (check.delta && Array.isArray(check.delta.addedEdges)) ? check.delta.addedEdges : [],
         addedUnresolvedPackages: Array.isArray(check.addedUnresolvedPackages) ? check.addedUnresolvedPackages : [],
@@ -11345,22 +11818,33 @@ function createProjectManager(deps = {}) {
         if (!res || !res.sandboxDir) continue;
         const stage = `wave-${item.waveIndex}`;
         if (!stages.includes(stage)) stages.push(stage);
+        const deletedSet = new Set(
+          (res.diff && Array.isArray(res.diff.deleted) ? res.diff.deleted : [])
+            .map((p) => String(p).replace(/\\/g, '/'))
+        );
         for (const rel of Array.isArray(res.actualPaths) ? res.actualPaths : []) {
           const hash = res.baselineHashes ? res.baselineHashes[rel] : null;
+          const isDeleted = deletedSet.has(rel);
           entries.push({
             moduleId: `${stage}:${res.taskId}:${rel}`,
             taskId: res.taskId,
             stage,
             acceptanceId: `${claim}:${res.taskId}`,
             path: rel,
-            operation: hash ? 'modify' : 'add',
+            operation: isDeleted ? 'delete' : (hash ? 'modify' : 'add'),
             role: 'implementation',
-            ...(hash ? { baselineHash: hash } : { expectAbsent: true }),
+            ...(isDeleted
+              ? (hash ? { baselineHash: hash } : {})
+              : (hash ? { baselineHash: hash } : { expectAbsent: true })),
           });
         }
       }
       // 盲测要往冻结树里落测试文件：归属表必须先登记这些路径属于测试员，
       // 否则复验会按「公共测试入口只读」把测试员的产出判成越界。
+      const firstCardAcceptanceId = (card.tasks || [])
+        .flatMap((t) => (Array.isArray(t && t.acceptanceIds) ? t.acceptanceIds : (t && t.acceptanceId ? [t.acceptanceId] : [])))
+        .map((id) => String(id == null ? '' : id).trim())
+        .find(Boolean) || `${claim}:acceptance`;
       for (const rel of roleSplitBlindTestPaths(card, writerResults)) {
         let exists = false;
         let hash = null;
@@ -11377,7 +11861,7 @@ function createProjectManager(deps = {}) {
           moduleId: `blind:${rel}`,
           taskId: 'blind',
           stage: 'blind',
-          acceptanceId: `${claim}:acceptance`,
+          acceptanceId: firstCardAcceptanceId,
           path: rel,
           operation: exists ? 'modify' : 'add',
           role: 'tester',
@@ -11440,15 +11924,23 @@ function createProjectManager(deps = {}) {
         }
       }
       const mergedTreeHash = roleSplitTreeHash(mergedFrozenDir);
+      const deletedPaths = [...new Set(
+        entries.filter((entry) => entry && entry.operation === 'delete').map((entry) => entry.path)
+      )].sort();
+      const sensitiveOps = deletedPaths.map((rel) => ({ id: `delete:${rel}`, type: 'delete', path: rel }));
       lastFrozen = {
         candidateDir: mergedFrozenDir,
         table,
         treeHash: mergedTreeHash,
+        deletedPaths,
+        sensitiveOps,
       };
       // 冻结归属表就是「这一轮到底改了什么」的宿主真值：交换基线/候选目录会立刻在这里露馅。
       recordRoleSplitRun(claim, {
         frozenPaths: entries.map((entry) => entry.path).sort(),
         frozenTreeHash: lastFrozen.treeHash,
+        deletedPaths,
+        sensitiveOps,
       });
       return {
         ok: true,
@@ -11460,6 +11952,8 @@ function createProjectManager(deps = {}) {
         baselineDirectories: baselineDirs,
         verdicts,
         treeHash: mergedTreeHash,
+        deletedPaths,
+        sensitiveOps,
       };
     };
 
@@ -11490,6 +11984,29 @@ function createProjectManager(deps = {}) {
           detail: '盲测只能在冻结复算通过之后、对冻结树执行。',
         };
       }
+      // R11-I5A7（P2-3）：起 D 前总预算闸门——写手实际调用耗尽卡面预算（扣验收预留后）必须停在补额差额卡等老板，不得启动测试员。
+      const preBlindOverrun = currentBudgetOverrunCalls();
+      if (preBlindOverrun > 0) {
+        const topUpDelta = {
+          addedPaths: [],
+          addedContracts: [],
+          addedCalls: preBlindOverrun,
+          reasons: ['budget-exhausted', 'extra-calls-needed'],
+        };
+        const staged = await stageConflict({
+          waveIndex: 0,
+          conflicts: [],
+          serialOrder: (card.tasks || []).map((t) => ({ taskId: t.taskId })),
+          delta: topUpDelta,
+        });
+        return {
+          ok: false,
+          code: 'DELTA_APPROVAL_REQUIRED',
+          detail: '写手实际调用已耗尽卡面预算（扣验收预留后），需先经老板批准补额卡再启动盲测。',
+          delta: topUpDelta,
+          deltaCard: staged,
+        };
+      }
       // R11-I5A3 ③（P2-3）：盲测走 role-run.js 的 runBlindTesterPhase 正式链——
       // 测试员只拿到只读接口包（验收 ID / 允许落盘的测试路径 / 契约），空工具、空历史、私有会话；
       // 提交必须结构化，落盘后按冻结树复验归属。私有副本路径不出宿主。
@@ -11517,20 +12034,98 @@ function createProjectManager(deps = {}) {
       const publicEntries = [];
       const seen = new Set();
       const frozenRoot = lastFrozen.candidateDir;
+      const allowedTestSet = new Set(allowedTestPaths.map((p) => String(p).replace(/\\/g, '/').replace(/^\.\//, '')));
+      const isProjectTestPath = (rel) => {
+        const norm = String(rel || '').replace(/\\/g, '/').replace(/^\.\//, '');
+        if (!norm) return true;
+        if (allowedTestSet.has(norm)) return true;
+        if (/(?:^|\/)(?:test|tests|__tests__|spec|specs)(?:\/|$)/i.test(norm)) return true;
+        const base = path.posix.basename(norm);
+        if (/^(?:test|tests|spec|specs)\.[^/]+$/i.test(base)) return true;
+        if (/\.(?:test|spec)\.[^/]+$/i.test(base)) return true;
+        return false;
+      };
+      const resolveExistingFrozenFile = (rel) => {
+        const raw = String(rel || '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
+        if (!raw || raw.startsWith('/') || raw.split('/').includes('..') || raw.includes('*')) return null;
+        const candidates = [raw, `${raw}.js`, `${raw}.cjs`, `${raw}.mjs`, `${raw}/index.js`, `${raw}/index.cjs`, `${raw}/index.mjs`];
+        for (const cand of candidates) {
+          try {
+            const abs = path.join(frozenRoot, ...cand.split('/'));
+            if (fs.lstatSync(abs).isFile()) return cand;
+          } catch (_) {}
+        }
+        return null;
+      };
+      const pushPublicEntry = (rel, { excludeTests = false } = {}) => {
+        const resolved = resolveExistingFrozenFile(rel);
+        if (!resolved || seen.has(resolved)) return;
+        if (excludeTests && isProjectTestPath(resolved)) return;
+        seen.add(resolved);
+        publicEntries.push({ specifier: `./${resolved}`, path: resolved });
+      };
       for (const item of writerResults || []) {
         const res = item && item.result;
         for (const rel of (res && Array.isArray(res.actualPaths)) ? res.actualPaths : []) {
-          const normalized = String(rel).replace(/\\/g, '/').replace(/^\.\//, '');
-          if (seen.has(normalized)) continue;
-          let exists = false;
-          try {
-            exists = fs.statSync(path.join(frozenRoot, ...normalized.split('/'))).isFile();
-          } catch (_) {
-            exists = false;
+          pushPublicEntry(rel);
+        }
+      }
+      // R11-I5A7（P2-2）：仅删除任务时写手改动的路径在冻结树里均已删除。
+      // 回退严格只允许取任务显式 entries → 批准契约端点 → 清单（package.json main/module/exports/bin）声明的真实项目公开入口，
+      // 绝不把内部模块或任何测试文件（含根目录 test.js、*.test.js、test/ 下文件）放进接口包；无真实公开入口时拒绝并走 E 归因。
+      if (publicEntries.length === 0) {
+        for (const task of card.tasks || []) {
+          for (const rel of Array.isArray(task && task.entries) ? task.entries : []) {
+            pushPublicEntry(rel, { excludeTests: true });
           }
-          if (!exists) continue;
-          seen.add(normalized);
-          publicEntries.push({ specifier: `./${normalized}`, path: normalized });
+        }
+        if (publicEntries.length === 0) {
+          for (const c of approvedContracts) {
+            if (c && (c.from || c.fromModule)) pushPublicEntry(c.from || c.fromModule, { excludeTests: true });
+            if (c && (c.to || c.toModule)) pushPublicEntry(c.to || c.toModule, { excludeTests: true });
+          }
+        }
+        if (publicEntries.length === 0) {
+          const pkgPath = path.join(frozenRoot, 'package.json');
+          if (fs.existsSync(pkgPath)) {
+            try {
+              const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+              const manifestTargets = [];
+              const collectExportTarget = (val) => {
+                if (typeof val === 'string') {
+                  manifestTargets.push(val);
+                } else if (Array.isArray(val)) {
+                  for (const item of val) collectExportTarget(item);
+                } else if (isPlainObject(val)) {
+                  for (const [k, v] of Object.entries(val)) {
+                    if (k === './package.json' || k === 'package.json') continue;
+                    collectExportTarget(v);
+                  }
+                }
+              };
+              if (pkg && typeof pkg.main === 'string') manifestTargets.push(pkg.main);
+              if (pkg && typeof pkg.module === 'string') manifestTargets.push(pkg.module);
+              if (pkg && pkg.exports !== undefined) collectExportTarget(pkg.exports);
+              if (pkg && typeof pkg.bin === 'string') manifestTargets.push(pkg.bin);
+              else if (pkg && isPlainObject(pkg.bin)) {
+                for (const v of Object.values(pkg.bin)) {
+                  if (typeof v === 'string') manifestTargets.push(v);
+                }
+              }
+              for (const rawTarget of manifestTargets) {
+                const cleanTarget = String(rawTarget || '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
+                if (!cleanTarget || cleanTarget === 'package.json') continue;
+                pushPublicEntry(cleanTarget, { excludeTests: true });
+              }
+            } catch (_) { /* package.json 不可解析时不回退到任意存活文件 */ }
+          }
+        }
+        if (publicEntries.length === 0) {
+          return {
+            ok: false,
+            code: 'PUBLIC_ENTRY_UNAVAILABLE',
+            detail: '仅删除后冻结树中未找到清单（package.json main/exports 等）声明的真实项目公开入口，拒绝扩大接口包并中止盲测。',
+          };
         }
       }
       // R11-I5A4（P2-3）：盲测接口包携带已核准的契约，冻结复验按写后真实契约比对。
@@ -11647,13 +12242,24 @@ function createProjectManager(deps = {}) {
       };
     };
 
-    // ⑤：E 归因贯穿——任何阶段失败都过同一份归因器。
+    // ⑤：E 归因贯穿——任何阶段失败都过同一份归因器（带计划 ID / 任务 ID / 契约签名维度）。
     const attribute = async (failure) => {
       try {
-        // R11-I5A3 ④（P2-4）：归因必须走 decideRoleRecovery 那条链——
-        // attributeFailure 读的是证据与契约，decideActionForCategory 读的是归因出的类别。
-        // 过去直接把错误码当类别传进去，稳态永远是 pause_for_owner。
-        return await attributeRoleSplitFailure({ claim, failure: failure || {} });
+        const rawFailure = failure || {};
+        const failedTaskId = rawFailure.failedTaskId || rawFailure.taskId || (primaryTask ? primaryTask.taskId : String(claim));
+        const matchedTask = (card.tasks || []).find((t) => t && t.taskId === failedTaskId) || primaryTask;
+        return await attributeRoleSplitFailure({
+          claim,
+          failure: {
+            ...rawFailure,
+            planId: rawFailure.planId || card.planId,
+            taskId: failedTaskId,
+            writes: matchedTask && Array.isArray(matchedTask.writes) ? matchedTask.writes : [],
+            deletes: matchedTask && Array.isArray(matchedTask.deletes) ? matchedTask.deletes : [],
+            beforeContracts: approvedContracts,
+            afterContracts: latestAfterContracts,
+          },
+        });
       } catch (err) {
         return { ok: false, detail: `归因器不可用：${(err && err.message) || String(err)}` };
       }
@@ -11706,6 +12312,12 @@ function createProjectManager(deps = {}) {
       attribution: (result && result.attribution) || null,
       blindTest: (result && result.blindTest) || null,
       waves: (result && result.waves) || null,
+      writerContracts: (result && Array.isArray(result.writerResults))
+        ? result.writerResults.map((w) => ({
+            taskId: w && w.taskId ? w.taskId : null,
+            contracts: (w && w.result && Array.isArray(w.result.contracts)) ? w.result.contracts : [],
+          }))
+        : [],
       finishedAt: Date.now(),
     });
   }
@@ -11717,9 +12329,18 @@ function createProjectManager(deps = {}) {
       .then(() => runApprovedRoleSplitPlan({ card, claimId: claim, claimKey }))
       .catch(async (err) => {
         const detail = (err && err.message) || String(err);
+        const firstTask = (card && Array.isArray(card.tasks) && card.tasks[0]) || null;
         const attribution = await attributeRoleSplitFailure({
           claim,
-          failure: { stage: 'dispatch', code: 'ROLE_SPLIT_RUN_THREW', detail },
+          failure: {
+            stage: 'dispatch',
+            code: 'ROLE_SPLIT_RUN_THREW',
+            detail,
+            planId: card && card.planId,
+            taskId: firstTask ? firstTask.taskId : String(claim),
+            writes: firstTask && Array.isArray(firstTask.writes) ? firstTask.writes : [],
+            deletes: firstTask && Array.isArray(firstTask.deletes) ? firstTask.deletes : [],
+          },
         });
         return recordRoleSplitRun(claim, {
           status: 'failed', code: 'ROLE_SPLIT_RUN_THREW', detail, stage: 'dispatch', attribution, finishedAt: Date.now(),

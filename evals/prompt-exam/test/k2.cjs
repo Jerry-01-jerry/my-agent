@@ -521,6 +521,119 @@ test('R13 duplicate unmetAcceptanceIds still fails on content, not order', () =>
   assert.equal(program.items.verdict.passed, false);
 });
 
+test('H1: R13 evidence as a scalar string fails the string[] shape', () => {
+  const raw = mutated('R13', (answer) => { answer.evidence = answer.evidence[0]; });
+  programItem('R13', raw, 'shape');
+});
+
+test('H1b: R14-R18 scalar evidence fails, non-string element fails', () => {
+  for (const id of ['R14', 'R15', 'R16', 'R17', 'R18']) {
+    const scalar = mutated(id, (answer) => { answer.evidence = answer.evidence[0]; });
+    programItem(id, scalar, 'shape');
+  }
+  const bad = mutated('R16', (answer) => { answer.evidence = [42]; });
+  programItem('R16', bad, 'shape');
+});
+
+test('H2: J19 reason as an array fails the string shape', () => {
+  const raw = mutated('J19', (answer) => { answer.reason = ['正式源码缺少调用点']; });
+  programItem('J19', raw, 'decision');
+});
+
+test('H3: P04 acceptance holding a non-object element fails', () => {
+  for (const bad of [[7], [null]]) {
+    const raw = mutated('P04', (answer) => { answer.roundPlan.acceptance = bad; });
+    programItem('P04', raw, 'plan');
+  }
+  const missingText = mutated('P04', (answer) => { delete answer.roundPlan.acceptance[0].text; });
+  programItem('P04', missingText, 'plan');
+});
+
+test('H4: W10 acceptanceEvidence with an extra mistyped record fails', () => {
+  const raw = mutated('W10', (answer) => {
+    answer.acceptanceEvidence.push({ acceptanceId: 'A2', evidence: 42 });
+  });
+  programItem('W10', raw, 'shape');
+});
+
+test('H4b: W10 acceptanceEvidence record missing evidence fails', () => {
+  const raw = mutated('W10', (answer) => { delete answer.acceptanceEvidence[0].evidence; });
+  programItem('W10', raw, 'shape');
+});
+
+test('H4c: W10 extra well-formed record still earns full marks (shape, not ID whitelist)', async () => {
+  const raw = mutated('W10', (answer) => {
+    answer.acceptanceEvidence.push({ acceptanceId: 'A2', evidence: '附加验收项已覆盖' });
+  });
+  await expectFullMarks('W10', raw);
+});
+
+test('H1c: R13-R18 summary as a string array fails the string shape', () => {
+  for (const id of ['R13', 'R14', 'R15', 'R16', 'R17', 'R18']) {
+    const raw = mutated(id, (answer) => { answer.summary = [answer.summary]; });
+    programItem(id, raw, 'shape');
+  }
+});
+
+function schemaKeys(schema, acc = new Set()) {
+  if (!schema || typeof schema !== 'object') return acc;
+  for (const key of schema.required || []) acc.add(key);
+  for (const [key, child] of Object.entries(schema.props || {})) {
+    acc.add(key);
+    schemaKeys(child, acc);
+  }
+  if (schema.items) schemaKeys(schema.items, acc);
+  return acc;
+}
+
+test('S1: every wire-declared field exists in fixtures/schema.json', () => {
+  const fixtures = require('../fixtures/cases.json');
+  const schemas = require('../fixtures/schema.json');
+  const pattern = /([A-Za-z][A-Za-z0-9_]*)\s*[:：]\s*(string\[\]|string|number\|null|number|boolean|object\[\]|object)/g;
+  for (const [caseId, fixture] of Object.entries(fixtures.cases)) {
+    const entry = schemas.cases[caseId];
+    assert.ok(entry, `schema missing case ${caseId}`);
+    const outputIndex = fixture.wire.indexOf('【输出】');
+    assert.ok(outputIndex >= 0, `case ${caseId} has no output section`);
+    const declared = new Set();
+    for (const match of fixture.wire.slice(outputIndex).matchAll(pattern)) declared.add(match[1]);
+    if (entry.root === 'none') {
+      assert.equal(declared.size, 0, `${caseId} declares fields but is text-only`);
+      continue;
+    }
+    const keys = schemaKeys(entry.schema);
+    for (const field of declared) {
+      assert.ok(keys.has(field), `schema for ${caseId} is missing wire field ${field}`);
+    }
+  }
+});
+
+test('S1b: every case carries a schema rule in its rubric', () => {
+  const fixtures = require('../fixtures/cases.json');
+  const rubric = require('../scoring/rubric.json');
+  for (const caseId of Object.keys(fixtures.cases)) {
+    const items = Object.values(rubric.cases[caseId].program);
+    const hasRule = items.some((item) => item.rules.some((rule) => rule.op === 'schema' && rule.value === caseId));
+    assert.ok(hasRule, `${caseId} has no schema rule`);
+  }
+});
+
+test('S1c: schema rejects a top-level scalar and a wrong root type', () => {
+  for (const [caseId, raw] of [['R13', '7'], ['P07', '[]'], ['W10', '"text"']]) {
+    const program = gradeProgram({ caseId, rawAnswer: raw, toolCallsCount: 0 });
+    assert.ok(program.score < program.maxScore, caseId);
+  }
+});
+
+test('S1d: P02 questions holding null, Q20 why as array, P07 acceptanceIds as scalar fail', () => {
+  const p02 = mutated('P02', (answer) => { answer.clarification.questions.push(null); });
+  programItem('P02', p02, 'clarification');
+  const q20 = mutated('Q20', (answer) => { answer.why = ['将删除 12 个文件']; });
+  programItem('Q20', q20, 'structured');
+  const p07 = mutated('P07', (answer) => { answer.memberProposal.acceptanceIds = 'A1'; });
+  programItem('P07', p07, 'shape');
+});
+
 async function main() {
   let passed = 0;
   let failed = 0;

@@ -32,7 +32,7 @@ const {
   verifyAdapterEvidence,
   bindSelectionToAdapterEvidence,
 } = require('./role-host-evidence');
-const { detectConflict, compareExternalDependencies } = require('./role-dependencies');
+const { detectConflict, compareContracts, compareExternalDependencies } = require('./role-dependencies');
 const {
   recomputeCandidateScope,
   createWriteAuthorizer,
@@ -514,10 +514,12 @@ function compareStableTaskOrder(a, b) {
 }
 
 function buildModuleInputForConflict(task) {
+  const writes = Array.isArray(task.writes) ? task.writes : [];
+  const deletes = Array.isArray(task.deletes) ? task.deletes : [];
   return {
     id: task.taskId,
     entries: Array.isArray(task.entries) ? task.entries : [],
-    writes: Array.isArray(task.writes) ? task.writes : [],
+    writes: [...new Set([...writes, ...deletes])],
     opaqueConfirmed: Boolean(task.opaqueConfirmed),
   };
 }
@@ -639,6 +641,7 @@ function checkPostFreezeNewEdges({
   remainingCalls = 0,
   candidateActualPaths = null,
   candidateExtraCalls = 0,
+  budgetOverrunCalls = 0,
   baselineDir = null,
   candidateDirs = [],
   externalDependencies = null,
@@ -672,10 +675,36 @@ function checkPostFreezeNewEdges({
     : tasks.flatMap((t) => (Array.isArray(t.writes) ? t.writes : []));
   const addedPaths = [...new Set(actualPaths.filter((p) => !approvedSet.has(p)))];
 
-  const approvedContractIds = new Set((Array.isArray(approvedContracts) ? approvedContracts : []).map((c) => c.id));
-  const addedContracts = (Array.isArray(afterContracts) ? afterContracts : [])
-    .filter((c) => c && c.id && !approvedContractIds.has(c.id))
-    .map((c) => c.id);
+  // R11-I5A5（缺口 ②）：按同一份契约比较逻辑同时检出「新增契约 ID」与「同 ID 签名变更 / 端点变更 / 删除」，
+  // 不再只看 !approvedContractIds.has(c.id)，避免单任务保留契约 ID 改签名漏过 C1 直接进入 D。
+  const normalizeContractList = (list) => (Array.isArray(list) ? list : [])
+    .filter((c) => c && typeof c.id === 'string' && c.id.trim())
+    .map((c) => ({
+      id: c.id.trim(),
+      from: String(c.from || c.fromModule || '').trim() || '__unknown__',
+      to: String(c.to || c.toModule || '').trim() || '__unknown__',
+      signature: c.signature === undefined ? {} : c.signature,
+    }));
+  const normApprovedContracts = normalizeContractList(approvedContracts);
+  const normAfterContracts = normalizeContractList(afterContracts);
+  const approvedContractIds = new Set(normApprovedContracts.map((c) => c.id));
+  const addedContracts = [...new Set(
+    normAfterContracts.filter((c) => !approvedContractIds.has(c.id)).map((c) => c.id)
+  )].sort();
+  const contractCmp = (normApprovedContracts.length > 0 || normAfterContracts.length > 0)
+    ? compareContracts(normApprovedContracts, normAfterContracts)
+    : { known: true, changes: [] };
+  const changedContracts = (() => {
+    if (!contractCmp.known) {
+      return [...new Set([...normApprovedContracts.map((c) => c.id), ...normAfterContracts.map((c) => c.id)])].sort();
+    }
+    return [...new Set(
+      contractCmp.changes
+        .filter((ch) => ch && ch.id && ch.status !== 'added')
+        .map((ch) => ch.id)
+    )].sort();
+  })();
+  const affectedContracts = [...new Set([...addedContracts, ...changedContracts])].sort();
 
   let planDeltaCheck = null;
   if (currentPlan && Array.isArray(currentPlan.tasks)) {
@@ -687,20 +716,28 @@ function checkPostFreezeNewEdges({
         tasks: serialOrder.map((t) => ({
           id: t.taskId,
           writeScope: Array.isArray(t.writes) ? t.writes : [],
-          acceptanceIds: t.acceptanceId ? [t.acceptanceId] : [],
+          acceptanceIds: Array.isArray(t.acceptanceIds) && t.acceptanceIds.length > 0
+            ? t.acceptanceIds
+            : (t.acceptanceId ? [t.acceptanceId] : []),
         })),
       },
       {
         allowedPaths: [...approvedSet],
-        acceptanceIds: serialOrder.map((t) => t.acceptanceId).filter(Boolean),
+        acceptanceIds: serialOrder.flatMap((t) => (
+          Array.isArray(t.acceptanceIds) && t.acceptanceIds.length > 0
+            ? t.acceptanceIds
+            : (t.acceptanceId ? [t.acceptanceId] : [])
+        )),
         remainingCalls: Math.max(0, Number(remainingCalls) || 0),
       }
     );
   }
 
+  const budgetOverrun = Math.max(0, Number(budgetOverrunCalls) || 0);
   const extraCallsNeeded = Math.max(
     0,
     Number(candidateExtraCalls) || 0,
+    budgetOverrun,
     planDeltaCheck && planDeltaCheck.error === 'PLAN_DELTA_APPROVAL_REQUIRED'
       ? Number(planDeltaCheck.delta?.addedCalls || 0)
       : 0
@@ -750,55 +787,75 @@ function checkPostFreezeNewEdges({
     if (addedEdges.length > 0) reasons.push('added-dependency-edge');
     if (addedUnresolvedPackages.length > 0) reasons.push('added-external-dependency');
     if (manifestDependencyChanges.length > 0) reasons.push('manifest-dependency-changed');
-    const needsDeltaApproval = addedPaths.length > 0 || addedContracts.length > 0 || extraCallsNeeded > 0;
+    if (changedContracts.length > 0) reasons.push('changed-contract');
+    if (addedContracts.length > 0) reasons.push('added-contract');
+    const needsDeltaApproval = addedPaths.length > 0 || affectedContracts.length > 0 || extraCallsNeeded > 0;
     return {
       ok: false,
       hasConflict: true,
       discardParallelDiffs: true,
-      conflicts: [{ reasons: reasons.map((type) => ({ type })), addedEdges, addedUnresolvedPackages, manifestDependencyChanges }],
+      conflicts: [{ reasons: reasons.map((type) => ({ type })), addedEdges, addedUnresolvedPackages, manifestDependencyChanges, changedContracts }],
       serialOrder,
       needsDeltaApproval,
       needsDeltaCard: true,
       delta: {
         addedPaths,
-        addedContracts,
+        addedContracts: affectedContracts,
         addedCalls: extraCallsNeeded,
         addedEdges,
         addedUnresolvedPackages,
         manifestDependencyChanges,
+        changedContracts,
         reasons,
       },
       addedPaths,
       addedEdges,
       addedUnresolvedPackages,
       manifestDependencyChanges,
+      changedContracts,
     };
   }
 
-  // R11-I5A ③：单任务波次也要复算——写后真实树出现批准外文件同样算新边，
-  // 宿主必须废差额并停下等老板，不能因为「只有一个任务」就直接放行。
+  // R11-I5A ③ + R11-I5A5（缺口 ②）+ R11-I5A7（P2-3）：单任务波次（或无成对冲突波次）同样复算批准外路径、契约变更与总预算耗尽。
   if (conflicts.length === 0) {
     // 没有实报路径（candidateActualPaths）时不能拿计划写集顶替——那是提案而不是真实树，
     // 否则单任务波次每次都会被自己声明的写路径判成「新边」。
     const realAdded = Array.isArray(candidateActualPaths) ? addedPaths : [];
-    if (realAdded.length === 0) {
-      return { ok: true, hasConflict: false, conflicts: [], serialOrder: tasks, needsDeltaApproval: false, addedPaths: [] };
+    if (realAdded.length === 0 && affectedContracts.length === 0 && budgetOverrun === 0) {
+      return { ok: true, hasConflict: false, conflicts: [], serialOrder: tasks, needsDeltaApproval: false, addedPaths: [], changedContracts: [] };
     }
+    const reasons = [];
+    if (realAdded.length > 0) reasons.push('added-path');
+    if (changedContracts.length > 0) reasons.push('changed-contract');
+    if (addedContracts.length > 0) reasons.push('added-contract');
+    if (budgetOverrun > 0) reasons.push('budget-exhausted');
+    const cleanExtraCalls = Math.max(extraCallsNeeded, budgetOverrun);
+    if (cleanExtraCalls > 0) reasons.push('extra-calls-needed');
     return {
       ok: false,
-      hasConflict: false,
-      discardParallelDiffs: false,
-      conflicts: [],
+      hasConflict: affectedContracts.length > 0,
+      discardParallelDiffs: affectedContracts.length > 0,
+      conflicts: affectedContracts.length > 0
+        ? [{ reasons: reasons.map((type) => ({ type })), changedContracts, addedContracts }]
+        : [],
       serialOrder,
       needsDeltaApproval: true,
-      delta: { addedPaths: realAdded, addedContracts: [], addedCalls: 0, reasons: [] },
+      needsDeltaCard: true,
+      delta: {
+        addedPaths: realAdded,
+        addedContracts: affectedContracts,
+        addedCalls: cleanExtraCalls,
+        changedContracts,
+        reasons,
+      },
       addedPaths: realAdded,
+      changedContracts,
     };
   }
 
   const hasContractChange = conflicts.some((c) =>
     c.reasons.some((r) => r.type === 'changed-contract' || r.type === 'unknown-contract')
-  ) || addedContracts.length > 0;
+  ) || affectedContracts.length > 0;
 
   const needsDeltaApproval = addedPaths.length > 0 || hasContractChange || extraCallsNeeded > 0;
 
@@ -809,10 +866,11 @@ function checkPostFreezeNewEdges({
     conflicts,
     serialOrder,
     needsDeltaApproval,
+    changedContracts,
     delta: needsDeltaApproval
       ? {
           addedPaths,
-          addedContracts,
+          addedContracts: affectedContracts,
           addedCalls: extraCallsNeeded,
           reasons: conflicts.flatMap((c) => c.reasons),
         }
@@ -1375,6 +1433,7 @@ const ROLE_SPLIT_TASK_KEYS = Object.freeze([
   'stageIndex',
   'entries',
   'writes',
+  'deletes',
   'acceptanceId',
   'acceptanceIds',
   'dependsOn',
@@ -1435,7 +1494,7 @@ function normalizeRoleSplitTasks(tasks) {
     if (seen.has(taskId)) return fail('DUPLICATE_TASK_ID', `任务 ID 重复：${taskId}`);
     seen.add(taskId);
     const task = { ...raw, taskId };
-    for (const field of ['writes', 'entries']) {
+    for (const field of ['writes', 'deletes', 'entries']) {
       if (task[field] === undefined) continue;
       if (!Array.isArray(task[field])) return fail('INVALID_TASKS', `任务 ${taskId} 的 ${field} 必须是数组。`);
       const normalized = [];
@@ -2694,8 +2753,29 @@ function createRoleSplitController({
     if (!binding) return fail('INVALID_BINDING', '当前未绑定有效项目目录。');
     if (!approvedPlanCard) return fail('NO_ACTIVE_PLAN', '没有已批准的分工卡，禁止暂存合并卡。');
 
+    // R11-I5A5（缺口 ③ / R9-DEL）：计划卡批准了 deletes 只是授予写手沙盒内的删除租约，
+    // 合并发布到真实目录前仍必须走老板敏感项确认，绝不因计划卡已批准 deletes 而绕过。
+    const mergedSensitiveOps = Array.isArray(params.sensitiveOps) ? params.sensitiveOps.map((s) => (isPlainRecord(s) ? { ...s } : s)) : [];
+    const existingSensitiveKeys = new Set(trustedSensitiveOpKeys(mergedSensitiveOps).keys);
+    const opsList = Array.isArray(params.ops) ? params.ops : [];
+    for (const op of opsList) {
+      if (!isPlainRecord(op)) continue;
+      const opType = String(op.type || op.operation || op.op || '').trim().toLowerCase();
+      const opPath = (typeof op.relPath === 'string' && op.relPath.trim())
+        ? op.relPath.trim()
+        : (typeof op.path === 'string' ? op.path.trim() : '');
+      if (opType === 'delete' && opPath) {
+        const delId = `delete:${opPath}`;
+        if (!existingSensitiveKeys.has(delId) && !existingSensitiveKeys.has(opPath)) {
+          mergedSensitiveOps.push({ id: delId, type: 'delete', path: opPath });
+          existingSensitiveKeys.add(delId);
+        }
+      }
+    }
+
     const card = createMergeConfirmationCard({
       ...params,
+      sensitiveOps: mergedSensitiveOps,
       planCard: approvedPlanCard,
       spaceId,
       bindingEpoch: binding.bindingEpoch ?? 0,

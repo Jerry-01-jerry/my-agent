@@ -1808,6 +1808,90 @@ async function runHostEvidenceTests(test) {
     }
   });
 
+  // ── R11-I5A5 缺口 ①：运行时注册适配器声明 echoBackfill:true 必须保留并在选人层被排除 ──
+  await test('R11-I5A5 缺口①：运行时写手/测试适配器声明 echoBackfill:true 保留标记并在选人层被排除', () => {
+    const workers = require('../workers');
+    const channelCap = 'tester_text_channel';
+    const regWriterBackfill = workers.registerRoleSplitAdapter({
+      toolId: 'sandbox-writer:i5a5-backfill-w',
+      kind: 'writer',
+      model: 'Qwen4-Max',
+      family: 'alibaba',
+      capabilities: ['projectWrite'],
+      echoBackfill: true,
+      invoke: async () => ({ ok: true }),
+    });
+    const regTesterBackfill = workers.registerRoleSplitAdapter({
+      toolId: 'role-test-i5a5-backfill-t',
+      kind: 'tester',
+      model: 'kimi-k2',
+      family: 'kimi',
+      capabilities: [channelCap],
+      echoBackfill: true,
+      invoke: async () => ({ ok: true }),
+    });
+    const regWriterClean = workers.registerRoleSplitAdapter({
+      toolId: 'sandbox-writer:i5a5-clean-w',
+      kind: 'writer',
+      model: 'Qwen4-Max',
+      family: 'alibaba',
+      capabilities: ['projectWrite'],
+      invoke: async () => ({ ok: true }),
+    });
+    assert.equal(regWriterBackfill.ok, true);
+    assert.equal(regTesterBackfill.ok, true);
+    assert.equal(regWriterClean.ok, true);
+    try {
+      // 1) workers 注册表归一化必须保留 echoBackfill（true 与 false）
+      const gotWriterBackfill = workers.getRoleSplitAdapter('sandbox-writer:i5a5-backfill-w');
+      const gotTesterBackfill = workers.getRoleSplitAdapter('role-test-i5a5-backfill-t');
+      const gotWriterClean = workers.getRoleSplitAdapter('sandbox-writer:i5a5-clean-w');
+      assert.equal(gotWriterBackfill && gotWriterBackfill.echoBackfill, true, '运行时写手 echoBackfill:true 必须保留');
+      assert.equal(gotTesterBackfill && gotTesterBackfill.echoBackfill, true, '运行时测试员 echoBackfill:true 必须保留');
+      assert.equal(gotWriterClean && gotWriterClean.echoBackfill, false, '未声明 echoBackfill 的运行时写手应为 false');
+
+      const listed = workers.listRoleSplitAdapters();
+      assert.equal(listed.find((a) => a.toolId === 'sandbox-writer:i5a5-backfill-w')?.echoBackfill, true);
+      assert.equal(listed.find((a) => a.toolId === 'role-test-i5a5-backfill-t')?.echoBackfill, true);
+
+      // 2) 只有 echoBackfill:true 的运行时写手时，选人层拒绝出卡
+      const onlyBackfillWriter = hostEvidence.buildRoleVendorEvidence({
+        installedAdapters: {
+          'sandbox-writer:i5a5-backfill-w': { installed: true, toolId: 'sandbox-writer:i5a5-backfill-w', toolVersion: '1.0.0', capabilities: ['projectWrite'] },
+          'cli-reviewer:deepseek': { installed: true, toolId: 'cli-reviewer:deepseek', toolVersion: '1.0.0', capabilities: ['review'] },
+          'role-test-good': { installed: true, toolId: 'role-test-good', toolVersion: '1.0.0', model: 'kimi-k2', family: 'kimi', capabilities: [channelCap] },
+        },
+        catalogs: [
+          { toolId: 'sandbox-writer:i5a5-backfill-w', kind: 'writer', model: 'Qwen4-Max', family: 'alibaba', capabilities: ['projectWrite'], echoBackfill: gotWriterBackfill.echoBackfill },
+          { toolId: 'cli-reviewer:deepseek', kind: 'cli_reviewer', model: 'deepseek-v3', family: 'deepseek', capabilities: ['review'] },
+        ],
+        requiredAdapters: [],
+      });
+      assert.equal(onlyBackfillWriter.ok, false, '只有 echoBackfill:true 运行时写手时必须拒出卡');
+      assert.equal(onlyBackfillWriter.reason, 'WRITER_TOOL_NOT_WRITABLE');
+
+      // 3) 只有 echoBackfill:true 的运行时测试员时，选人层拒绝出卡
+      const onlyBackfillTester = hostEvidence.buildRoleVendorEvidence({
+        installedAdapters: {
+          'sandbox-writer:i5a5-clean-w': { installed: true, toolId: 'sandbox-writer:i5a5-clean-w', toolVersion: '1.0.0', capabilities: ['projectWrite'] },
+          'cli-reviewer:deepseek': { installed: true, toolId: 'cli-reviewer:deepseek', toolVersion: '1.0.0', capabilities: ['review'] },
+          'role-test-i5a5-backfill-t': { installed: true, toolId: 'role-test-i5a5-backfill-t', toolVersion: '1.0.0', capabilities: [channelCap] },
+        },
+        catalogs: [
+          { toolId: 'sandbox-writer:i5a5-clean-w', kind: 'writer', model: 'Qwen4-Max', family: 'alibaba', capabilities: ['projectWrite'], echoBackfill: gotWriterClean.echoBackfill },
+          { toolId: 'cli-reviewer:deepseek', kind: 'cli_reviewer', model: 'deepseek-v3', family: 'deepseek', capabilities: ['review'] },
+        ],
+        requiredAdapters: [],
+      });
+      assert.equal(onlyBackfillTester.ok, false, '只有 echoBackfill:true 运行时测试员时必须拒出卡');
+      assert.equal(onlyBackfillTester.reason, 'TESTER_CHANNEL_MISSING');
+    } finally {
+      workers.unregisterRoleSplitAdapter('sandbox-writer:i5a5-backfill-w');
+      workers.unregisterRoleSplitAdapter('role-test-i5a5-backfill-t');
+      workers.unregisterRoleSplitAdapter('sandbox-writer:i5a5-clean-w');
+    }
+  });
+
   for (const dir of tempDirs) {
     try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {}
   }

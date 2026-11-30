@@ -872,11 +872,30 @@ function classifyProjectPlan(input = {}) {
     if (taskWriters.length !== 1) allTaskWritersSingle = false;
     for (const w of taskWriters) writersSet.add(w);
 
-    const parsedWrites = normalizeWrites(task.writes);
-    if (!parsedWrites.valid || parsedWrites.entries.length === 0) {
+    const parsedWrites = task.writes === undefined && Array.isArray(task.deletes)
+      ? { valid: true, entries: [] }
+      : normalizeWrites(task.writes);
+    const parsedDeletes = (() => {
+      if (task.deletes === undefined) return { valid: true, entries: [] };
+      if (!Array.isArray(task.deletes)) return { valid: false, entries: [] };
+      const entries = [];
+      let valid = true;
+      for (const item of task.deletes) {
+        if (typeof item === 'string' && item.trim()) {
+          entries.push({ op: 'delete', path: item });
+        } else if (isPlainRecord(item) && typeof (item.path || item.fromPath || item.from) === 'string' && String(item.path || item.fromPath || item.from).trim()) {
+          entries.push({ op: 'delete', path: String(item.path || item.fromPath || item.from) });
+        } else {
+          valid = false;
+        }
+      }
+      return { valid, entries };
+    })();
+    const combinedWriteEntries = [...parsedWrites.entries, ...parsedDeletes.entries];
+    if (!parsedWrites.valid || !parsedDeletes.valid || combinedWriteEntries.length === 0) {
       exactWriteSetVerifiable = false;
     }
-    for (const entry of parsedWrites.entries) {
+    for (const entry of combinedWriteEntries) {
       if (entry.op === 'move') {
         hasMove = true;
         const fromC = canon.canonicalize(entry.from);

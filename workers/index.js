@@ -514,6 +514,7 @@ function normalizeRoleSplitAdapter(input) {
       family: input.family || null,
       label: input.label || toolId,
       capabilities,
+      echoBackfill: input.echoBackfill === true,
       invoke: input.invoke,
       registeredAt: Date.now(),
     },
@@ -599,6 +600,7 @@ function buildQoderRoleSplitAdapter() {
     model: EXPERIMENTAL_QODER_WRITER_META.model || QODER_DEFAULT_MODEL,
     family: EXPERIMENTAL_QODER_WRITER_META.family,
     capabilities: ['projectWrite'],
+    echoBackfill: true,
     invoke: async ({ call = {}, request = {} } = {}) => {
       const writer = getBuiltinQoderRoleSplitWriter();
       if (!writer || typeof writer.runSandboxedWriteAndFreeze !== 'function') {

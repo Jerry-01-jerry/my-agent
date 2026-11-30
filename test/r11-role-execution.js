@@ -600,6 +600,1610 @@ async function runRoleExecutionTests(test) {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  // ── R11-I5A5 正式回归（4 条边界探针 + 旧探针夹具去 Qoder 化）────────────────────
+
+  function makeI5A5ProjectFixture({
+    writerToolId = 'sandbox-writer:i5a5-qwen',
+    writerModel = 'Qwen4-Max',
+    writerFamily = 'alibaba',
+    writerEchoBackfill = false,
+    writerInvoke = null,
+    testerToolId = 'role-test-i5a5-kimi',
+    testerModel = 'kimi-k2',
+    testerFamily = 'kimi',
+    testerEchoBackfill = false,
+    testerInvoke = null,
+    initialFiles = {
+      'package.json': JSON.stringify({ name: 'i5a5-proj', version: '1.0.0', scripts: { test: 'node -e "process.exit(0)"' } }),
+      'a.js': 'module.exports = { calc(x) { return x + 1; } };\n',
+      'b.js': 'module.exports = { tag: "b" };\n',
+    },
+  } = {}) {
+    const { createProjectManager } = require('../project/run');
+    const workers = require('../workers');
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'r11-i5a5-pm-'));
+    const projDir = path.join(tmpRoot, 'proj');
+    const dataDir = path.join(tmpRoot, 'data');
+    const reportPath = path.join(tmpRoot, 'report.md');
+    fs.mkdirSync(projDir, { recursive: true });
+    fs.mkdirSync(dataDir, { recursive: true });
+    for (const [rel, content] of Object.entries(initialFiles)) {
+      const abs = path.join(projDir, ...rel.split('/'));
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, content, 'utf8');
+    }
+    fs.writeFileSync(reportPath, '# R11-I5A5 验收报告\n', 'utf8');
+    const crypto = require('node:crypto');
+    const reportSha = crypto.createHash('sha256').update(fs.readFileSync(reportPath)).digest('hex');
+
+    const registeredIds = [];
+    if (writerToolId && writerToolId !== 'sandbox-writer:qoder') {
+      const regW = workers.registerRoleSplitAdapter({
+        toolId: writerToolId,
+        kind: 'writer',
+        model: writerModel,
+        family: writerFamily,
+        capabilities: ['projectWrite'],
+        echoBackfill: writerEchoBackfill,
+        invoke: writerInvoke || (async ({ call, request }) => ({
+          ok: true,
+          meta: {
+            callId: call.callId,
+            sessionId: call.sessionId,
+            stageId: call.stageId,
+            treeHash: call.treeHash,
+            model: writerModel,
+            toolId: writerToolId,
+            family: writerFamily,
+            adapterId: writerToolId,
+          },
+          response: {
+            edits: (request.allowedPaths || []).map((rel) => ({ path: rel, content: `module.exports = { updated: "${rel}" };\n` })),
+          },
+        })),
+      });
+      assert.equal(regW.ok, true, JSON.stringify(regW));
+      registeredIds.push(writerToolId);
+    }
+    if (testerToolId) {
+      const regT = workers.registerRoleSplitAdapter({
+        toolId: testerToolId,
+        kind: 'tester',
+        model: testerModel,
+        family: testerFamily,
+        capabilities: ['tester_text_channel'],
+        echoBackfill: testerEchoBackfill,
+        invoke: testerInvoke || (async ({ call, request }) => {
+          const pack = request && request.pack ? request.pack : {};
+          const testPath = (pack.allowedTestPaths && pack.allowedTestPaths[0]) || 'tests/blind.test.js';
+          const accId = (pack.acceptanceIds && pack.acceptanceIds[0]) || 'A1';
+          const entry = (pack.publicEntries && pack.publicEntries[0])
+            ? pack.publicEntries[0].specifier.replace(/^\.\//, '')
+            : 'a.js';
+          const source = [
+            "const { test } = require('node:test');",
+            "const assert = require('node:assert');",
+            `const target = require('../${entry}');`,
+            `test('${accId}', () => { assert.ok(target !== undefined); });`,
+            '',
+          ].join('\n');
+          return {
+            ok: true,
+            meta: {
+              callId: call.callId,
+              sessionId: call.sessionId,
+              stageId: call.stageId,
+              treeHash: call.treeHash,
+              model: testerModel,
+              toolId: testerToolId,
+              family: testerFamily,
+              adapterId: testerToolId,
+            },
+            response: {
+              channel: 'tester_text_channel',
+              toolId: testerToolId,
+              passed: true,
+              files: [{
+                path: testPath,
+                source,
+                acceptanceId: accId,
+                cases: [{ id: 'case-1', name: accId, acceptanceId: accId }],
+              }],
+            },
+          };
+        }),
+      });
+      assert.equal(regT.ok, true, JSON.stringify(regT));
+      registeredIds.push(testerToolId);
+    }
+
+    const roleAdmission = require('../project/role-admission');
+    const CAP = roleAdmission.ADAPTER_CAPABILITIES;
+    const installedAdapters = {
+      ...(writerToolId ? {
+        [writerToolId]: {
+          installed: true,
+          toolId: writerToolId,
+          toolVersion: '1.0.0',
+          capabilities: [CAP.CLI_FREEZE_RECOMPUTE, CAP.FILE_TOOL_PREWRITE_GATE],
+        },
+      } : {}),
+      'cli-reviewer:zhipu': {
+        installed: true,
+        toolId: 'cli-reviewer:zhipu',
+        toolVersion: '1.0.0',
+        capabilities: [CAP.CLI_FREEZE_RECOMPUTE],
+      },
+      ...(testerToolId ? {
+        [testerToolId]: {
+          installed: true,
+          toolId: testerToolId,
+          toolVersion: '1.0.0',
+          capabilities: [CAP.TESTER_TEXT_CHANNEL],
+        },
+      } : {}),
+    };
+
+    const implVersion = roleAdmission.ROLE_SPLIT_IMPL_VERSION;
+    const recordPath = path.join(tmpRoot, 'role-split-admission.json');
+    const registryPath = path.join(tmpRoot, 'role-split-adapters.json');
+    const registryAdapters = {};
+    for (const [id, entry] of Object.entries(installedAdapters)) {
+      const fp = roleAdmission.computeAdapterFingerprint(entry);
+      registryAdapters[id] = { ...entry, enabled: true, acceptanceFingerprint: fp };
+      installedAdapters[id] = { ...entry, acceptanceFingerprint: fp };
+    }
+    fs.writeFileSync(recordPath, JSON.stringify({
+      schemaVersion: roleAdmission.ADMISSION_SCHEMA_VERSION,
+      enabled: true,
+      implVersion,
+      acceptanceReportSha256: reportSha,
+      acceptanceReportPath: reportPath,
+    }), 'utf8');
+    fs.writeFileSync(registryPath, JSON.stringify({
+      schemaVersion: roleAdmission.ADAPTER_REGISTRY_SCHEMA_VERSION || roleAdmission.ADMISSION_SCHEMA_VERSION,
+      implVersion,
+      acceptanceReportSha256: reportSha,
+      adapters: registryAdapters,
+    }), 'utf8');
+
+    const pm = createProjectManager({
+      spaceId: 'spc-i5a5',
+      autonomyEventsV2: true,
+      autonomyDataDir: dataDir,
+      memberDataDir: dataDir,
+      backupBaseDir: path.join(tmpRoot, 'backups'),
+      lockDir: path.join(tmpRoot, 'locks'),
+      getRoleSplitAdmissionConfig: () => ({
+        recordPath,
+        registryPath,
+        runtimeVersion: implVersion,
+        acceptanceManifest: { [implVersion]: { approvedReportSha256: reportSha } },
+        reportPath,
+        installedAdapters,
+        requiredAdapters: Object.values(installedAdapters).map((a) => ({
+          toolId: a.toolId,
+          requiredCapability: a.capabilities[0],
+        })),
+      }),
+    });
+    const bound = pm.bindFolder(projDir);
+    assert.equal(bound.ok, true, JSON.stringify(bound));
+
+    const waitSettled = async (claimId, timeoutMs = 4000) => {
+      const start = Date.now();
+      while (Date.now() - start < timeoutMs) {
+        const st = pm.getRoleSplitRunState(claimId);
+        if (st && st.settled === true) return st;
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      return pm.getRoleSplitRunState(claimId);
+    };
+
+    const cleanup = () => {
+      for (const id of registeredIds) workers.unregisterRoleSplitAdapter(id);
+      try { pm.closeMemberStores('spc-i5a5'); } catch (_) {}
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    };
+
+    return { pm, projDir, dataDir, waitSettled, cleanup, workers };
+  }
+
+  await test('R11-I5A5 缺口①（边界探针转正）：真实项目管理器拒绝 echoBackfill:true 运行时写手，放行独立注册非回填写手', async () => {
+    // 1) 运行时写手声明 echoBackfill:true → 真实项目管理器拒出卡，无 claimId
+    const fxBad = makeI5A5ProjectFixture({
+      writerToolId: 'sandbox-writer:i5a5-bf-only',
+      writerEchoBackfill: true,
+    });
+    try {
+      const got = fxBad.workers.getRoleSplitAdapter('sandbox-writer:i5a5-bf-only');
+      assert.equal(got && got.echoBackfill, true, 'workers 注册表必须保留 echoBackfill:true');
+      const proposed = fxBad.pm.proposeRoleSplit({
+        goal: '验证运行时回填标记排除',
+        tasks: [{ taskId: 't1', writes: ['a.js'] }],
+      });
+      assert.equal(proposed.ok, false, `echoBackfill:true 运行时写手不得出卡：${JSON.stringify(proposed)}`);
+      assert.equal(proposed.claimId, undefined);
+    } finally {
+      fxBad.cleanup();
+    }
+
+    // 2) 独立注册的非回填写手（非 Qoder ID）→ 正常出卡、保留模型 Qwen4-Max、运行到 writers-done
+    const fxGood = makeI5A5ProjectFixture({
+      writerToolId: 'sandbox-writer:i5a5-non-qoder',
+      writerModel: 'Qwen4-Max',
+      writerFamily: 'alibaba',
+      writerEchoBackfill: false,
+    });
+    try {
+      const proposed = fxGood.pm.proposeRoleSplit({
+        goal: '验证独立注册非 Qoder 写手',
+        tasks: [{ taskId: 't1', writes: ['a.js'], acceptanceIds: ['A1'] }],
+      });
+      assert.equal(proposed.ok, true, JSON.stringify(proposed));
+      assert.equal(proposed.card.vendorSelection.writers[0].toolId, 'sandbox-writer:i5a5-non-qoder');
+      assert.equal(proposed.card.vendorSelection.writers[0].model, 'Qwen4-Max');
+      const approved = fxGood.pm.approveRoleSplitPlan({
+        planId: proposed.card.planId,
+        revision: proposed.card.revision,
+        expectedModeRevision: proposed.card.modeRevision,
+        maxCalls: proposed.card.budget.maxCalls,
+      });
+      assert.equal(approved.ok, true, JSON.stringify(approved));
+      const runState = await fxGood.waitSettled(approved.claimId);
+      assert.equal(runState.status, 'writers-done', JSON.stringify(runState));
+    } finally {
+      fxGood.cleanup();
+    }
+  });
+
+  await test('R11-I5A5 缺口②（边界探针转正）：同 ID 契约签名变更（宿主自算候选树与返回体变更）触发 C1 差额卡且不进 D，重排按真实剩余量算差额', async () => {
+    // 1) 宿主自算候选树：写手把 a.js 导出函数签名从 calc(x) 改成 calc(x, y) 且不报 response.contracts → C1 必拦并暂存差额卡，D 调用 0 次
+    let testerCallsA = 0;
+    const fxHostDerived = makeI5A5ProjectFixture({
+      writerToolId: 'sandbox-writer:i5a5-sig-host',
+      writerInvoke: async ({ call }) => ({
+        ok: true,
+        meta: {
+          callId: call.callId,
+          sessionId: call.sessionId,
+          stageId: call.stageId,
+          treeHash: call.treeHash,
+          model: 'Qwen4-Max',
+          toolId: 'sandbox-writer:i5a5-sig-host',
+          family: 'alibaba',
+          adapterId: 'sandbox-writer:i5a5-sig-host',
+        },
+        response: {
+          edits: [{ path: 'a.js', content: 'module.exports = { calc(x, y) { return x + y; } };\n' }],
+          // 刻意不回传 contracts，验证宿主必须从候选树自算写后契约
+        },
+      }),
+      testerInvoke: async () => {
+        testerCallsA += 1;
+        return { ok: true, response: { channel: 'tester_text_channel', passed: true, files: [] } };
+      },
+    });
+    try {
+      const proposed = fxHostDerived.pm.proposeRoleSplit({
+        goal: '验证宿主自算同 ID 契约签名变更',
+        tasks: [{
+          taskId: 'sig1',
+          writes: ['a.js'],
+          acceptanceIds: ['A1'],
+          contracts: [{ id: 'c-a', from: 'a.js', to: 'b.js', signature: { fn: 'calc', arity: 1 } }],
+        }],
+      });
+      assert.equal(proposed.ok, true, JSON.stringify(proposed));
+      const approved = fxHostDerived.pm.approveRoleSplitPlan({
+        planId: proposed.card.planId,
+        revision: proposed.card.revision,
+        expectedModeRevision: proposed.card.modeRevision,
+        maxCalls: proposed.card.budget.maxCalls,
+      });
+      assert.equal(approved.ok, true, JSON.stringify(approved));
+      const runState = await fxHostDerived.waitSettled(approved.claimId);
+      assert.equal(runState.status, 'awaiting-delta', `宿主自算契约变更必须停在 awaiting-delta：${JSON.stringify(runState)}`);
+      assert.equal(runState.code, 'DELTA_APPROVAL_REQUIRED');
+      assert.equal(testerCallsA, 0, 'C1 拦住契约签名变更后绝不能进入 D 盲测');
+      const deltaCard = fxHostDerived.pm.getRoleSplitState().pendingDeltaCard;
+      assert.ok(deltaCard && deltaCard.deltaId, '必须暂存真实差额卡');
+      assert.deepEqual(deltaCard.delta.addedContracts, ['c-a']);
+    } finally {
+      fxHostDerived.cleanup();
+    }
+
+    // 2) R11-I5A6 对齐：候选树真实导出面变更且返回体同时带自报契约 → 宿主以真实导出面证据在 C1 拦截，D 调用 0 次
+    let testerCallsB = 0;
+    const fxDeclared = makeI5A5ProjectFixture({
+      writerToolId: 'sandbox-writer:i5a5-sig-decl',
+      writerInvoke: async ({ call }) => ({
+        ok: true,
+        meta: {
+          callId: call.callId,
+          sessionId: call.sessionId,
+          stageId: call.stageId,
+          treeHash: call.treeHash,
+          model: 'Qwen4-Max',
+          toolId: 'sandbox-writer:i5a5-sig-decl',
+          family: 'alibaba',
+          adapterId: 'sandbox-writer:i5a5-sig-decl',
+        },
+        response: {
+          edits: [{ path: 'a.js', content: 'module.exports = { calc(x, y) { return x + y; } };\n' }],
+          contracts: [{ id: 'c-a', from: 'a.js', to: 'b.js', signature: { fn: 'calc', version: 2 } }],
+        },
+      }),
+      testerInvoke: async () => {
+        testerCallsB += 1;
+        return { ok: true, response: { channel: 'tester_text_channel', passed: true, files: [] } };
+      },
+    });
+    try {
+      const proposed = fxDeclared.pm.proposeRoleSplit({
+        goal: '验证真实导出面变更并携带自报提示时在 C1 拦截',
+        tasks: [{
+          taskId: 'sig2',
+          writes: ['a.js'],
+          acceptanceIds: ['A1'],
+          contracts: [{ id: 'c-a', from: 'a.js', to: 'b.js', signature: { fn: 'calc', version: 1 } }],
+        }],
+      });
+      assert.equal(proposed.ok, true, JSON.stringify(proposed));
+      const approved = fxDeclared.pm.approveRoleSplitPlan({
+        planId: proposed.card.planId,
+        revision: proposed.card.revision,
+        expectedModeRevision: proposed.card.modeRevision,
+        maxCalls: proposed.card.budget.maxCalls,
+      });
+      assert.equal(approved.ok, true, JSON.stringify(approved));
+      const runState = await fxDeclared.waitSettled(approved.claimId);
+      assert.equal(runState.status, 'awaiting-delta', JSON.stringify(runState));
+      assert.equal(testerCallsB, 0, '同 ID 契约变更必须在 C1 拦截，不得进入 D 报 TEST_STALE_CONTRACT');
+      const deltaCard = fxDeclared.pm.getRoleSplitState().pendingDeltaCard;
+      assert.ok(deltaCard && deltaCard.delta.addedContracts.includes('c-a'));
+    } finally {
+      fxDeclared.cleanup();
+    }
+
+    // 3) 重排额外调用按真实剩余调用预算计算差额（不再固定 0）
+    const roleDeps = require('../project/role-dependencies');
+    const tmpGraphDir = fs.mkdtempSync(path.join(os.tmpdir(), 'r11-i5a5-calls-'));
+    try {
+      fs.writeFileSync(path.join(tmpGraphDir, 'a.js'), 'module.exports = 1;\n', 'utf8');
+      fs.writeFileSync(path.join(tmpGraphDir, 'b.js'), 'module.exports = 2;\n', 'utf8');
+      const baseGraph = roleDeps.buildDependencyGraph({ root: tmpGraphDir, entries: ['a.js', 'b.js'] });
+      const recomputed = roleExecution.checkPostFreezeNewEdges({
+        waveTasks: [
+          { taskId: 't1', writes: ['a.js'], acceptanceId: 'A1' },
+          { taskId: 't2', writes: ['b.js'], acceptanceId: 'A2' },
+        ],
+        baselineGraph: baseGraph,
+        candidateGraph: baseGraph,
+        approvedPaths: ['a.js', 'b.js'],
+        beforeContracts: [{ id: 'c-a', from: 'a.js', to: 'b.js', signature: { v: 1 } }],
+        afterContracts: [{ id: 'c-a', from: 'a.js', to: 'b.js', signature: { v: 2 } }],
+        approvedContracts: [{ id: 'c-a', from: 'a.js', to: 'b.js', signature: { v: 1 } }],
+        currentPlan: {
+          revision: 1,
+          tasks: [
+            { id: 't1', status: 'pending', writeScope: ['a.js'], acceptanceIds: ['A1'] },
+            { id: 't2', status: 'pending', writeScope: ['b.js'], acceptanceIds: ['A2'] },
+          ],
+        },
+        remainingCalls: 1,
+        candidateActualPaths: ['a.js', 'b.js'],
+        candidateExtraCalls: 0,
+      });
+      assert.equal(recomputed.ok, false);
+      assert.equal(recomputed.needsDeltaApproval, true);
+      assert.equal(recomputed.delta.addedCalls, 1, `2 任务重排、剩余 1 次调用时 addedCalls 必须为 1：${JSON.stringify(recomputed.delta)}`);
+      assert.deepEqual(recomputed.delta.addedContracts, ['c-a']);
+    } finally {
+      fs.rmSync(tmpGraphDir, { recursive: true, force: true });
+    }
+  });
+
+  await test('R11-I5A5 缺口③（边界探针转正）：批准任务 deletes 授予删除租约、冻结生成 delete 归属，合并发布仍强制老板删除确认（R9-DEL）', async () => {
+    const fx = makeI5A5ProjectFixture({
+      writerToolId: 'sandbox-writer:i5a5-del-w',
+      initialFiles: {
+        'package.json': JSON.stringify({ name: 'i5a5-del', version: '1.0.0', scripts: { test: 'node -e "process.exit(0)"' } }),
+        'a.js': 'module.exports = { keep: true };\n',
+        'obsolete.js': 'module.exports = { old: true };\n',
+      },
+      writerInvoke: async ({ call }) => ({
+        ok: true,
+        meta: {
+          callId: call.callId,
+          sessionId: call.sessionId,
+          stageId: call.stageId,
+          treeHash: call.treeHash,
+          model: 'Qwen4-Max',
+          toolId: 'sandbox-writer:i5a5-del-w',
+          family: 'alibaba',
+          adapterId: 'sandbox-writer:i5a5-del-w',
+        },
+        response: {
+          edits: [
+            { path: 'a.js', content: 'module.exports = { keep: true, cleaned: true };\n' },
+            { path: 'obsolete.js', operation: 'delete' },
+          ],
+        },
+      }),
+    });
+    try {
+      // 非法 deletes 路径仍被拒
+      const badPropose = fx.pm.proposeRoleSplit({
+        goal: '非法删除路径',
+        tasks: [{ taskId: 'd-bad', writes: ['a.js'], deletes: ['../escape.js'] }],
+      });
+      assert.equal(badPropose.ok, false);
+      assert.equal(badPropose.code, 'INVALID_TASKS');
+
+      // 合法 deletes 路径：出卡 → 批准 → 授予 delete 租约 → 写手删除 → 冻结生成 delete 条目 → writers-done
+      const proposed = fx.pm.proposeRoleSplit({
+        goal: '批准删除旧文件',
+        tasks: [{ taskId: 'd1', writes: ['a.js'], deletes: ['obsolete.js'], acceptanceIds: ['A1'] }],
+      });
+      assert.equal(proposed.ok, true, JSON.stringify(proposed));
+      assert.deepEqual(proposed.card.tasks[0].deletes, ['obsolete.js']);
+
+      const approved = fx.pm.approveRoleSplitPlan({
+        planId: proposed.card.planId,
+        revision: proposed.card.revision,
+        expectedModeRevision: proposed.card.modeRevision,
+        maxCalls: proposed.card.budget.maxCalls,
+      });
+      assert.equal(approved.ok, true, JSON.stringify(approved));
+      const runState = await fx.waitSettled(approved.claimId);
+      assert.equal(runState.status, 'writers-done', `批准的 deletes 必须走通租约与冻结：${JSON.stringify(runState)}`);
+      assert.deepEqual(runState.deletedPaths, ['obsolete.js']);
+      assert.ok(Array.isArray(runState.sensitiveOps) && runState.sensitiveOps.some((op) => op.id === 'delete:obsolete.js'));
+      // 真实项目目录尚未删除（必须等合并发布并经老板确认）
+      assert.equal(fs.existsSync(path.join(fx.projDir, 'obsolete.js')), true, '合并前真实项目目录不得提前删除');
+
+      // 合并卡即使未手工传 sensitiveOps，只要 ops 含 delete 就必须自动进入 sensitiveOps 并强制老板逐项确认（R9-DEL）
+      const staged = fx.pm.stageRoleSplitMergeCard({
+        finalTreeHash: runState.frozenTreeHash,
+        baselineTreeHash: 'a'.repeat(64),
+        ops: [
+          { op: 'modify', relPath: 'a.js', beforeHash: 'b'.repeat(64), afterHash: 'c'.repeat(64) },
+          { op: 'delete', relPath: 'obsolete.js', beforeHash: 'd'.repeat(64), afterHash: null },
+        ],
+      });
+      assert.equal(staged.ok, true, JSON.stringify(staged));
+      assert.ok(
+        staged.mergeCard.sensitiveOps.some((s) => s.id === 'delete:obsolete.js'),
+        `合并卡必须自动包含删除敏感项：${JSON.stringify(staged.mergeCard.sensitiveOps)}`
+      );
+
+      let appliedCalls = 0;
+      const unconfirmed = await fx.pm.approveRoleSplitMerge({
+        mergeCardId: staged.mergeCard.mergeCardId,
+        mergeCardVersion: staged.mergeCard.mergeCardVersion,
+        approvedSensitiveOps: [],
+      }, undefined, async () => { appliedCalls += 1; return { ok: true }; });
+      assert.equal(unconfirmed.ok, false, '未确认删除敏感项绝不能放行合并');
+      assert.equal(unconfirmed.code, 'SENSITIVE_OP_UNAPPROVED');
+      assert.equal(appliedCalls, 0);
+
+      const confirmed = await fx.pm.approveRoleSplitMerge({
+        mergeCardId: staged.mergeCard.mergeCardId,
+        mergeCardVersion: staged.mergeCard.mergeCardVersion,
+        approvedSensitiveOps: ['delete:obsolete.js'],
+      }, undefined, async () => { appliedCalls += 1; return { ok: true, receipt: { id: 'rcpt-del-1' } }; });
+      assert.equal(confirmed.ok, true, JSON.stringify(confirmed));
+      assert.equal(appliedCalls, 1);
+    } finally {
+      fx.cleanup();
+    }
+  });
+
+  await test('R11-I5A5 缺口④（边界探针转正）：同项目两张不同任务卡各失败一次不累计成 weak_capability', async () => {
+    const fx = makeI5A5ProjectFixture({
+      writerToolId: 'sandbox-writer:i5a5-attr-w',
+      writerInvoke: async () => ({
+        ok: false,
+        code: 'CAPABILITY_MISSING',
+        detail: '合成能力缺失失败',
+      }),
+    });
+    try {
+      // 第一张任务卡（写 a.js），调用一次写手并失败
+      const p1 = fx.pm.proposeRoleSplit({
+        goal: '任务卡 A',
+        tasks: [{ taskId: 't-a', writes: ['a.js'], acceptanceIds: ['A1'] }],
+      });
+      assert.equal(p1.ok, true, JSON.stringify(p1));
+      const a1 = fx.pm.approveRoleSplitPlan({
+        planId: p1.card.planId,
+        revision: p1.card.revision,
+        expectedModeRevision: p1.card.modeRevision,
+        maxCalls: p1.card.budget.maxCalls,
+      });
+      assert.equal(a1.ok, true, JSON.stringify(a1));
+      const r1 = await fx.waitSettled(a1.claimId);
+      assert.equal(r1.status, 'failed');
+      assert.ok(r1.attribution && fs.existsSync(r1.attribution.storePath), '首次失败必须落盘持久恢复存储');
+      assert.equal(r1.attribution.testFailureCount, 1, JSON.stringify(r1.attribution));
+      assert.equal(r1.attribution.sameContract, false, JSON.stringify(r1.attribution));
+      assert.notEqual(r1.attribution.category, 'weak_capability');
+
+      // 第二张不同任务卡（写 b.js），同样只调用一次写手并失败：不得被累计成 2 / weak_capability
+      const p2 = fx.pm.proposeRoleSplit({
+        goal: '任务卡 B',
+        tasks: [{ taskId: 't-b', writes: ['b.js'], acceptanceIds: ['A2'] }],
+      });
+      assert.equal(p2.ok, true, JSON.stringify(p2));
+      const a2 = fx.pm.approveRoleSplitPlan({
+        planId: p2.card.planId,
+        revision: p2.card.revision,
+        expectedModeRevision: p2.card.modeRevision,
+        maxCalls: p2.card.budget.maxCalls,
+      });
+      assert.equal(a2.ok, true, JSON.stringify(a2));
+      const r2 = await fx.waitSettled(a2.claimId);
+      assert.equal(r2.status, 'failed');
+      assert.equal(r2.attribution.testFailureCount, 1, `不同任务卡失败计数不得累加：${JSON.stringify(r2.attribution)}`);
+      assert.equal(r2.attribution.sameContract, false, JSON.stringify(r2.attribution));
+      assert.notEqual(r2.attribution.category, 'weak_capability', `两张不同任务卡各失败一次不得触发 weak_capability：${JSON.stringify(r2.attribution)}`);
+      assert.notEqual(r1.attribution.counterKey, r2.attribution.counterKey, '两张不同任务卡的 counterKey 必须不同');
+    } finally {
+      fx.cleanup();
+    }
+  });
+
+  await test('R11-I5A5 旧探针夹具去 Qoder 化回归：内置 Qoder 作负例被拒，独立非 Qoder 写手跑通双沙盒合图新边与错厂回显拒绝', async () => {
+    // 1) 负例：仅内置 Qoder 写手 → 拒出卡，无 claimId
+    const fxQoder = makeI5A5ProjectFixture({
+      writerToolId: 'sandbox-writer:qoder',
+    });
+    try {
+      const qProp = fxQoder.pm.proposeRoleSplit({
+        goal: '内置 Qoder 负例',
+        tasks: [{ taskId: 'q1', writes: ['a.js'] }],
+      });
+      assert.equal(qProp.ok, false, `内置 Qoder 必须被选人层拒绝：${JSON.stringify(qProp)}`);
+      assert.equal(qProp.claimId, undefined);
+    } finally {
+      fxQoder.cleanup();
+    }
+
+    // 2) 独立非 Qoder 写手：双任务同波，第二个沙盒独有 b.js -> a.js 新边 → 合图检出并停在 awaiting-delta
+    let mode = 'pair-new-edge';
+    const fxMig = makeI5A5ProjectFixture({
+      writerToolId: 'sandbox-writer:i5a5-mig-qwen',
+      writerModel: 'Qwen4-Max',
+      writerFamily: 'alibaba',
+      writerInvoke: async ({ call, request }) => {
+        if (mode === 'wrong-vendor') {
+          return {
+            ok: true,
+            meta: {
+              callId: call.callId,
+              sessionId: call.sessionId,
+              stageId: call.stageId,
+              treeHash: call.treeHash,
+              model: 'deepseek-v3',
+              toolId: 'sandbox-writer:i5a5-mig-qwen',
+              family: 'deepseek',
+              adapterId: 'sandbox-writer:i5a5-mig-qwen',
+            },
+            response: { edits: [{ path: 'a.js', content: 'module.exports = 1;\n' }] },
+          };
+        }
+        const rel = request.allowedPaths[0];
+        const content = rel === 'b.js'
+          ? 'const a = require("./a.js");\nmodule.exports = { a };\n'
+          : 'module.exports = { calc(x) { return x + 1; } };\n';
+        return {
+          ok: true,
+          meta: {
+            callId: call.callId,
+            sessionId: call.sessionId,
+            stageId: call.stageId,
+            treeHash: call.treeHash,
+            model: 'Qwen4-Max',
+            toolId: 'sandbox-writer:i5a5-mig-qwen',
+            family: 'alibaba',
+            adapterId: 'sandbox-writer:i5a5-mig-qwen',
+          },
+          response: { edits: [{ path: rel, content }] },
+        };
+      },
+    });
+    try {
+      const pEdge = fxMig.pm.proposeRoleSplit({
+        goal: '双沙盒合图新边（非 Qoder 写手）',
+        tasks: [
+          { taskId: 'p1', writes: ['a.js'], acceptanceIds: ['A1'] },
+          { taskId: 'p2', writes: ['b.js'], acceptanceIds: ['A2'] },
+        ],
+      });
+      assert.equal(pEdge.ok, true, JSON.stringify(pEdge));
+      const aEdge = fxMig.pm.approveRoleSplitPlan({
+        planId: pEdge.card.planId,
+        revision: pEdge.card.revision,
+        expectedModeRevision: pEdge.card.modeRevision,
+        maxCalls: pEdge.card.budget.maxCalls,
+      });
+      assert.equal(aEdge.ok, true, JSON.stringify(aEdge));
+      const rEdge = await fxMig.waitSettled(aEdge.claimId);
+      assert.equal(rEdge.status, 'awaiting-delta', JSON.stringify(rEdge));
+      assert.ok(rEdge.addedEdges.some((e) => e.from === 'b.js' && e.to === 'a.js'), JSON.stringify(rEdge.addedEdges));
+
+      // 3) 错厂实际回显 → 拒收并停在 failed
+      mode = 'wrong-vendor';
+      const pWrong = fxMig.pm.proposeRoleSplit({
+        goal: '写手错厂回显拒绝',
+        tasks: [{ taskId: 'w1', writes: ['a.js'], acceptanceIds: ['A1'] }],
+      });
+      assert.equal(pWrong.ok, true, JSON.stringify(pWrong));
+      const aWrong = fxMig.pm.approveRoleSplitPlan({
+        planId: pWrong.card.planId,
+        revision: pWrong.card.revision,
+        expectedModeRevision: pWrong.card.modeRevision,
+        maxCalls: pWrong.card.budget.maxCalls,
+      });
+      assert.equal(aWrong.ok, true, JSON.stringify(aWrong));
+      const rWrong = await fxMig.waitSettled(aWrong.claimId);
+      assert.equal(rWrong.status, 'failed', JSON.stringify(rWrong));
+    } finally {
+      fxMig.cleanup();
+    }
+  });
+
+  await test('R11-I5A6 P2-1a（残余套件转正）：经变量间接导出的函数由一参变两参，宿主自算导出面触发 C1 差额卡且不进 D', async () => {
+    const indirectPatterns = [
+      {
+        label: 'const-arrow-shorthand',
+        before: 'const calc = (x) => x + 1;\nmodule.exports = { calc };\n',
+        after: 'const calc = (x, y) => x + y;\nmodule.exports = { calc };\n',
+      },
+      {
+        label: 'fn-decl-exports-prop',
+        before: 'function calc(x) { return x + 1; }\nexports.calc = calc;\n',
+        after: 'function calc(x, y) { return x + y; }\nexports.calc = calc;\n',
+      },
+    ];
+    for (const pat of indirectPatterns) {
+      let testerCalls = 0;
+      const toolId = `sandbox-writer:i5a6-ind-${pat.label}`;
+      const fx = makeI5A5ProjectFixture({
+        writerToolId: toolId,
+        initialFiles: {
+          'package.json': JSON.stringify({ name: 'i5a6-ind', version: '1.0.0', scripts: { test: 'node -e "process.exit(0)"' } }),
+          'a.js': pat.before,
+          'b.js': 'module.exports = { run() { return 1; } };\n',
+        },
+        writerInvoke: async ({ call }) => ({
+          ok: true,
+          meta: {
+            callId: call.callId,
+            sessionId: call.sessionId,
+            stageId: call.stageId,
+            treeHash: call.treeHash,
+            model: 'Qwen4-Max',
+            toolId,
+            family: 'alibaba',
+            adapterId: toolId,
+          },
+          response: {
+            edits: [{ path: 'a.js', content: pat.after }],
+          },
+        }),
+        testerInvoke: async () => {
+          testerCalls += 1;
+          return { ok: true, response: { channel: 'tester_text_channel', passed: true, files: [] } };
+        },
+      });
+      try {
+        const proposed = fx.pm.proposeRoleSplit({
+          goal: `间接导出签名变更 (${pat.label})`,
+          tasks: [{
+            taskId: 'ind1',
+            writes: ['a.js'],
+            acceptanceIds: ['A1'],
+            contracts: [{ id: 'c-ind', from: 'a.js', to: 'b.js', signature: { fn: 'calc', arity: 1 } }],
+          }],
+        });
+        assert.equal(proposed.ok, true, JSON.stringify(proposed));
+        const approved = fx.pm.approveRoleSplitPlan({
+          planId: proposed.card.planId,
+          revision: proposed.card.revision,
+          expectedModeRevision: proposed.card.modeRevision,
+          maxCalls: proposed.card.budget.maxCalls,
+        });
+        assert.equal(approved.ok, true, JSON.stringify(approved));
+        const runState = await fx.waitSettled(approved.claimId);
+        assert.equal(runState.status, 'awaiting-delta', `${pat.label} 必须触发 C1 差额卡：${JSON.stringify(runState)}`);
+        assert.equal(runState.code, 'DELTA_APPROVAL_REQUIRED');
+        assert.equal(testerCalls, 0, `${pat.label} 不得进入 D 盲测`);
+        const deltaCard = fx.pm.getRoleSplitState().pendingDeltaCard;
+        assert.ok(deltaCard && deltaCard.delta.addedContracts.includes('c-ind'), JSON.stringify(deltaCard));
+      } finally {
+        fx.cleanup();
+      }
+    }
+  });
+
+  await test('R11-I5A6 P2-1b（残余+额外边界转正）：导出面未变时返回体自报同 ID 签名变更或新增契约不替换/不新增且不弹虚假差额卡', async () => {
+    const cases = [
+      {
+        label: 'real-endpoints-self-report',
+        approvedContract: { id: 'c-real', from: 'a.js', to: 'b.js', signature: { fn: 'calc', version: 1 } },
+        declaredContracts: [
+          { id: 'c-real', from: 'a.js', to: 'b.js', signature: { fn: 'calc', version: 99 } },
+          { id: 'c-fake-new', from: 'a.js', to: 'b.js', signature: { fn: 'ghost' } },
+        ],
+      },
+      {
+        label: 'non-file-endpoint-mod-root',
+        approvedContract: { id: 'c-mod', from: 'mod:root', to: 'b.js', signature: { fn: 'calc', version: 1 } },
+        declaredContracts: [
+          { id: 'c-mod', from: 'mod:root', to: 'b.js', signature: { fn: 'calc', version: 2 } },
+        ],
+      },
+    ];
+    for (const item of cases) {
+      let testerCalls = 0;
+      const toolId = `sandbox-writer:i5a6-norep-${item.label}`;
+      const fx = makeI5A5ProjectFixture({
+        writerToolId: toolId,
+        writerInvoke: async ({ call }) => ({
+          ok: true,
+          meta: {
+            callId: call.callId,
+            sessionId: call.sessionId,
+            stageId: call.stageId,
+            treeHash: call.treeHash,
+            model: 'Qwen4-Max',
+            toolId,
+            family: 'alibaba',
+            adapterId: toolId,
+          },
+          response: {
+            edits: [{ path: 'a.js', content: 'module.exports = { calc(x) { return x + 100; } };\n' }],
+            contracts: item.declaredContracts,
+          },
+        }),
+        testerInvoke: async ({ call }) => {
+          testerCalls += 1;
+          return {
+            ok: true,
+            meta: {
+              callId: call.callId,
+              sessionId: call.sessionId,
+              stageId: call.stageId,
+              treeHash: call.treeHash,
+              model: call.model,
+              toolId: call.toolId,
+              family: 'kimi',
+            },
+            response: {
+              channel: 'tester_text_channel',
+              toolId: call.toolId,
+              passed: true,
+              files: [{
+                path: 'tests/acceptance.test.js',
+                source: "const { test } = require('node:test');\nconst assert = require('node:assert');\nconst target = require('../a.js');\ntest('A1', () => { assert.ok(target !== undefined); });\n",
+                acceptanceId: 'A1',
+                cases: [{ id: 'case-1', name: 'A1', acceptanceId: 'A1' }],
+              }],
+            },
+          };
+        },
+      });
+      try {
+        const proposed = fx.pm.proposeRoleSplit({
+          goal: `自报契约无宿主证据不得触发假差额卡 (${item.label})`,
+          tasks: [{
+            taskId: 'nr1',
+            writes: ['a.js'],
+            acceptanceIds: ['A1'],
+            contracts: [item.approvedContract],
+          }],
+        });
+        assert.equal(proposed.ok, true, JSON.stringify(proposed));
+        const approved = fx.pm.approveRoleSplitPlan({
+          planId: proposed.card.planId,
+          revision: proposed.card.revision,
+          expectedModeRevision: proposed.card.modeRevision,
+          maxCalls: proposed.card.budget.maxCalls,
+        });
+        assert.equal(approved.ok, true, JSON.stringify(approved));
+        const runState = await fx.waitSettled(approved.claimId);
+        assert.equal(runState.status, 'writers-done', `${item.label} 导出面未变应进入 D 并完成：${JSON.stringify(runState)}`);
+        assert.equal(runState.lastWaveCheck, 'clean');
+        assert.equal(fx.pm.getRoleSplitState().pendingDeltaCard, null, '不得生成虚假差额卡');
+        assert.equal(testerCalls, 1, 'C1 clean 后应正常执行 D 盲测');
+      } finally {
+        fx.cleanup();
+      }
+    }
+  });
+
+  await test('R11-I5A6 P2-1c（残余套件转正）：两件同波任务中首份改导出签名、后份改另一文件，后份旧签名不覆盖首份新签名，C1 弹差额卡且 D 调用 0 次', async () => {
+    let writerCalls = 0;
+    let testerCalls = 0;
+    const toolId = 'sandbox-writer:i5a6-wave-merge';
+    const fx = makeI5A5ProjectFixture({
+      writerToolId: toolId,
+      initialFiles: {
+        'package.json': JSON.stringify({ name: 'i5a6-merge', version: '1.0.0', scripts: { test: 'node -e "process.exit(0)"' } }),
+        'a.js': 'module.exports = { calc(x) { return x + 1; } };\n',
+        'b.js': 'module.exports = { helper() { return 1; } };\n',
+      },
+      writerInvoke: async ({ call, request }) => {
+        writerCalls += 1;
+        const tid = request.task.taskId;
+        const edits = tid === 't1'
+          ? [{ path: 'a.js', content: 'module.exports = { calc(x, y) { return x + y; } };\n' }]
+          : [{ path: 'b.js', content: 'module.exports = { helper() { return 2; } };\n' }];
+        return {
+          ok: true,
+          meta: {
+            callId: call.callId,
+            sessionId: call.sessionId,
+            stageId: call.stageId,
+            treeHash: call.treeHash,
+            model: 'Qwen4-Max',
+            toolId,
+            family: 'alibaba',
+            adapterId: toolId,
+          },
+          response: { edits },
+        };
+      },
+      testerInvoke: async () => {
+        testerCalls += 1;
+        return { ok: true, response: { channel: 'tester_text_channel', passed: true, files: [] } };
+      },
+    });
+    try {
+      const proposed = fx.pm.proposeRoleSplit({
+        goal: '双任务同波，首份改契约导出签名、后份只改另一文件',
+        tasks: [
+          {
+            taskId: 't1',
+            writes: ['a.js'],
+            acceptanceIds: ['A1'],
+            contracts: [{ id: 'c-ab', from: 'a.js', to: 'b.js', signature: { fn: 'calc', arity: 1 } }],
+          },
+          {
+            taskId: 't2',
+            writes: ['b.js'],
+            acceptanceIds: ['A2'],
+          },
+        ],
+      });
+      assert.equal(proposed.ok, true, JSON.stringify(proposed));
+      const approved = fx.pm.approveRoleSplitPlan({
+        planId: proposed.card.planId,
+        revision: proposed.card.revision,
+        expectedModeRevision: proposed.card.modeRevision,
+        maxCalls: proposed.card.budget.maxCalls,
+      });
+      assert.equal(approved.ok, true, JSON.stringify(approved));
+      const runState = await fx.waitSettled(approved.claimId);
+      assert.equal(writerCalls, 2, '同波两件任务应各调用写手一次');
+      assert.equal(runState.status, 'awaiting-delta', `后份沙盒不得覆盖首份实算新签名：${JSON.stringify(runState)}`);
+      assert.equal(runState.code, 'DELTA_APPROVAL_REQUIRED');
+      assert.equal(testerCalls, 0, 'C1 检出契约变更后不得进入 D 盲测');
+      const deltaCard = fx.pm.getRoleSplitState().pendingDeltaCard;
+      assert.ok(deltaCard && deltaCard.delta.addedContracts.includes('c-ab'), JSON.stringify(deltaCard));
+    } finally {
+      fx.cleanup();
+    }
+  });
+
+  await test('R11-I5A6 P2-1d（预算自然耗尽回归）：项目管理器真实执行耗尽预算后触发 C1 重排，差额卡 addedCalls 按真实剩余量计算', async () => {
+    const toolId = 'sandbox-writer:i5a6-budget-exhaust';
+    const fx = makeI5A5ProjectFixture({
+      writerToolId: toolId,
+      initialFiles: {
+        'package.json': JSON.stringify({ name: 'i5a6-budget', version: '1.0.0', scripts: { test: 'node -e "process.exit(0)"' } }),
+        'a.js': 'module.exports = { calc(x) { return x + 1; } };\n',
+        'b.js': 'module.exports = { helper() { return 1; } };\n',
+      },
+      writerInvoke: async ({ call, request }) => {
+        const tid = request.task.taskId;
+        const edits = tid === 't1'
+          ? [{ path: 'a.js', content: 'module.exports = { calc(x, y) { return x + y; } };\n' }]
+          : [{ path: 'b.js', content: 'module.exports = { helper() { return 2; } };\n' }];
+        return {
+          ok: true,
+          meta: {
+            callId: call.callId,
+            sessionId: call.sessionId,
+            stageId: call.stageId,
+            treeHash: call.treeHash,
+            model: 'Qwen4-Max',
+            toolId,
+            family: 'alibaba',
+            adapterId: toolId,
+            calls: tid === 't1' ? 4 : 3,
+          },
+          response: { edits },
+        };
+      },
+    });
+    try {
+      const proposed = fx.pm.proposeRoleSplit({
+        goal: '验证预算自然耗尽时 addedCalls 真实计算',
+        tasks: [
+          {
+            taskId: 't1',
+            writes: ['a.js'],
+            acceptanceIds: ['A1'],
+            contracts: [{ id: 'c-ab', from: 'a.js', to: 'b.js', signature: { fn: 'calc', arity: 1 } }],
+          },
+          {
+            taskId: 't2',
+            writes: ['b.js'],
+            acceptanceIds: ['A2'],
+          },
+        ],
+      });
+      assert.equal(proposed.ok, true, JSON.stringify(proposed));
+      const approved = fx.pm.approveRoleSplitPlan({
+        planId: proposed.card.planId,
+        revision: proposed.card.revision,
+        expectedModeRevision: proposed.card.modeRevision,
+        maxCalls: proposed.card.budget.maxCalls,
+      });
+      assert.equal(approved.ok, true, JSON.stringify(approved));
+      const runState = await fx.waitSettled(approved.claimId);
+      assert.equal(runState.status, 'awaiting-delta', JSON.stringify(runState));
+      assert.equal(runState.remainingCalls, 0, '2 任务实际消耗 4+3=7 次（上限 9 扣 2 验收预留后剩 0）');
+      const deltaCard = fx.pm.getRoleSplitState().pendingDeltaCard;
+      assert.ok(deltaCard && deltaCard.delta, JSON.stringify(deltaCard));
+      assert.equal(deltaCard.delta.addedCalls, 2, `自然耗尽预算后 2 任务重排的 addedCalls 应为 2：${JSON.stringify(deltaCard.delta)}`);
+    } finally {
+      fx.cleanup();
+    }
+  });
+
+  await test('R11-I5A6 P2-2（残余套件转正）：普通 writes 授权下写手在私有副本删文件（空 edits）被写后操作校验拒绝，不记 writers-done 且不进冻结归属', async () => {
+    let testerCalls = 0;
+    const toolId = 'sandbox-writer:i5a6-rogue-del';
+    const fx = makeI5A5ProjectFixture({
+      writerToolId: toolId,
+      initialFiles: {
+        'package.json': JSON.stringify({ name: 'i5a6-rdel', version: '1.0.0', scripts: { test: 'node -e "process.exit(0)"' } }),
+        'a.js': 'module.exports = { keep: true };\n',
+      },
+      writerInvoke: async ({ call, request }) => {
+        fs.unlinkSync(path.join(request.sandboxDir, 'a.js'));
+        return {
+          ok: true,
+          meta: {
+            callId: call.callId,
+            sessionId: call.sessionId,
+            stageId: call.stageId,
+            treeHash: call.treeHash,
+            model: 'Qwen4-Max',
+            toolId,
+            family: 'alibaba',
+            adapterId: toolId,
+          },
+          response: { edits: [] },
+        };
+      },
+      testerInvoke: async () => {
+        testerCalls += 1;
+        return { ok: true, response: { channel: 'tester_text_channel', passed: true, files: [] } };
+      },
+    });
+    try {
+      const proposed = fx.pm.proposeRoleSplit({
+        goal: '普通 writes 授权不允许删除文件',
+        tasks: [{ taskId: 'w-only', writes: ['a.js'], acceptanceIds: ['A1'] }],
+      });
+      assert.equal(proposed.ok, true, JSON.stringify(proposed));
+      const approved = fx.pm.approveRoleSplitPlan({
+        planId: proposed.card.planId,
+        revision: proposed.card.revision,
+        expectedModeRevision: proposed.card.modeRevision,
+        maxCalls: proposed.card.budget.maxCalls,
+      });
+      assert.equal(approved.ok, true, JSON.stringify(approved));
+      const runState = await fx.waitSettled(approved.claimId);
+      assert.equal(runState.status, 'failed', `普通 writes 删文件必须失败：${JSON.stringify(runState)}`);
+      assert.equal(runState.code, 'OPERATION_NOT_APPROVED', JSON.stringify(runState));
+      assert.equal(runState.frozenPaths, undefined, '未授权删除绝不能进入冻结归属');
+      assert.equal(testerCalls, 0, '写后被拒后绝不能进入 D 盲测');
+      assert.equal(fs.existsSync(path.join(fx.projDir, 'a.js')), true, '真实绑定目录原文件必须完好');
+    } finally {
+      fx.cleanup();
+    }
+  });
+
+  await test('R11-I5A6 P2-3（残余+额外边界转正）：仅 deletes（writes:[]）任务分类通过、删除租约与冻结归属生效、盲测从存活公开入口跑通不报 EMPTY_RESOLUTION，合并发布仍强制老板删除确认（R9-DEL）', async () => {
+    let testerPackSeen = null;
+    const toolId = 'sandbox-writer:i5a6-del-only';
+    const fx = makeI5A5ProjectFixture({
+      writerToolId: toolId,
+      initialFiles: {
+        'package.json': JSON.stringify({ name: 'i5a6-delonly', version: '1.0.0', main: './a.js', scripts: { test: 'node -e "process.exit(0)"' } }),
+        'a.js': 'module.exports = { alive: true };\n',
+        'obsolete.js': 'module.exports = { old: true };\n',
+      },
+      writerInvoke: async ({ call }) => ({
+        ok: true,
+        meta: {
+          callId: call.callId,
+          sessionId: call.sessionId,
+          stageId: call.stageId,
+          treeHash: call.treeHash,
+          model: 'Qwen4-Max',
+          toolId,
+          family: 'alibaba',
+          adapterId: toolId,
+        },
+        response: {
+          edits: [{ path: 'obsolete.js', operation: 'delete' }],
+        },
+      }),
+      testerInvoke: async ({ call, request }) => {
+        testerPackSeen = request && (request.pack || request.interfacePack) ? (request.pack || request.interfacePack) : null;
+        return {
+          ok: true,
+          meta: {
+            callId: call.callId,
+            sessionId: call.sessionId,
+            stageId: call.stageId,
+            treeHash: call.treeHash,
+            model: call.model,
+            toolId: call.toolId,
+            family: 'kimi',
+          },
+          response: {
+            channel: 'tester_text_channel',
+            toolId: call.toolId,
+            passed: true,
+            files: [{
+              path: 'tests/acceptance.test.js',
+              source: "const { test } = require('node:test');\nconst assert = require('node:assert');\nconst target = require('../a.js');\ntest('A1', () => { assert.ok(target !== undefined); });\n",
+              acceptanceId: 'A1',
+              cases: [{ id: 'case-1', name: 'A1', acceptanceId: 'A1' }],
+            }],
+          },
+        };
+      },
+    });
+    try {
+      const proposed = fx.pm.proposeRoleSplit({
+        goal: '纯删除任务：只删 obsolete.js，不改其他文件',
+        tasks: [{ taskId: 'del-only', writes: [], deletes: ['obsolete.js'], acceptanceIds: ['A1'] }],
+      });
+      assert.equal(proposed.ok, true, `纯删除任务出卡必须通过：${JSON.stringify(proposed)}`);
+      assert.equal(proposed.card.classification.dispatchAllowed, true);
+      assert.equal(proposed.card.classification.needsCompletion, false);
+
+      const approved = fx.pm.approveRoleSplitPlan({
+        planId: proposed.card.planId,
+        revision: proposed.card.revision,
+        expectedModeRevision: proposed.card.modeRevision,
+        maxCalls: proposed.card.budget.maxCalls,
+      });
+      assert.equal(approved.ok, true, `纯删除任务批准必须通过：${JSON.stringify(approved)}`);
+
+      const runState = await fx.waitSettled(approved.claimId);
+      assert.equal(runState.status, 'writers-done', `纯删除任务应完整通过 D 盲测（不报 EMPTY_RESOLUTION）：${JSON.stringify(runState)}`);
+      assert.deepEqual(runState.deletedPaths, ['obsolete.js']);
+      assert.ok(Array.isArray(runState.sensitiveOps) && runState.sensitiveOps.some((s) => s.id === 'delete:obsolete.js'));
+      assert.ok(
+        testerPackSeen && Array.isArray(testerPackSeen.publicEntries)
+        && testerPackSeen.publicEntries.some((e) => e.specifier === './a.js'),
+        `仅删除任务盲测公开入口应回退到冻结树存活源码 ./a.js：${JSON.stringify(testerPackSeen)}`
+      );
+      assert.equal(fs.existsSync(path.join(fx.projDir, 'obsolete.js')), true, '未经合并发布批准前，真实目录不得删除');
+
+      const staged = fx.pm.stageRoleSplitMergeCard({
+        finalTreeHash: runState.frozenTreeHash,
+        baselineTreeHash: 'a'.repeat(64),
+        ops: [{ relPath: 'obsolete.js', op: 'delete', beforeHash: 'd'.repeat(64), afterHash: null }],
+      });
+      assert.equal(staged.ok, true, JSON.stringify(staged));
+      assert.ok(staged.mergeCard.sensitiveOps.some((s) => s.id === 'delete:obsolete.js'));
+
+      let publishCalls = 0;
+      const applyFn = async () => {
+        publishCalls += 1;
+        return { ok: true, receipt: { id: 'rcpt-del-only-1' } };
+      };
+      const noConfirm = await fx.pm.approveRoleSplitMerge({
+        mergeCardId: staged.mergeCard.mergeCardId,
+        mergeCardVersion: staged.mergeCard.mergeCardVersion,
+      }, undefined, applyFn);
+      assert.equal(noConfirm.ok, false);
+      assert.equal(noConfirm.code, 'SENSITIVE_OP_UNAPPROVED');
+      assert.equal(publishCalls, 0);
+
+      const emptyConfirm = await fx.pm.approveRoleSplitMerge({
+        mergeCardId: staged.mergeCard.mergeCardId,
+        mergeCardVersion: staged.mergeCard.mergeCardVersion,
+        approvedSensitiveOps: [],
+      }, undefined, applyFn);
+      assert.equal(emptyConfirm.ok, false);
+      assert.equal(emptyConfirm.code, 'SENSITIVE_OP_UNAPPROVED');
+      assert.equal(publishCalls, 0);
+
+      const wrongConfirm = await fx.pm.approveRoleSplitMerge({
+        mergeCardId: staged.mergeCard.mergeCardId,
+        mergeCardVersion: staged.mergeCard.mergeCardVersion,
+        approvedSensitiveOps: ['delete:a.js'],
+      }, undefined, applyFn);
+      assert.equal(wrongConfirm.ok, false);
+      assert.equal(wrongConfirm.code, 'SENSITIVE_OP_UNAPPROVED');
+      assert.equal(publishCalls, 0);
+
+      const confirmed = await fx.pm.approveRoleSplitMerge({
+        mergeCardId: staged.mergeCard.mergeCardId,
+        mergeCardVersion: staged.mergeCard.mergeCardVersion,
+        approvedSensitiveOps: ['delete:obsolete.js'],
+      }, undefined, applyFn);
+      assert.equal(confirmed.ok, true, JSON.stringify(confirmed));
+      assert.equal(publishCalls, 1);
+    } finally {
+      fx.cleanup();
+    }
+  });
+
+  // ── R11-I5A7 正式回归（I5A6R 新增 3 条 P2 反例 + N26 回归）──────────────────
+
+  await test('R11-I5A7 P2-1（I5A6R 反例转正）：单条 const 多 declarator 间接导出变更触发 C1 差额卡，AST 解析失败保守视未知发卡而非当无变化放行', async () => {
+    // 1) 单条 const 声明多个变量，第二个是间接导出函数，从一参改为两参 → 必须触发 C1 差额卡且 D 调用 0 次
+    let testerCallsMulti = 0;
+    const toolMulti = 'sandbox-writer:i5a7-p21-multi';
+    const fxMulti = makeI5A5ProjectFixture({
+      writerToolId: toolMulti,
+      initialFiles: {
+        'package.json': JSON.stringify({ name: 'i5a7-p21-multi', version: '1.0.0', main: './a.js', scripts: { test: 'node -e "process.exit(0)"' } }),
+        'a.js': 'const pad = 1, calc = (x) => x + pad;\nmodule.exports = { calc };\n',
+        'b.js': 'module.exports = { run() { return 1; } };\n',
+      },
+      writerInvoke: async ({ call }) => ({
+        ok: true,
+        meta: {
+          callId: call.callId,
+          sessionId: call.sessionId,
+          stageId: call.stageId,
+          treeHash: call.treeHash,
+          model: 'Qwen4-Max',
+          toolId: toolMulti,
+          family: 'alibaba',
+          adapterId: toolMulti,
+        },
+        response: {
+          edits: [{ path: 'a.js', content: 'const pad = 1, calc = (x, y) => x + y + pad;\nmodule.exports = { calc };\n' }],
+        },
+      }),
+      testerInvoke: async () => {
+        testerCallsMulti += 1;
+        return { ok: true, response: { channel: 'tester_text_channel', passed: true, files: [] } };
+      },
+    });
+    try {
+      const proposed = fxMulti.pm.proposeRoleSplit({
+        goal: '多 declarator 间接导出签名变更',
+        tasks: [{
+          taskId: 'm1',
+          writes: ['a.js'],
+          acceptanceIds: ['A1'],
+          contracts: [{ id: 'c-multi', from: 'a.js', to: 'b.js', signature: { fn: 'calc', arity: 1 } }],
+        }],
+      });
+      assert.equal(proposed.ok, true, JSON.stringify(proposed));
+      const approved = fxMulti.pm.approveRoleSplitPlan({
+        planId: proposed.card.planId,
+        revision: proposed.card.revision,
+        expectedModeRevision: proposed.card.modeRevision,
+        maxCalls: proposed.card.budget.maxCalls,
+      });
+      assert.equal(approved.ok, true, JSON.stringify(approved));
+      const runState = await fxMulti.waitSettled(approved.claimId);
+      assert.equal(runState.status, 'awaiting-delta', `多 declarator 间接导出变更必须触发 C1 差额卡：${JSON.stringify(runState)}`);
+      assert.equal(runState.code, 'DELTA_APPROVAL_REQUIRED');
+      assert.equal(testerCallsMulti, 0, 'C1 拦住多 declarator 签名变更后不得启动 D');
+      const deltaCard = fxMulti.pm.getRoleSplitState().pendingDeltaCard;
+      assert.ok(deltaCard && deltaCard.delta.addedContracts.includes('c-multi'), JSON.stringify(deltaCard));
+    } finally {
+      fxMulti.cleanup();
+    }
+
+    // 2) AST 解析失败保守视导出面未知并弹差额卡，绝不当无变化放行进 D
+    let testerCallsParse = 0;
+    const toolParse = 'sandbox-writer:i5a7-p21-parse';
+    const fxParse = makeI5A5ProjectFixture({
+      writerToolId: toolParse,
+      initialFiles: {
+        'package.json': JSON.stringify({ name: 'i5a7-p21-parse', version: '1.0.0', main: './a.js', scripts: { test: 'node -e "process.exit(0)"' } }),
+        'a.js': 'const calc = (x) => x + 1;\nmodule.exports = { calc };\n',
+        'b.js': 'module.exports = { run() { return 1; } };\n',
+      },
+      writerInvoke: async ({ call }) => ({
+        ok: true,
+        meta: {
+          callId: call.callId,
+          sessionId: call.sessionId,
+          stageId: call.stageId,
+          treeHash: call.treeHash,
+          model: 'Qwen4-Max',
+          toolId: toolParse,
+          family: 'alibaba',
+          adapterId: toolParse,
+        },
+        response: {
+          edits: [{ path: 'a.js', content: 'const calc = (x, => { broken syntax;\n' }],
+        },
+      }),
+      testerInvoke: async () => {
+        testerCallsParse += 1;
+        return { ok: true, response: { channel: 'tester_text_channel', passed: true, files: [] } };
+      },
+    });
+    try {
+      const proposed = fxParse.pm.proposeRoleSplit({
+        goal: '解析失败保守判未知发差额卡',
+        tasks: [{
+          taskId: 'p1',
+          writes: ['a.js'],
+          acceptanceIds: ['A1'],
+          contracts: [{ id: 'c-parse-fail', from: 'a.js', to: 'b.js', signature: { fn: 'calc', arity: 1 } }],
+        }],
+      });
+      assert.equal(proposed.ok, true, JSON.stringify(proposed));
+      const approved = fxParse.pm.approveRoleSplitPlan({
+        planId: proposed.card.planId,
+        revision: proposed.card.revision,
+        expectedModeRevision: proposed.card.modeRevision,
+        maxCalls: proposed.card.budget.maxCalls,
+      });
+      assert.equal(approved.ok, true, JSON.stringify(approved));
+      const runState = await fxParse.waitSettled(approved.claimId);
+      assert.equal(runState.status, 'awaiting-delta', `AST 解析失败必须保守触发 C1 差额卡：${JSON.stringify(runState)}`);
+      assert.equal(runState.code, 'DELTA_APPROVAL_REQUIRED');
+      assert.equal(testerCallsParse, 0, 'AST 解析失败不得当作无变化进入 D 盲测');
+      const deltaCard = fxParse.pm.getRoleSplitState().pendingDeltaCard;
+      assert.ok(deltaCard && deltaCard.delta.addedContracts.includes('c-parse-fail'), JSON.stringify(deltaCard));
+    } finally {
+      fxParse.cleanup();
+    }
+  });
+
+  await test('R11-I5A7 P2-2（I5A6R 反例转正）：纯删除盲测只取 package.json 真实公开入口（严禁内部模块与根目录 test.js/测试文件入包）；无公开入口时拒绝并走 E 归因', async () => {
+    // 1) 清单仅导出 ./a.js，同时存在 internal.js、根目录 test.js、foo.test.js 与 test/extra.js → 接口包只能包含 ./a.js
+    let testerPackSeen = null;
+    const toolStrict = 'sandbox-writer:i5a7-p22-strict';
+    const fxStrict = makeI5A5ProjectFixture({
+      writerToolId: toolStrict,
+      initialFiles: {
+        'package.json': JSON.stringify({ name: 'i5a7-p22', version: '1.0.0', exports: './a.js', scripts: { test: 'node -e "process.exit(0)"' } }),
+        'a.js': 'module.exports = { pub: true };\n',
+        'internal.js': 'module.exports = { secretInternal: true };\n',
+        'test.js': 'module.exports = { rootTest: true };\n',
+        'foo.test.js': 'module.exports = { unitTest: true };\n',
+        'test/extra.js': 'module.exports = { nestedTest: true };\n',
+        'obsolete.js': 'module.exports = { old: true };\n',
+      },
+      writerInvoke: async ({ call }) => ({
+        ok: true,
+        meta: {
+          callId: call.callId,
+          sessionId: call.sessionId,
+          stageId: call.stageId,
+          treeHash: call.treeHash,
+          model: 'Qwen4-Max',
+          toolId: toolStrict,
+          family: 'alibaba',
+          adapterId: toolStrict,
+        },
+        response: {
+          edits: [{ path: 'obsolete.js', operation: 'delete' }],
+        },
+      }),
+      testerInvoke: async ({ call, request }) => {
+        testerPackSeen = request && (request.pack || request.interfacePack) ? (request.pack || request.interfacePack) : null;
+        return {
+          ok: true,
+          meta: {
+            callId: call.callId,
+            sessionId: call.sessionId,
+            stageId: call.stageId,
+            treeHash: call.treeHash,
+            model: call.model,
+            toolId: call.toolId,
+            family: 'kimi',
+          },
+          response: {
+            channel: 'tester_text_channel',
+            toolId: call.toolId,
+            passed: true,
+            files: [{
+              path: 'tests/acceptance.test.js',
+              source: "const { test } = require('node:test');\nconst assert = require('node:assert');\nconst target = require('../a.js');\ntest('A1', () => { assert.ok(target !== undefined); });\n",
+              acceptanceId: 'A1',
+              cases: [{ id: 'case-1', name: 'A1', acceptanceId: 'A1' }],
+            }],
+          },
+        };
+      },
+    });
+    try {
+      const proposed = fxStrict.pm.proposeRoleSplit({
+        goal: '纯删除：清单仅导出 ./a.js，不得泄露内部模块和测试文件',
+        tasks: [{ taskId: 'del-strict', writes: [], deletes: ['obsolete.js'], acceptanceIds: ['A1'] }],
+      });
+      assert.equal(proposed.ok, true, JSON.stringify(proposed));
+      const approved = fxStrict.pm.approveRoleSplitPlan({
+        planId: proposed.card.planId,
+        revision: proposed.card.revision,
+        expectedModeRevision: proposed.card.modeRevision,
+        maxCalls: proposed.card.budget.maxCalls,
+      });
+      assert.equal(approved.ok, true, JSON.stringify(approved));
+      const runState = await fxStrict.waitSettled(approved.claimId);
+      assert.equal(runState.status, 'writers-done', JSON.stringify(runState));
+      const specs = (testerPackSeen && Array.isArray(testerPackSeen.publicEntries) ? testerPackSeen.publicEntries : []).map((e) => e.specifier);
+      assert.deepEqual(specs, ['./a.js'], `仅删除盲测接口包只能包含清单公开入口 ./a.js，实际：${JSON.stringify(specs)}`);
+    } finally {
+      fxStrict.cleanup();
+    }
+
+    // 2) 清单未声明任何真实公开入口（只剩 internal.js 与 test.js）→ 拒绝、零调测试员并走 E 归因
+    let testerCallsNoPub = 0;
+    const toolNoPub = 'sandbox-writer:i5a7-p22-nopub';
+    const fxNoPub = makeI5A5ProjectFixture({
+      writerToolId: toolNoPub,
+      initialFiles: {
+        'package.json': JSON.stringify({ name: 'i5a7-p22-nopub', version: '1.0.0', scripts: { test: 'node -e "process.exit(0)"' } }),
+        'internal.js': 'module.exports = { secretInternal: true };\n',
+        'test.js': 'module.exports = { rootTest: true };\n',
+        'obsolete.js': 'module.exports = { old: true };\n',
+      },
+      writerInvoke: async ({ call }) => ({
+        ok: true,
+        meta: {
+          callId: call.callId,
+          sessionId: call.sessionId,
+          stageId: call.stageId,
+          treeHash: call.treeHash,
+          model: 'Qwen4-Max',
+          toolId: toolNoPub,
+          family: 'alibaba',
+          adapterId: toolNoPub,
+        },
+        response: {
+          edits: [{ path: 'obsolete.js', operation: 'delete' }],
+        },
+      }),
+      testerInvoke: async () => {
+        testerCallsNoPub += 1;
+        return { ok: true, response: { channel: 'tester_text_channel', passed: true, files: [] } };
+      },
+    });
+    try {
+      const proposed = fxNoPub.pm.proposeRoleSplit({
+        goal: '纯删除：无清单公开入口必须拒绝并走 E 归因',
+        tasks: [{ taskId: 'del-nopub', writes: [], deletes: ['obsolete.js'], acceptanceIds: ['A1'] }],
+      });
+      assert.equal(proposed.ok, true, JSON.stringify(proposed));
+      const approved = fxNoPub.pm.approveRoleSplitPlan({
+        planId: proposed.card.planId,
+        revision: proposed.card.revision,
+        expectedModeRevision: proposed.card.modeRevision,
+        maxCalls: proposed.card.budget.maxCalls,
+      });
+      assert.equal(approved.ok, true, JSON.stringify(approved));
+      const runState = await fxNoPub.waitSettled(approved.claimId);
+      assert.equal(runState.status, 'failed', `无真实公开入口必须失败拒绝：${JSON.stringify(runState)}`);
+      assert.equal(runState.code, 'PUBLIC_ENTRY_UNAVAILABLE', JSON.stringify(runState));
+      assert.equal(runState.stage, 'blind', JSON.stringify(runState));
+      assert.equal(testerCallsNoPub, 0, '无真实公开入口时绝不能启动测试员');
+      assert.ok(runState.attribution && typeof runState.attribution === 'object', `拒绝后必须走 E 归因：${JSON.stringify(runState)}`);
+    } finally {
+      fxNoPub.cleanup();
+    }
+  });
+
+  await test('R11-I5A7 P2-3（I5A6R 反例转正）：无结构冲突干净波写手耗尽预算（卡面 7 次、写手回执 8 次）必须停在补额差额卡、零启动 D，且 role-run clean-wave 分支同步拦截', async () => {
+    // 1) 端到端项目管理器：无结构冲突的干净波，卡面最大 7（扣验收预留 2），写手传输回执报告 8 次 → 停在 awaiting-delta，D 调用 0 次
+    let testerCallsBudget = 0;
+    const toolBudget = 'sandbox-writer:i5a7-p23-budget';
+    const fxBudget = makeI5A5ProjectFixture({
+      writerToolId: toolBudget,
+      initialFiles: {
+        'package.json': JSON.stringify({ name: 'i5a7-p23', version: '1.0.0', main: './a.js', scripts: { test: 'node -e "process.exit(0)"' } }),
+        'a.js': 'module.exports = { calc(x) { return x + 1; } };\n',
+      },
+      writerInvoke: async ({ call }) => ({
+        ok: true,
+        meta: {
+          callId: call.callId,
+          sessionId: call.sessionId,
+          stageId: call.stageId,
+          treeHash: call.treeHash,
+          model: 'Qwen4-Max',
+          toolId: toolBudget,
+          family: 'alibaba',
+          adapterId: toolBudget,
+          calls: 8,
+        },
+        response: {
+          edits: [{ path: 'a.js', content: 'module.exports = { calc(x) { return x + 2; } };\n' }],
+        },
+      }),
+      testerInvoke: async () => {
+        testerCallsBudget += 1;
+        return { ok: true, response: { channel: 'tester_text_channel', passed: true, files: [] } };
+      },
+    });
+    try {
+      const proposed = fxBudget.pm.proposeRoleSplit({
+        goal: '验证无结构冲突干净波写手耗尽总预算拦截',
+        tasks: [{ taskId: 'b1', writes: ['a.js'], acceptanceIds: ['A1'] }],
+      });
+      assert.equal(proposed.ok, true, JSON.stringify(proposed));
+      assert.equal(proposed.card.budget.maxCalls, 7);
+      const approved = fxBudget.pm.approveRoleSplitPlan({
+        planId: proposed.card.planId,
+        revision: proposed.card.revision,
+        expectedModeRevision: proposed.card.modeRevision,
+        maxCalls: proposed.card.budget.maxCalls,
+      });
+      assert.equal(approved.ok, true, JSON.stringify(approved));
+      const runState = await fxBudget.waitSettled(approved.claimId);
+      assert.equal(runState.status, 'awaiting-delta', `写手超预算必须停在补额差额卡：${JSON.stringify(runState)}`);
+      assert.equal(runState.code, 'DELTA_APPROVAL_REQUIRED');
+      assert.equal(runState.remainingCalls, 0);
+      assert.equal(testerCallsBudget, 0, '写手已耗尽预算时绝不得启动 D 测试员');
+      const deltaCard = fxBudget.pm.getRoleSplitState().pendingDeltaCard;
+      assert.ok(deltaCard && deltaCard.delta && deltaCard.delta.addedCalls >= 1, `补额差额卡必须给出正 addedCalls：${JSON.stringify(deltaCard)}`);
+    } finally {
+      fxBudget.cleanup();
+    }
+
+    // 2) 直接断言 project/role-run.js:821-824 clean-wave 分支在 budgetOverrunCalls > 0 时拦截
+    const roleRun = require('../project/role-run');
+    const cleanExhausted = roleRun.checkPostFreezeNewEdges({
+      waveTasks: [{ taskId: 'w1', writes: ['a.js'], acceptanceId: 'A1' }],
+      baselineGraph: null,
+      candidateGraph: null,
+      approvedPaths: ['a.js'],
+      candidateActualPaths: ['a.js'],
+      remainingCalls: 0,
+      budgetOverrunCalls: 2,
+    });
+    assert.equal(cleanExhausted.ok, false, `clean-wave 预算耗尽必须拦截：${JSON.stringify(cleanExhausted)}`);
+    assert.equal(cleanExhausted.needsDeltaApproval, true);
+    assert.equal(cleanExhausted.needsDeltaCard, true);
+    assert.equal(cleanExhausted.delta.addedCalls, 2);
+    assert.ok(cleanExhausted.delta.reasons.includes('budget-exhausted'), JSON.stringify(cleanExhausted.delta));
+  });
+
+  await test('R11-I5A7 N26（漏网变异转正）：每个写手只回传自己实际改动的契约，未改动批准契约的写手必须回传空契约列表', async () => {
+    // 1) 同波双任务：t1 改 a.js 导出签名（触及 c-ab），t2 只改 b.js 实现体（未改导出面）→ t1 仅回传 [c-ab]，t2 必须为 []
+    const toolPair = 'sandbox-writer:i5a7-n26-pair';
+    const fxPair = makeI5A5ProjectFixture({
+      writerToolId: toolPair,
+      initialFiles: {
+        'package.json': JSON.stringify({ name: 'i5a7-n26', version: '1.0.0', main: './a.js', scripts: { test: 'node -e "process.exit(0)"' } }),
+        'a.js': 'module.exports = { calc(x) { return x + 1; } };\n',
+        'b.js': 'module.exports = { helper() { return 1; } };\n',
+      },
+      writerInvoke: async ({ call, request }) => {
+        const tid = request.task.taskId;
+        const edits = tid === 't1'
+          ? [{ path: 'a.js', content: 'module.exports = { calc(x, y) { return x + y; } };\n' }]
+          : [{ path: 'b.js', content: 'module.exports = { helper() { return 42; } };\n' }];
+        return {
+          ok: true,
+          meta: {
+            callId: call.callId,
+            sessionId: call.sessionId,
+            stageId: call.stageId,
+            treeHash: call.treeHash,
+            model: 'Qwen4-Max',
+            toolId: toolPair,
+            family: 'alibaba',
+            adapterId: toolPair,
+          },
+          response: { edits },
+        };
+      },
+    });
+    try {
+      const proposed = fxPair.pm.proposeRoleSplit({
+        goal: 'N26：验证每写手仅回传实际改动的契约',
+        tasks: [
+          {
+            taskId: 't1',
+            writes: ['a.js'],
+            acceptanceIds: ['A1'],
+            contracts: [{ id: 'c-ab', from: 'a.js', to: 'b.js', signature: { fn: 'calc', arity: 1 } }],
+          },
+          {
+            taskId: 't2',
+            writes: ['b.js'],
+            acceptanceIds: ['A2'],
+          },
+        ],
+      });
+      assert.equal(proposed.ok, true, JSON.stringify(proposed));
+      const approved = fxPair.pm.approveRoleSplitPlan({
+        planId: proposed.card.planId,
+        revision: proposed.card.revision,
+        expectedModeRevision: proposed.card.modeRevision,
+        maxCalls: proposed.card.budget.maxCalls,
+      });
+      assert.equal(approved.ok, true, JSON.stringify(approved));
+      const runState = await fxPair.waitSettled(approved.claimId);
+      assert.equal(runState.status, 'awaiting-delta', JSON.stringify(runState));
+      assert.ok(Array.isArray(runState.writerContracts) && runState.writerContracts.length === 2, JSON.stringify(runState.writerContracts));
+      const w1 = runState.writerContracts.find((w) => w.taskId === 't1');
+      const w2 = runState.writerContracts.find((w) => w.taskId === 't2');
+      assert.deepEqual(w1.contracts.map((c) => c.id), ['c-ab'], `改动导出面的 t1 必须回传 c-ab：${JSON.stringify(w1)}`);
+      assert.deepEqual(w2.contracts, [], `未改动导出面的 t2 绝不得回传未改动的批准契约：${JSON.stringify(w2)}`);
+    } finally {
+      fxPair.cleanup();
+    }
+
+    // 2) 单写手仅改实现体、导出面未变 → writerContracts 必须严格为空数组 []
+    const toolClean = 'sandbox-writer:i5a7-n26-clean';
+    const fxClean = makeI5A5ProjectFixture({
+      writerToolId: toolClean,
+      initialFiles: {
+        'package.json': JSON.stringify({ name: 'i5a7-n26-c', version: '1.0.0', main: './a.js', scripts: { test: 'node -e "process.exit(0)"' } }),
+        'a.js': 'module.exports = { calc(x) { return x + 1; } };\n',
+        'b.js': 'module.exports = { helper() { return 1; } };\n',
+      },
+      writerInvoke: async ({ call }) => ({
+        ok: true,
+        meta: {
+          callId: call.callId,
+          sessionId: call.sessionId,
+          stageId: call.stageId,
+          treeHash: call.treeHash,
+          model: 'Qwen4-Max',
+          toolId: toolClean,
+          family: 'alibaba',
+          adapterId: toolClean,
+        },
+        response: {
+          edits: [{ path: 'a.js', content: 'module.exports = { calc(x) { return x + 99; } };\n' }],
+        },
+      }),
+    });
+    try {
+      const proposed = fxClean.pm.proposeRoleSplit({
+        goal: 'N26：单写手未改导出面必须回传空契约列表',
+        tasks: [{
+          taskId: 'c1',
+          writes: ['a.js'],
+          acceptanceIds: ['A1'],
+          contracts: [{ id: 'c-a', from: 'a.js', to: 'b.js', signature: { fn: 'calc', arity: 1 } }],
+        }],
+      });
+      assert.equal(proposed.ok, true, JSON.stringify(proposed));
+      const approved = fxClean.pm.approveRoleSplitPlan({
+        planId: proposed.card.planId,
+        revision: proposed.card.revision,
+        expectedModeRevision: proposed.card.modeRevision,
+        maxCalls: proposed.card.budget.maxCalls,
+      });
+      assert.equal(approved.ok, true, JSON.stringify(approved));
+      const runState = await fxClean.waitSettled(approved.claimId);
+      assert.equal(runState.status, 'writers-done', JSON.stringify(runState));
+      assert.ok(Array.isArray(runState.writerContracts) && runState.writerContracts.length === 1, JSON.stringify(runState.writerContracts));
+      assert.deepEqual(runState.writerContracts[0].contracts, [], `未改导出面的写手不得回传未改动的批准契约：${JSON.stringify(runState.writerContracts[0])}`);
+    } finally {
+      fxClean.cleanup();
+    }
+  });
 }
 
 module.exports = { runRoleExecutionTests };

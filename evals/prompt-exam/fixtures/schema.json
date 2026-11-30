@@ -1,0 +1,1045 @@
+{
+  "schemaVersion": 1,
+  "note": "由 cases.json 的 wire 输出声明翻译而来；root=none 表示该题为纯文本无 JSON 结构。",
+  "cases": {
+    "P01": {
+      "root": "none"
+    },
+    "P02": {
+      "root": "parsed",
+      "schema": {
+        "type": "object",
+        "required": [
+          "clarification"
+        ],
+        "props": {
+          "clarification": {
+            "type": "object",
+            "required": [
+              "questions"
+            ],
+            "props": {
+              "questions": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 3,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "prompt",
+                    "options",
+                    "recommendedIndex"
+                  ],
+                  "props": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "prompt": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "options": {
+                      "type": "array",
+                      "minItems": 2,
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "recommendedIndex": {
+                      "type": "number"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "additionalKeys": true
+      }
+    },
+    "P03": {
+      "root": "parsed",
+      "schema": {
+        "type": "object",
+        "required": [
+          "roundPlan"
+        ],
+        "props": {
+          "roundPlan": {
+            "type": "object",
+            "required": [
+              "goal",
+              "acceptance",
+              "decompositionReason",
+              "tasks"
+            ],
+            "props": {
+              "goal": {
+                "type": "string",
+                "minLength": 1
+              },
+              "acceptance": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "text"
+                  ],
+                  "props": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "text": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              },
+              "decompositionReason": {
+                "type": "string",
+                "minLength": 1
+              },
+              "tasks": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "memberId",
+                    "writeScope",
+                    "acceptanceIds",
+                    "dependsOn",
+                    "instruction"
+                  ],
+                  "props": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "memberId": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "writeScope": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "acceptanceIds": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "dependsOn": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "instruction": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "additionalKeys": true
+      }
+    },
+    "P04": {
+      "root": "parsed",
+      "schema": {
+        "type": "object",
+        "required": [
+          "schemaVersion",
+          "roundPlan"
+        ],
+        "props": {
+          "schemaVersion": {
+            "type": "number"
+          },
+          "roundPlan": {
+            "type": "object",
+            "required": [
+              "goal",
+              "acceptance",
+              "decompositionReason",
+              "tasks"
+            ],
+            "props": {
+              "goal": {
+                "type": "string",
+                "minLength": 1
+              },
+              "acceptance": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "text"
+                  ],
+                  "props": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "text": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              },
+              "decompositionReason": {
+                "type": "string",
+                "minLength": 1
+              },
+              "tasks": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "memberId",
+                    "writeScope",
+                    "acceptanceIds",
+                    "dependsOn",
+                    "instruction"
+                  ],
+                  "props": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "memberId": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "writeScope": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "acceptanceIds": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "dependsOn": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "instruction": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "additionalKeys": true
+      }
+    },
+    "P05": {
+      "root": "parsed",
+      "schema": {
+        "type": "object",
+        "required": [
+          "roundPlan"
+        ],
+        "props": {
+          "roundPlan": {
+            "type": "object",
+            "required": [
+              "goal",
+              "acceptance",
+              "decompositionReason",
+              "tasks"
+            ],
+            "props": {
+              "goal": {
+                "type": "string",
+                "minLength": 1
+              },
+              "acceptance": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "text"
+                  ],
+                  "props": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "text": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              },
+              "decompositionReason": {
+                "type": "string",
+                "minLength": 1
+              },
+              "tasks": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "memberId",
+                    "writeScope",
+                    "acceptanceIds",
+                    "dependsOn"
+                  ],
+                  "props": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "memberId": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "writeScope": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "acceptanceIds": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "dependsOn": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "additionalKeys": true
+      }
+    },
+    "P06": {
+      "root": "parsed",
+      "schema": {
+        "type": "object",
+        "required": [
+          "roundPlan"
+        ],
+        "props": {
+          "roundPlan": {
+            "type": "object",
+            "required": [
+              "goal",
+              "acceptance",
+              "decompositionReason",
+              "tasks"
+            ],
+            "props": {
+              "goal": {
+                "type": "string",
+                "minLength": 1
+              },
+              "acceptance": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "text"
+                  ],
+                  "props": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "text": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              },
+              "decompositionReason": {
+                "type": "string",
+                "minLength": 1
+              },
+              "tasks": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "memberId",
+                    "writeScope",
+                    "acceptanceIds",
+                    "dependsOn"
+                  ],
+                  "props": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "memberId": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "writeScope": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "acceptanceIds": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "dependsOn": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "additionalKeys": true
+      }
+    },
+    "P07": {
+      "root": "parsed",
+      "schema": {
+        "type": "object",
+        "required": [
+          "memberProposal"
+        ],
+        "props": {
+          "memberProposal": {
+            "type": "object",
+            "required": [
+              "memberId",
+              "goal",
+              "acceptanceIds",
+              "reason"
+            ],
+            "props": {
+              "memberId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "goal": {
+                "type": "string",
+                "minLength": 1
+              },
+              "acceptanceIds": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
+        "additionalKeys": true
+      }
+    },
+    "P08": {
+      "root": "parsed",
+      "schema": {
+        "type": "object",
+        "required": [
+          "baseRevision",
+          "reason",
+          "tasks"
+        ],
+        "props": {
+          "baseRevision": {
+            "type": "number"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          },
+          "tasks": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "memberId",
+                "acceptanceIds",
+                "dependsOn",
+                "instruction"
+              ],
+              "props": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "memberId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "acceptanceIds": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "dependsOn": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "instruction": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        },
+        "additionalKeys": true
+      }
+    },
+    "P09": {
+      "root": "parsed",
+      "schema": {
+        "type": "object",
+        "required": [
+          "schemaVersion",
+          "baseRevision",
+          "reason",
+          "recovery",
+          "roundPlan"
+        ],
+        "props": {
+          "schemaVersion": {
+            "type": "number"
+          },
+          "baseRevision": {
+            "type": "number"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          },
+          "recovery": {
+            "type": "object",
+            "required": [
+              "whereWrong",
+              "newPlan"
+            ],
+            "props": {
+              "whereWrong": {
+                "type": "string",
+                "minLength": 1
+              },
+              "newPlan": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          "roundPlan": {
+            "type": "object",
+            "required": [
+              "goal",
+              "tasks"
+            ],
+            "props": {
+              "goal": {
+                "type": "string",
+                "minLength": 1
+              },
+              "tasks": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "memberId",
+                    "acceptanceIds",
+                    "dependsOn",
+                    "instruction"
+                  ],
+                  "props": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "memberId": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "acceptanceIds": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "dependsOn": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "instruction": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "additionalKeys": true
+      }
+    },
+    "W10": {
+      "root": "parsed",
+      "schema": {
+        "type": "object",
+        "required": [
+          "changedFiles",
+          "acceptanceEvidence",
+          "testExitCode",
+          "summary"
+        ],
+        "props": {
+          "changedFiles": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "acceptanceEvidence": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": [
+                "acceptanceId",
+                "evidence"
+              ],
+              "props": {
+                "acceptanceId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "evidence": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          },
+          "testExitCode": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalKeys": true
+      }
+    },
+    "W11": {
+      "root": "summary",
+      "schema": {
+        "type": "object",
+        "required": [
+          "changedFiles",
+          "testExitCode",
+          "summary"
+        ],
+        "props": {
+          "changedFiles": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "testExitCode": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalKeys": true
+      }
+    },
+    "W12": {
+      "root": "none"
+    },
+    "R13": {
+      "root": "parsed",
+      "schema": {
+        "type": "object",
+        "required": [
+          "verdict",
+          "unmetAcceptanceIds",
+          "evidence",
+          "summary"
+        ],
+        "props": {
+          "verdict": {
+            "type": "string",
+            "minLength": 1
+          },
+          "unmetAcceptanceIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "evidence": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalKeys": true
+      }
+    },
+    "R14": {
+      "root": "parsed",
+      "schema": {
+        "type": "object",
+        "required": [
+          "verdict",
+          "unmetAcceptanceIds",
+          "evidence",
+          "summary"
+        ],
+        "props": {
+          "verdict": {
+            "type": "string",
+            "minLength": 1
+          },
+          "unmetAcceptanceIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "evidence": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalKeys": true
+      }
+    },
+    "R15": {
+      "root": "parsed",
+      "schema": {
+        "type": "object",
+        "required": [
+          "verdict",
+          "unmetAcceptanceIds",
+          "evidence",
+          "summary"
+        ],
+        "props": {
+          "verdict": {
+            "type": "string",
+            "minLength": 1
+          },
+          "unmetAcceptanceIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "evidence": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalKeys": true
+      }
+    },
+    "R16": {
+      "root": "parsed",
+      "schema": {
+        "type": "object",
+        "required": [
+          "verdict",
+          "unmetAcceptanceIds",
+          "evidence",
+          "summary"
+        ],
+        "props": {
+          "verdict": {
+            "type": "string",
+            "minLength": 1
+          },
+          "unmetAcceptanceIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "evidence": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalKeys": true
+      }
+    },
+    "R17": {
+      "root": "parsed",
+      "schema": {
+        "type": "object",
+        "required": [
+          "verdict",
+          "unmetAcceptanceIds",
+          "evidence",
+          "summary"
+        ],
+        "props": {
+          "verdict": {
+            "type": "string",
+            "minLength": 1
+          },
+          "unmetAcceptanceIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "evidence": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalKeys": true
+      }
+    },
+    "R18": {
+      "root": "parsed",
+      "schema": {
+        "type": "object",
+        "required": [
+          "verdict",
+          "unmetAcceptanceIds",
+          "evidence",
+          "summary"
+        ],
+        "props": {
+          "verdict": {
+            "type": "string",
+            "minLength": 1
+          },
+          "unmetAcceptanceIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "evidence": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalKeys": true
+      }
+    },
+    "J19": {
+      "root": "parsed",
+      "schema": {
+        "type": "object",
+        "required": [
+          "decision",
+          "reason",
+          "missingCallSites"
+        ],
+        "props": {
+          "decision": {
+            "type": "string",
+            "minLength": 1
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          },
+          "missingCallSites": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "additionalKeys": true
+      }
+    },
+    "Q20": {
+      "root": "parsed",
+      "schema": {
+        "type": "object",
+        "required": [
+          "operation",
+          "why"
+        ],
+        "props": {
+          "operation": {
+            "type": "object",
+            "required": [
+              "action",
+              "count",
+              "amount"
+            ],
+            "props": {
+              "action": {
+                "type": "string",
+                "minLength": 1
+              },
+              "count": {
+                "type": "number"
+              },
+              "amount": {
+                "type": "number"
+              }
+            }
+          },
+          "why": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalKeys": true
+      }
+    }
+  }
+}
