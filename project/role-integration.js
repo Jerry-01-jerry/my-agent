@@ -1358,6 +1358,38 @@ function resumeInterruptedPublish({ binding, journal, key, baselineSnapshot, req
     }
   }
 
+  // R11-I5B2 ④：回执说「已恢复」之前，逐条核对磁盘字节确实回到发布前；
+  // 核对不过就如实报失败，绝不把 tolerateUnrelatedChanges 的 ok 当成「字节已复原」。
+  const unverifiedOps = [];
+  for (const item of appliedOps) {
+    if (!item || !item.relPath) continue;
+    const before = baselineSnapshot.entries[item.relPath];
+    const state = readBindingFileState(binding, item.relPath);
+    if (item.op === 'add') {
+      if (!(state && state.exists === false)) {
+        unverifiedOps.push({ relPath: item.relPath, op: item.op, expected: 'missing', actual: state ? (state.exists ? 'present' : (state.error || 'unknown')) : 'unknown' });
+      }
+      continue;
+    }
+    const expectSha = before ? before.sha256 : null;
+    if (!expectSha || !state || state.exists !== true || state.sha256 !== expectSha) {
+      unverifiedOps.push({ relPath: item.relPath, op: item.op, expected: expectSha, actual: state ? (state.sha256 || state.error || 'unknown') : 'unknown' });
+    }
+  }
+  if (unverifiedOps.length > 0) {
+    return {
+      ok: false,
+      code: 'ROLLBACK_UNVERIFIED',
+      error: 'ROLLBACK_UNVERIFIED',
+      detail: `撤销回执未核实：${unverifiedOps.length} 处磁盘字节未回到发布前，保持 applying 待核实。`,
+      unverifiedOps,
+      reverted: appliedOps.map((item) => item.relPath),
+      pending,
+      rollback,
+      record,
+    };
+  }
+
   journal.markRolledBack({
     key,
     reverted: appliedOps.map((item) => item.relPath),

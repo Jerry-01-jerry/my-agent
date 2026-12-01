@@ -1066,6 +1066,7 @@ async function main() {
   await require('./r11-role-recovery').runRoleRecoveryTests(test);
   await require('./r11-role-integration').runRoleIntegrationTests(test);
   await require('./r11-role-run').runRoleRunTests(test);
+  await require('./r11-lnet').runR11LnetTests(test);
 
   // 还原环境变量
   for (const [k, v] of Object.entries(savedEnv)) {

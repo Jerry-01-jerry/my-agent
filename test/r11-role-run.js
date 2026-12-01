@@ -137,6 +137,8 @@ function defaultDispatchEvidence(req = {}) {
 async function runRoleRunTests(test) {
   // R11-I5A：执行编排补测独立成文件，随本套件一起跑（unit.js 的注册表不在本轮改动范围）。
   await require('./r11-role-execution').runRoleExecutionTests(test);
+  // R11-HV2F：一句话草稿单次确认直通分工、默认适配器可启动、无 model 回显照常成功、合并基线口径一致。
+  await require('./r11-hv2f').runR11Hv2fTests(test);
   const tempDirs = [];
   function makeTemp(prefix) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));

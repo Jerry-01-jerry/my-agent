@@ -6,6 +6,7 @@ const assert = require('assert');
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const os = require('os');
 const { app, BrowserWindow } = require('electron');
 
@@ -4398,7 +4399,9 @@ app.whenReady().then(async () => {
     fs.writeFileSync(path.join(projA, 'b.js'), 'module.exports = "b";\n', 'utf8');
     fs.writeFileSync(path.join(projA, 'test.js'), 'require("./a.js");\nrequire("./b.js");\n', 'utf8');
     fs.writeFileSync(path.join(projB, 'package.json'), JSON.stringify({ name: 'g2-proj-b', version: '1.0.0', scripts: { test: 'node test.js' } }, null, 2), 'utf8');
-    fs.writeFileSync(path.join(projB, 'a.js'), 'module.exports = "b-a";\n', 'utf8');
+    fs.writeFileSync(path.join(projB, 'a.js'), 'function value() { return "b-a"; }\nmodule.exports = value;\n', 'utf8');
+    // R11-I5B ①：生产链会在执行副本里跑项目自带的全量测试，夹具项目必须真的有这条测试命令。
+    fs.writeFileSync(path.join(projB, 'test.js'), 'require("./a.js");\n', 'utf8');
 
     const reportPath = path.join(admDir, 'report.md');
     const reportBytes = '# R11-H 合成验收报告\npassed\n';
@@ -4608,7 +4611,7 @@ app.whenReady().then(async () => {
       await waitUntil(() => wc.executeJavaScript(`currentSpaceId === ${JSON.stringify(spA.spaceId)} && groupInitialized === true && currentGroupSessionId === ${JSON.stringify(rtA.groupChat.getState().sessionId)}`));
       await waitUntil(() => lwc.executeJavaScript(`currentSpaceId === ${JSON.stringify(spA.spaceId)} && stateLoaded === true && currentLeaderSessionId === ${JSON.stringify(rtA.leader.getSessionId())}`));
       const scopeMainA2 = await wc.executeJavaScript(`currentScope('group')`);
-      const scopeLeaderA2 = await lwc.executeJavaScript(`currentScope()`);
+      let scopeLeaderA2 = await lwc.executeJavaScript(`currentScope()`);
 
       const proposed2 = await lwc.executeJavaScript(`window.leaderApi.roleSplitPropose(${JSON.stringify({
         scope: scopeLeaderA2,
@@ -5135,7 +5138,11 @@ app.whenReady().then(async () => {
             ? "const lp = require('left-pad');\nmodule.exports = lp;\n"
             : i5aRequireB
               ? "const b = require('./b');\nmodule.exports = b;\n"
-              : (target === 'b.js' ? 'module.exports = "i5a-written-b";\n' : 'module.exports = "i5a-written";\n');
+              : (target === 'a.js'
+                ? 'function value() { return "i5a-written"; }\nmodule.exports = value;\n'
+                : target === 'b.js'
+                  ? 'function value() { return "i5a-written-b"; }\nmodule.exports = value;\n'
+                  : 'const freshLocal = "i5a-fresh";\n');
           if (!i5aReturnEdits) {
             fs.writeFileSync(path.join(request.sandboxDir, target), body);
           }
@@ -5209,6 +5216,32 @@ app.whenReady().then(async () => {
         },
       });
       assert.strictEqual(i5aTesterReg.ok, true, JSON.stringify(i5aTesterReg));
+      // R11-I5B ②：F 合成后要接异厂分段复核，夹具把两件复核适配器也登记成真实接口的替身。
+      const i5aReviewerIds = ['cli-reviewer:kiro', 'cli-reviewer:codebuddy'];
+      for (const reviewerId of i5aReviewerIds) {
+        const regReviewer = workersModule.registerRoleSplitAdapter({
+          toolId: reviewerId,
+          kind: 'reviewer',
+          model: 'reviewer-model',
+          family: 'host',
+          capabilities: ['review'],
+          invoke: async ({ call }) => ({
+            ok: true,
+            meta: {
+              callId: call.callId,
+              sessionId: call.sessionId,
+              stageId: call.stageId,
+              treeHash: call.treeHash,
+              model: call.model,
+              toolId: call.toolId,
+              family: call.family,
+              adapterId: reviewerId,
+            },
+            response: { verdict: 'pass', summary: '分段复核通过' },
+          }),
+        });
+        assert.strictEqual(regReviewer.ok, true, JSON.stringify(regReviewer));
+      }
 
       // 写手偷改批准写集之外的文件：真实差异必须报出来（不信自报 edits）。
       i5aSneaky = true;
@@ -5238,7 +5271,7 @@ app.whenReady().then(async () => {
       assert.strictEqual(i5aApproveRes.dispatch.started, true);
       await waitUntil(() => pmB.getRoleSplitRunState(i5aApproveRes.claimId)?.settled === true);
       const i5aRun = pmB.getRoleSplitRunState(i5aApproveRes.claimId);
-      assert.strictEqual(i5aRun.status, 'writers-done', JSON.stringify(i5aRun));
+      assert.strictEqual(i5aRun.status, 'merge-card-staged', JSON.stringify(i5aRun));
       assert.strictEqual(i5aRun.code, null, JSON.stringify(i5aRun));
       assert.deepStrictEqual(i5aRun.waves, [['w1']]);
       assert.strictEqual(i5aRun.blindTest.channel, 'tester_text_channel');
@@ -5249,8 +5282,8 @@ app.whenReady().then(async () => {
       assert.strictEqual(i5aCalls[0].call.toolId, i5aPropose.card.vendorSelection.writers[0].toolId);
       assert.ok(i5aCalls[0].call.treeHash && i5aCalls[0].call.treeHash.length === 64, '回显必须带私有副本树哈希');
       assert.notStrictEqual(i5aCalls[0].sandboxDir, projB, '写手只能写 C2 私有副本，不能直接写老板项目');
-      assert.strictEqual(fs.readFileSync(path.join(i5aCalls[0].sandboxDir, 'a.js'), 'utf8'), 'module.exports = "i5a-written";\n');
-      assert.strictEqual(fs.readFileSync(path.join(projB, 'a.js'), 'utf8'), 'module.exports = "b-a";\n',
+      assert.strictEqual(fs.readFileSync(path.join(i5aCalls[0].sandboxDir, 'a.js'), 'utf8'), 'function value() { return "i5a-written"; }\nmodule.exports = value;\n');
+      assert.strictEqual(fs.readFileSync(path.join(projB, 'a.js'), 'utf8'), 'function value() { return "b-a"; }\nmodule.exports = value;\n',
         'D 私有盲测之前老板项目一个字节都不许动');
       assert.ok(i5aRun.attribution === null && i5aRun.deltaCard === null, '干净一波不该产生差额卡或归因');
       // R11-I5A3（P2-4/M9）：成功路径也必须把租约收掉，不能只收失败路径。
@@ -5271,6 +5304,50 @@ app.whenReady().then(async () => {
         [],
         '没被写过的基线文件不许进冻结归属'
       );
+
+      // 6h) R11-I5B2 ①：批准程序自动生成的合并卡后，新增/修改必须真的写进项目目录。
+      // 这里删掉发布替身，走生产发布执行器（锁内复验 + 真实快照 + publishOnce），然后直接读 projB 的字节。
+      const i5aPublishPlanId = i5aApproveRes.card.planId;
+      const i5aBOriginal = fs.readFileSync(path.join(projB, 'a.js'), 'utf8');
+      const i5aMaterials = pmB.getRoleSplitPublishMaterials(i5aPublishPlanId);
+      assert.ok(i5aMaterials, '合并卡暂存后必须留有可发布的材料（冻结树/闸门/复核证据）');
+      delete global.__TEST_ROLE_SPLIT_APPLY__;
+      const rolePublishHostModule = require('../project/role-publish-host');
+      const i5aPBinding = pmB.getRoleSplitBinding();
+      assert.strictEqual(i5aPBinding.realPath, fs.realpathSync(projB));
+      const realApply = async ({ mergeCard, mergeReceipt }) => rolePublishHostModule.executeProductionPublish({
+        binding: i5aPBinding,
+        coordinator: i5aMaterials.coordinator || pmB.getRoleSplitCoordinator().coordinator,
+        mergeCard,
+        mergeReceipt,
+        frozen: i5aMaterials.frozen,
+        gateResult: i5aMaterials.gateResult,
+        releaseEvidence: i5aMaterials.testEvidence,
+        backupBaseDir: i5aMaterials.backupBaseDir,
+        runId: `i5b2-publish-${mergeCard.mergeCardId}`,
+        round: mergeCard.mergeCardVersion || 1,
+      });
+      realApply.production = true;
+      const i5aMergeRes = await pmB.approveRoleSplitMerge(
+        {
+          mergeCardId: i5aMaterials.mergeCard.mergeCardId,
+          mergeCardVersion: i5aMaterials.mergeCard.mergeCardVersion,
+          approvedSensitiveOps: [],
+          requestId: 'i5b2-real-publish',
+        },
+        undefined,
+        realApply
+      );
+      assert.strictEqual(i5aMergeRes && i5aMergeRes.ok, true, JSON.stringify(i5aMergeRes));
+      const publishedA = fs.readFileSync(path.join(projB, 'a.js'), 'utf8');
+      assert.ok(
+        publishedA.includes('i5a-written'),
+        `发布后 projB/a.js 必须是合并树里的字节，实际：${JSON.stringify(publishedA)}`
+      );
+      assert.strictEqual(pmB.getRoleSplitState().pendingMergeCard, null, '发布完成后不许还挂着合并卡');
+      // 发布已经真的落盘了，后面的用例仍要用原始 projB 当基线，这里还回去。
+      fs.writeFileSync(path.join(projB, 'a.js'), i5aBOriginal, 'utf8');
+      fs.rmSync(path.join(projB, 'tests'), { recursive: true, force: true });
 
       // 6g) R11-I5A ⑥⑦（P3-1）：抽掉唯一一件通道工具后，出卡必须直接拒，
       // 且原因一路带到项目管理器返回值（真入口，不是替身控制器）。
@@ -5355,7 +5432,7 @@ app.whenReady().then(async () => {
       // role-dependencies.js:607 的 keyOf 上直接崩掉），冻结归属也要同时认下两个文件。
       i5aCalls.length = 0;
       // 基线里两件模块都得真实存在，排波才认得出它们互不冲突、可以同波并行。
-      fs.writeFileSync(path.join(projB, 'b.js'), 'module.exports = "b";\n', 'utf8');
+      fs.writeFileSync(path.join(projB, 'b.js'), 'function value() { return "b"; }\nmodule.exports = value;\n', 'utf8');
       const pairPropose = pmB.proposeRoleSplit({
         goal: 'I5A3 两个同波任务',
         tasks: [
@@ -5371,7 +5448,7 @@ app.whenReady().then(async () => {
       await waitUntil(() => pmB.getRoleSplitRunState(pairApprove.claimId)?.settled === true);
       const pairRun = pmB.getRoleSplitRunState(pairApprove.claimId);
       assert.notStrictEqual(pairRun.code, 'ROLE_SPLIT_RUN_THREW', JSON.stringify(pairRun));
-      assert.strictEqual(pairRun.status, 'writers-done', JSON.stringify(pairRun));
+      assert.strictEqual(pairRun.status, 'merge-card-staged', JSON.stringify(pairRun));
       assert.strictEqual(pairRun.code, null, JSON.stringify(pairRun));
       assert.deepStrictEqual(pairRun.waves, [['p1', 'p2']], JSON.stringify(pairRun.waves));
       assert.strictEqual(i5aCalls.length, 2, `两件任务必须各调一次写手：${JSON.stringify(i5aCalls.map((c) => c.taskId))}`);
@@ -5382,13 +5459,13 @@ app.whenReady().then(async () => {
         ['a.js', 'b.js'],
         `冻结归属必须同时认下两个文件：${JSON.stringify(pairRun.frozenPaths)}`
       );
-      assert.strictEqual(fs.readFileSync(path.join(projB, 'a.js'), 'utf8'), 'module.exports = "b-a";\n',
+      assert.strictEqual(fs.readFileSync(path.join(projB, 'a.js'), 'utf8'), 'function value() { return "b-a"; }\nmodule.exports = value;\n',
         '两个写手也只能写私有副本，老板项目零修改');
 
-      // 6k) R11-I5A3 ①（P2-2）：单任务波写手新加了对 B 模块的依赖边 → 必须出差额卡并停下等老板。
+      // 6k) R11-I5A3 ①（P2-2）→ R11-I5A12 协调口径更新：单任务波写手新加了对 B 模块的内部依赖边且无其他任务引用 → 协调类差额直接放行，不弹差额卡给老板（仍记录 addedEdges 与 coordinationEvents）。
       i5aCalls.length = 0;
       // 前面的合并/差额用例动过 projB 的树，这里把被依赖的 b.js 补回来再试新边。
-      fs.writeFileSync(path.join(projB, 'b.js'), 'module.exports = "b";\n', 'utf8');
+      fs.writeFileSync(path.join(projB, 'b.js'), 'function value() { return "b"; }\nmodule.exports = value;\n', 'utf8');
       i5aRequireB = true;
       const edgePropose = pmB.proposeRoleSplit({
         goal: 'I5A3 单任务新边',
@@ -5401,11 +5478,12 @@ app.whenReady().then(async () => {
       await waitUntil(() => pmB.getRoleSplitRunState(edgeApprove.claimId)?.settled === true);
       const edgeRun = pmB.getRoleSplitRunState(edgeApprove.claimId);
       i5aRequireB = false;
-      assert.strictEqual(edgeRun.status, 'awaiting-delta', JSON.stringify(edgeRun));
-      assert.strictEqual(edgeRun.code, 'DELTA_APPROVAL_REQUIRED', JSON.stringify(edgeRun));
-      assert.ok(edgeRun.deltaCard, `差额卡必须暂存下来，等老板批：${JSON.stringify(edgeRun.deltaCard)}`);
-      const stagedDelta = pmB.getRoleSplitState().pendingDeltaCard;
-      assert.ok(stagedDelta, `差额卡要真的落到待批卡面：deltaCard=${JSON.stringify(edgeRun.deltaCard)} state=${JSON.stringify(pmB.getRoleSplitState().pendingPlanCard)}`);
+      assert.strictEqual(edgeRun.status, 'merge-card-staged', JSON.stringify(edgeRun));
+      assert.strictEqual(edgeRun.deltaCard, null, '无下游引用的协调类新边不再弹差额卡给老板');
+      assert.ok(
+        Array.isArray(edgeRun.coordinationEvents) && edgeRun.coordinationEvents.some((ev) => ev.type === 'pass-no-dependents'),
+        JSON.stringify(edgeRun.coordinationEvents)
+      );
       assert.deepStrictEqual(
         edgeRun.addedEdges.map((edge) => ({ from: edge.from, to: edge.to })),
         [{ from: 'a.js', to: 'b.js' }],
@@ -5433,7 +5511,7 @@ app.whenReady().then(async () => {
       await waitUntil(() => pmB.getRoleSplitRunState(editApprove.claimId)?.settled === true);
       const editRun = pmB.getRoleSplitRunState(editApprove.claimId);
       i5aReturnEdits = false;
-      assert.strictEqual(editRun.status, 'writers-done', `修改既有文件不得报 OPERATION_MISMATCH：${JSON.stringify(editRun)}`);
+      assert.strictEqual(editRun.status, 'merge-card-staged', `修改既有文件不得报 OPERATION_MISMATCH：${JSON.stringify(editRun)}`);
       assert.ok(i5aLastTesterPack, '盲测必须收到接口包');
       assert.ok(i5aLastTesterPack.contracts.some((c) => c.id === 'c-a'), `盲测接口包必须携带核准契约：${JSON.stringify(i5aLastTesterPack.contracts)}`);
       const pubSpecs = (i5aLastTesterPack.publicEntries || []).map((e) => e.specifier).sort();
@@ -5450,7 +5528,7 @@ app.whenReady().then(async () => {
       assert.strictEqual(freshApprove.ok, true, JSON.stringify(freshApprove));
       await waitUntil(() => pmB.getRoleSplitRunState(freshApprove.claimId)?.settled === true);
       const freshRun = pmB.getRoleSplitRunState(freshApprove.claimId);
-      assert.strictEqual(freshRun.status, 'writers-done', `新增普通批准文件不得误报差额卡：${JSON.stringify(freshRun)}`);
+      assert.strictEqual(freshRun.status, 'merge-card-staged', `新增普通批准文件不得误报差额卡：${JSON.stringify(freshRun)}`);
 
       i5aRequireExternalPkg = true;
       const extPropose = pmB.proposeRoleSplit({
@@ -5468,13 +5546,81 @@ app.whenReady().then(async () => {
       assert.strictEqual(extRun.code, 'DELTA_APPROVAL_REQUIRED');
       assert.ok(Array.isArray(extRun.addedUnresolvedPackages) && extRun.addedUnresolvedPackages.some((p) => p.specifier === 'left-pad'), JSON.stringify(extRun));
 
+      // 6m) R11-I5B3 ④：recover 真实 IPC 必须用发布前快照把磁盘拉回去，不许拿中断后的字节当基线
+      const snapshotMod = require('../project/snapshot');
+      const i5b3Binding = pmB.getRoleSplitBinding();
+      assert.ok(i5b3Binding && i5b3Binding.realPath, '恢复用例需要真实绑定');
+      const i5b3BackupRoot = pmB.getRoleSplitBackupDir();
+      assert.ok(i5b3BackupRoot, '宿主必须暴露快照根目录');
+      const i5b3BeforeBytes = fs.readFileSync(path.join(projB, 'a.js'), 'utf8');
+      const i5b3Snap = snapshotMod.createSnapshot(i5b3Binding, {
+        backupBaseDir: i5b3BackupRoot,
+        runId: 'i5b3-recover',
+        round: 1,
+        tag: 'i5b3-pre-publish',
+      });
+      assert.strictEqual(i5b3Snap.ok, true, JSON.stringify(i5b3Snap));
+      const i5b3Snapshot = i5b3Snap.snapshot;
+      const i5b3BeforeHash = i5b3Snapshot.entries['a.js'] && i5b3Snapshot.entries['a.js'].sha256;
+      const i5b3Interrupted = 'module.exports = "i5b3-interrupted";\n';
+      fs.writeFileSync(path.join(projB, 'a.js'), i5b3Interrupted, 'utf8');
+      const i5b3AfterHash = crypto.createHash('sha256').update(i5b3Interrupted, 'utf8').digest('hex');
+      const i5b3Key = 'role-i5b3-recover';
+      const i5b3Coord = pmB.getRoleSplitCoordinator();
+      assert.ok(i5b3Coord && i5b3Coord.coordinator && i5b3Coord.coordinator.journal, '恢复用例需要发布日志');
+      i5b3Coord.coordinator.journal.begin({
+        key: i5b3Key,
+        baselineTreeHash: i5b3Snapshot.treeHash,
+        finalTreeHash: i5b3Snapshot.treeHash,
+        ops: [{ op: 'modify', relPath: 'a.js', beforeHash: i5b3BeforeHash, afterHash: i5b3AfterHash }],
+        snapshotRef: {
+          snapshotId: i5b3Snapshot.snapshotId,
+          runId: i5b3Snapshot.runId,
+          round: i5b3Snapshot.round,
+          projectId: i5b3Snapshot.projectId,
+          realPath: i5b3Binding.realPath,
+          dev: i5b3Binding.dev ?? null,
+          ino: i5b3Binding.ino ?? null,
+          publishKey: i5b3Key,
+          snapshotTreeHash: i5b3Snapshot.treeHash,
+        },
+        intentTracking: true,
+      });
+      i5b3Coord.coordinator.journal.recordOpIntent({
+        key: i5b3Key, index: 0, op: 'modify', relPath: 'a.js', beforeHash: i5b3BeforeHash, afterHash: i5b3AfterHash,
+      });
+      // recover 走真实 IPC：先切到 B 群（recover 只作用于当前绑定的项目群），再回 A 群。
+      spacesManager.selectSpace(spB.spaceId);
+      const rtBRecover = spacesManager.getRuntime(spB.spaceId);
+      await waitUntil(() => wc.executeJavaScript(`currentSpaceId === ${JSON.stringify(spB.spaceId)} && groupInitialized === true`));
+      await waitUntil(() => lwc.executeJavaScript(`currentSpaceId === ${JSON.stringify(spB.spaceId)} && stateLoaded === true && currentLeaderSessionId === ${JSON.stringify(rtBRecover.leader.getSessionId())}`));
+      const scopeMainB = await wc.executeJavaScript(`currentScope('group')`);
+      const i5b3Recover = await wc.executeJavaScript(`window.api.roleSplitRecover(${JSON.stringify({
+        scope: scopeMainB, reason: 'i5b3-recover-ipc', requestId: 'g2-i5b3-recover',
+      })})`);
+      // R11-I5BF ④（保守兜底，原「IPC 恢复成功」期望在此按新口径改动）：
+      // 程序不再自动写回，只如实报失败 + 受影响文件 + 备份位置，日志保持 applying。
+      assert.strictEqual(i5b3Recover.ok, false, `recover IPC 必须如实报失败：${JSON.stringify(i5b3Recover)}`);
+      assert.strictEqual(i5b3Recover.code, 'RECOVER_REQUIRES_OWNER', JSON.stringify(i5b3Recover));
+      assert.ok(Array.isArray(i5b3Recover.affectedFiles) && i5b3Recover.affectedFiles.includes('a.js'), JSON.stringify(i5b3Recover));
+      assert.ok(typeof i5b3Recover.backupBaseDir === 'string' && i5b3Recover.backupBaseDir.length > 0, JSON.stringify(i5b3Recover));
+      assert.strictEqual(fs.readFileSync(path.join(projB, 'a.js'), 'utf8'), i5b3Interrupted,
+        'recover IPC 不得自动写回：中断后的字节必须原样保留');
+      const i5b3Rec = i5b3Coord.coordinator.journal.latest(i5b3Key);
+      assert.strictEqual(i5b3Rec.phase, 'applying', `日志必须保持 applying 待核实：${JSON.stringify(i5b3Rec.phase)}`);
+      fs.writeFileSync(path.join(projB, 'a.js'), i5b3BeforeBytes, 'utf8');
+      spacesManager.selectSpace(spA.spaceId);
+      await waitUntil(() => wc.executeJavaScript(`currentSpaceId === ${JSON.stringify(spA.spaceId)} && groupInitialized === true`));
+      await waitUntil(() => lwc.executeJavaScript(`currentSpaceId === ${JSON.stringify(spA.spaceId)} && stateLoaded === true && currentLeaderSessionId === ${JSON.stringify(rtA.leader.getSessionId())}`));
+
       // 8) 适配器版本变化与报告篡改立即拒派
+      scopeLeaderA2 = await lwc.executeJavaScript(`currentScope()`);
       liveCliVersion = '2.2.0';
       const verMismatch = await lwc.executeJavaScript(`window.leaderApi.roleSplitPropose(${JSON.stringify({
         scope: scopeLeaderA2, goal: '适配器升级后', requestId: 'g2-bad-ver',
       })})`);
-      assert.strictEqual(verMismatch.ok, false);
-      assert.strictEqual(verMismatch.code, roleAdm.ADMISSION_ERRORS.ADAPTER_VERSION_MISMATCH);
+      assert.strictEqual(verMismatch.ok, false, JSON.stringify(verMismatch));
+      assert.strictEqual(verMismatch.code, roleAdm.ADMISSION_ERRORS.ADAPTER_VERSION_MISMATCH, JSON.stringify(verMismatch));
 
       liveCliVersion = '2.1.0';
       fs.writeFileSync(reportPath, '# 被篡改的报告\n', 'utf8');
@@ -5490,6 +5636,8 @@ app.whenReady().then(async () => {
       const workersCleanup = require('../workers');
       workersCleanup.unregisterRoleSplitAdapter(stubWriterToolId);
       workersCleanup.unregisterRoleSplitAdapter(testerToolId);
+      workersCleanup.unregisterRoleSplitAdapter('cli-reviewer:kiro');
+      workersCleanup.unregisterRoleSplitAdapter('cli-reviewer:codebuddy');
       for (const spId of [spA?.spaceId, spB?.spaceId].filter(Boolean)) {
         try { spacesManager.getRuntime(spId)?.leader?.closeMemberStores?.(); } catch (_) {}
       }

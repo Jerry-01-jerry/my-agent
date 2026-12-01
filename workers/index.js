@@ -489,9 +489,10 @@ function normalizeRoleSplitAdapter(input) {
   if (!toolId) {
     return { ok: false, error: 'INVALID_ROLE_SPLIT_ADAPTER', detail: '适配器必须有非空 toolId。' };
   }
-  const kind = input.kind === 'tester' ? 'tester' : (input.kind === 'writer' ? 'writer' : null);
+  const kind = input.kind === 'tester' ? 'tester'
+    : (input.kind === 'writer' ? 'writer' : (input.kind === 'reviewer' ? 'reviewer' : null));
   if (!kind) {
-    return { ok: false, error: 'INVALID_ROLE_SPLIT_ADAPTER', detail: `适配器 ${toolId} 的 kind 只能是 writer 或 tester。` };
+    return { ok: false, error: 'INVALID_ROLE_SPLIT_ADAPTER', detail: `适配器 ${toolId} 的 kind 只能是 writer、tester 或 reviewer。` };
   }
   if (typeof input.invoke !== 'function') {
     return { ok: false, error: 'INVALID_ROLE_SPLIT_ADAPTER', detail: `适配器 ${toolId} 必须实现 invoke()。` };
@@ -505,6 +506,9 @@ function normalizeRoleSplitAdapter(input) {
   if (kind === 'tester' && !capabilities.includes('tester_text_channel')) {
     return { ok: false, error: 'INVALID_ROLE_SPLIT_ADAPTER', detail: `测试适配器 ${toolId} 必须声明 tester_text_channel 能力。` };
   }
+  if (kind === 'reviewer' && !capabilities.includes('review')) {
+    return { ok: false, error: 'INVALID_ROLE_SPLIT_ADAPTER', detail: `复核适配器 ${toolId} 必须声明 review 能力。` };
+  }
   return {
     ok: true,
     adapter: {
@@ -516,6 +520,13 @@ function normalizeRoleSplitAdapter(input) {
       capabilities,
       echoBackfill: input.echoBackfill === true,
       invoke: input.invoke,
+      // R11-HV2F ②：CLI 适配器靠这几项真正启动；归一化不能把它们吞掉，否则默认登记出来的写手没有可执行路径。
+      binPath: typeof input.binPath === 'function' ? input.binPath : (typeof input.binPath === 'string' ? input.binPath : null),
+      buildArgv: typeof input.buildArgv === 'function' ? input.buildArgv : null,
+      env: input.env && typeof input.env === 'object' ? { ...input.env } : {},
+      timeoutMs: Number.isSafeInteger(input.timeoutMs) && input.timeoutMs > 0 ? input.timeoutMs : null,
+      spawnFn: typeof input.spawnFn === 'function' ? input.spawnFn : null,
+      allowModelBackfill: input.allowModelBackfill === true,
       registeredAt: Date.now(),
     },
   };
@@ -542,6 +553,324 @@ function listRoleSplitAdapters({ kind = null, capability = null } = {}) {
     if (capability && !adapter.capabilities.includes(capability)) return false;
     return true;
   }).map((adapter) => ({ ...adapter }));
+}
+
+// ── R11-I5C：可信回显的 CLI 角色适配器 ───────────────────────────────────────
+// 规矩：meta.model / meta.family 只取 CLI 输出里的实报（JSONL 里的 model 字段），
+// 请求参数（call.model）绝不回填；缺回显或与登记的厂商不符就拒，并把原因码返回宿主。
+function parseCliModelEcho(stdout) {
+  const text = String(stdout || '');
+  let found = null;
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) continue;
+    let evt = null;
+    try {
+      evt = JSON.parse(trimmed);
+    } catch (_) {
+      continue;
+    }
+    if (!evt || typeof evt !== 'object') continue;
+    const candidates = [evt.model, evt.model_name, evt.modelName];
+    let model = null;
+    for (const cand of candidates) {
+      if (typeof cand === 'string' && cand.trim()) {
+        model = cand.trim();
+        break;
+      }
+    }
+    if (!model && evt.message && typeof evt.message === 'object') {
+      for (const cand of [evt.message.model, evt.message.model_name]) {
+        if (typeof cand === 'string' && cand.trim()) {
+          model = cand.trim();
+          break;
+        }
+      }
+    }
+    if (!model) continue;
+    const family = typeof evt.family === 'string' && evt.family.trim()
+      ? evt.family.trim().toLowerCase()
+      : (typeof evt.vendor === 'string' && evt.vendor.trim() ? evt.vendor.trim().toLowerCase() : null);
+    found = { model, family, event: evt.type || null };
+  }
+  return found;
+}
+
+// 测试位回传：CLI 最后一条 JSON 里必须带 files（路径/源码/用例），由宿主再跑来源检查。
+function parseCliTestSubmission(stdout) {
+  let found = null;
+  for (const line of String(stdout || '').split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('{')) continue;
+    let evt = null;
+    try {
+      evt = JSON.parse(trimmed);
+    } catch (_) {
+      continue;
+    }
+    if (!evt || typeof evt !== 'object') continue;
+    const body = evt.response && typeof evt.response === 'object' ? evt.response : evt;
+    if (Array.isArray(body.files)) found = body;
+  }
+  if (!found) return { ok: false, code: 'EMPTY_SUBMISSION', detail: '输出里没有 files 数组（测试提交）。' };
+  const files = [];
+  for (const item of found.files.slice(0, 50)) {
+    if (!item || typeof item !== 'object') continue;
+    const rel = typeof item.path === 'string' ? item.path.replace(/\\/g, '/').replace(/^\.\//, '') : '';
+    if (!rel || rel.startsWith('/') || rel.split('/').includes('..')) {
+      return { ok: false, code: 'INVALID_SUBMISSION', detail: `用例文件路径非法：${String(item.path || '')}` };
+    }
+    if (typeof item.source !== 'string' || !item.source.trim()) {
+      return { ok: false, code: 'INVALID_SUBMISSION', detail: `用例文件缺少源码：${rel}` };
+    }
+    files.push({
+      path: rel,
+      source: item.source,
+      acceptanceId: typeof item.acceptanceId === 'string' ? item.acceptanceId : null,
+      cases: Array.isArray(item.cases) ? item.cases : [],
+    });
+  }
+  if (files.length === 0) return { ok: false, code: 'EMPTY_SUBMISSION', detail: 'files 数组为空。' };
+  return { ok: true, passed: found.passed !== false, files };
+}
+
+function createCliRoleSplitAdapter({
+  toolId,
+  kind,
+  label = null,
+  declaredFamily = null,
+  declaredModel = null,
+  capabilities = null,
+  binPath = () => null,
+  buildArgv = () => ['--version'],
+  env = {},
+  timeoutMs = 10 * 60 * 1000,
+  spawnFn = null,
+  // 官方 CLI 强制了提供方（如 codex 二进制 + 参数锁死 openai）时，可以按登记模型记「请求值、未经回显」，
+  // 由宿主在卡上标明；普通第三方 CLI 保持缺回显即拒（ECHO_MISSING）。
+  allowModelBackfill = false,
+} = {}) {
+  const caps = Array.isArray(capabilities) && capabilities.length > 0
+    ? capabilities
+    : (kind === 'writer' ? ['projectWrite'] : (kind === 'tester' ? ['tester_text_channel'] : ['review']));
+  return {
+    toolId,
+    kind,
+    label: label || toolId,
+    model: declaredModel,
+    family: declaredFamily,
+    capabilities: caps,
+    echoBackfill: false,
+    // R11-HV2F ②：登记必须带上真实启动参数，否则归一化后适配器永远不可启动（binPath 丢失）。
+    binPath: typeof binPath === 'function' ? binPath : (binPath || null),
+    buildArgv,
+    env: env && typeof env === 'object' ? { ...env } : {},
+    timeoutMs,
+    spawnFn,
+    allowModelBackfill: allowModelBackfill === true,
+    invoke: async ({ call = {}, request = {} } = {}) => {
+      const bin = typeof binPath === 'function' ? binPath() : binPath;
+      if (!bin) {
+        return { ok: false, code: 'ROLE_ADAPTER_UNAVAILABLE', detail: `${toolId} 的 CLI 不在本机，拒绝派发。` };
+      }
+      const cwd = (request && (request.sandboxDir || request.baselineDir)) || process.cwd();
+      const argv = buildArgv({ call, request, cwd, toolId });
+      const spawnImpl = spawnFn || require('node:child_process').spawn;
+      const child = spawnImpl(bin, argv, {
+        cwd,
+        env: { ...process.env, ...env },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      let stdout = '';
+      let stderr = '';
+      let settled = false;
+      const done = await new Promise((resolve) => {
+        const finish = (payload) => {
+          if (settled) return;
+          settled = true;
+          resolve(payload);
+        };
+        const timer = setTimeout(() => {
+          try { child.kill('SIGKILL'); } catch (_) {}
+          finish({ timedOut: true, code: null, signal: 'SIGKILL' });
+        }, timeoutMs);
+        child.stdout.on('data', (chunk) => { stdout += chunk.toString('utf8'); });
+        child.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+        child.on('error', (err) => {
+          clearTimeout(timer);
+          finish({ spawnError: (err && err.message) || String(err) });
+        });
+        child.on('close', (code, signal) => {
+          clearTimeout(timer);
+          finish({ code, signal });
+        });
+        if (kind === 'writer' || kind === 'tester') {
+          // 写手用任务正文；测试位用宿主渲染好的 wire（只含接口包与响应格式），不能要求它读 instruction。
+          const promptText = kind === 'tester'
+            ? String((request && (request.wire || request.instruction)) || '')
+            : String((request && request.instruction) || '');
+          try {
+            child.stdin.write(promptText);
+          } catch (_) {}
+        }
+        try { child.stdin.end(); } catch (_) {}
+      });
+      if (done.spawnError) {
+        return { ok: false, code: 'ROLE_ADAPTER_SPAWN_FAILED', detail: `${toolId} 启动失败：${done.spawnError}` };
+      }
+      if (done.timedOut) {
+        return { ok: false, code: 'ROLE_ADAPTER_TIMEOUT', detail: `${toolId} 超时未结束。` };
+      }
+      let echo = parseCliModelEcho(stdout);
+      let modelEchoed = Boolean(echo && echo.model);
+      if (!modelEchoed) {
+        if (!allowModelBackfill || !declaredModel) {
+          return {
+            ok: false,
+            code: 'ECHO_MISSING',
+            detail: `${toolId} 的 CLI 输出里没有实报模型，拒绝用请求参数当回显。`,
+            stderrTail: stderr.slice(-400),
+          };
+        }
+        // 官方 CLI 该版本不输出 model 字段：记「请求值、未经回显」，宿主在卡上标明。
+        echo = { model: declaredModel, family: declaredFamily || null, event: null };
+      }
+      const policy = resolveModelVendorPolicy(echo.model, echo.family || declaredFamily);
+      if (!policy.vendorKnown) {
+        return {
+          ok: false,
+          code: 'ECHO_UNVERIFIED',
+          detail: `${toolId} 实报模型 ${echo.model} 的厂商未核实（${policy.vendor}），拒绝派发。`,
+        };
+      }
+      if (declaredFamily && policy.vendor !== declaredFamily) {
+        return {
+          ok: false,
+          code: 'VENDOR_FAMILY_MISMATCH',
+          detail: `${toolId} 实报模型 ${echo.model} 属于 ${policy.vendor}，与登记的 ${declaredFamily} 不符。`,
+        };
+      }
+      if (done.code !== 0) {
+        return {
+          ok: false,
+          code: 'ROLE_ADAPTER_FAILED',
+          detail: `${toolId} 退出码 ${done.code}：${stderr.slice(-200) || stdout.slice(-200)}`,
+        };
+      }
+      let testerResponse = null;
+      if (kind === 'tester') {
+        const submission = parseCliTestSubmission(stdout);
+        if (!submission.ok) {
+          return { ok: false, code: submission.code, detail: `${toolId} 没有按宿主格式回传测试提交：${submission.detail}` };
+        }
+        testerResponse = {
+          channel: 'tester_text_channel',
+          toolId,
+          passed: submission.passed,
+          files: submission.files,
+        };
+      }
+      return {
+        ok: true,
+        meta: {
+          callId: call.callId,
+          sessionId: call.sessionId,
+          stageId: call.stageId,
+          treeHash: call.treeHash,
+          model: echo.model,
+          family: policy.vendor,
+          toolId,
+          adapterId: toolId,
+          echoSource: modelEchoed ? 'cli-output' : 'request-model-unverified',
+          modelEchoed,
+        },
+        response: kind === 'tester' ? testerResponse : { edits: [] },
+      };
+    },
+  };
+}
+
+// 生产默认目录：注册 ≠ 准入（是否真的派发仍由准入清单决定，默认空）。
+function registerDefaultCliRoleSplitAdapters({ env = process.env, credentialProbe = null } = {}) {
+  const results = [];
+  // R11-HV2F ②：findCodexBinary 由 providers/openai 导出，codex.js 只在本模块内部用，不能再从它解构。
+  const { findCodexBinary } = require('../providers/openai');
+  const { buildCodexProjectArgv } = require('./codex');
+  const dsh = require('./dsh');
+  const dshBin = () => {
+    const found = dsh.findDshBinary();
+    // findDshBinary 返回 { bin, source, ... }，spawn 只认字符串路径。
+    return found && typeof found.bin === 'string' && found.bin ? found.bin : null;
+  };
+  const register = (adapter) => {
+    const res = registerRoleSplitAdapter(adapter);
+    results.push(res);
+    return res;
+  };
+  register(createCliRoleSplitAdapter({
+    toolId: 'cli-writer:codex',
+    kind: 'writer',
+    label: 'Codex CLI 写手',
+    declaredFamily: 'openai',
+    declaredModel: 'gpt-5.1-codex',
+    // 官方 codex 二进制 + 参数把提供方锁死在 openai；该版本 JSON 不输出 model，允许记「请求值、未经回显」。
+    allowModelBackfill: true,
+    binPath: () => {
+      const found = findCodexBinary();
+      return typeof found === 'string' && found ? found : null;
+    },
+    buildArgv: ({ cwd }) => buildCodexProjectArgv(cwd, 'workspace-write'),
+  }));
+  // R11-HV2F2 ④：DSH 拿不到凭据就不登记这两个工位，出卡前如实说明原因，绝不派出去再失败。
+  const dshCred = typeof credentialProbe === 'function' ? credentialProbe({ env }) : dsh.dshCredentialStatus({ env });
+  if (!dshCred || dshCred.ok !== true) {
+    results.push({
+      ok: false,
+      code: (dshCred && dshCred.code) || 'DSH_CREDENTIAL_MISSING',
+      reason: (dshCred && dshCred.reason) || 'MISSING_CREDENTIAL',
+      detail: (dshCred && dshCred.detail) || 'DSH 工位拿不到模型凭据，拒绝登记。',
+      toolIds: ['cli-writer:dsh', 'cli-tester:dsh'],
+    });
+    return results;
+  }
+  register(createCliRoleSplitAdapter({
+    toolId: 'cli-writer:dsh',
+    kind: 'writer',
+    label: 'DSH CLI 写手',
+    declaredFamily: 'deepseek',
+    declaredModel: 'deepseek-v4',
+    allowModelBackfill: true,
+    binPath: dshBin,
+    // preset 服务的默认值由环境决定：不传 DSH_PERMISSION_MODE 时组合默认值匹配不到任何 preset，
+    // 插件激活即失败（headless --permission-mode requires the permissionPresets service）。
+    env: { DSH_PERMISSION_MODE: 'workspace-write' },
+    buildArgv: () => dsh.buildDshWriterDraftArgv({ permissionMode: 'workspace-write' }),
+  }));
+  register(createCliRoleSplitAdapter({
+    toolId: 'cli-tester:dsh',
+    kind: 'tester',
+    label: 'DSH CLI 测试通道',
+    declaredFamily: 'deepseek',
+    declaredModel: 'deepseek-v4',
+    capabilities: ['tester_text_channel'],
+    allowModelBackfill: true,
+    binPath: dshBin,
+    env: { DSH_PERMISSION_MODE: 'read-only' },
+    buildArgv: () => dsh.buildDshWriterDraftArgv({ permissionMode: 'read-only' }),
+  }));
+  return results;
+}
+
+// 目录条目：供宿主出卡时做厂商证据（model/family 是登记值，实际回显另由 invoke 复验）。
+function collectRoleSplitCatalogEntries() {
+  return [...ROLE_SPLIT_ADAPTERS.values()].map((adapter) => ({
+    toolId: adapter.toolId,
+    kind: adapter.kind,
+    label: adapter.label,
+    model: adapter.model || adapter.toolId,
+    family: adapter.family || 'host',
+    capabilities: [...adapter.capabilities],
+  }));
 }
 
 function readTextTree(root, rel, out, ignore) {
@@ -636,7 +965,12 @@ function buildQoderRoleSplitAdapter() {
           sessionId: call.sessionId,
           stageId: call.stageId,
           treeHash: call.treeHash,
-          model: call.model || QODER_DEFAULT_MODEL,
+          // R11-I5C ③：内置 Qoder 的回显取自宿主请求（request-backfill），
+          // 不是 CLI 实报，一律标成不可信，不许再拿 call.model 当实际模型证据。
+          model: null,
+          modelUntrusted: true,
+          vendorUncertain: true,
+          echoSource: 'request-backfill',
           toolId: 'sandbox-writer:qoder',
           family: EXPERIMENTAL_QODER_WRITER_META.family,
           adapterId: 'qoder-sandbox-writer',
@@ -854,6 +1188,13 @@ function collectAdapterCatalogEntries() {
   return entries;
 }
 
+// R11-I5C ①：生产默认目录登记两件可信回显写手 + 一件测试通道（登记 ≠ 准入）。
+try {
+  registerDefaultCliRoleSplitAdapters();
+} catch (_) {
+  // 注册失败不影响其它适配器；派发时按 toolId 查不到会如实报 ROLE_ADAPTER_UNAVAILABLE。
+}
+
 module.exports = {
   UNINTEGRATED_WORKERS,
   WORKER_CATALOG,
@@ -868,6 +1209,11 @@ module.exports = {
   unregisterRoleSplitAdapter,
   listRoleSplitAdapters,
   getRoleSplitAdapter,
+  createCliRoleSplitAdapter,
+  parseCliModelEcho,
+  registerDefaultCliRoleSplitAdapters,
+  parseCliTestSubmission,
+  collectRoleSplitCatalogEntries,
   listMemberModelDescriptors,
   createWorkerRegistry,
 };

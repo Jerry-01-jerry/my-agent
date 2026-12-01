@@ -521,7 +521,10 @@ function buildCodexProjectArgv(folderRealPath, mode = 'read-only', options = {})
       '--disable',
       'view_image',
       '-c',
-      'web_search="disabled"',
+      // R11-HV2F2 ③：官方二进制 + 参数双锁，不能只靠「本机只有一个登录账号」。
+      'model_provider="openai"',
+      '-c',
+      options.enableWebSearch === true ? 'web_search="live"' : 'web_search="disabled"',
       '-',
     ];
   }
@@ -549,6 +552,8 @@ function buildCodexProjectArgv(folderRealPath, mode = 'read-only', options = {})
       'multi_agent',
       '--disable',
       'view_image',
+      '-c',
+      'model_provider="openai"',
       '-c',
       'web_search="disabled"',
       '-',
@@ -591,6 +596,9 @@ function buildCodexProjectArgv(folderRealPath, mode = 'read-only', options = {})
     argv.push('--enable', 'network_proxy');
   }
   argv.push(
+    // R11-HV2F2 ③：写手参数里锁死 openai 提供方；回显缺 model 时的「请求值」才有厂商依据。
+    '-c',
+    'model_provider="openai"',
     '-c',
     enableWebSearch ? 'web_search="live"' : 'web_search="disabled"',
     '-c',
@@ -1458,7 +1466,11 @@ function createCodexWorker({
         managedNpmState = prepareProjectNpmConfig(folder.realPath);
       }
     } else {
-      argv = buildCodexProjectArgv(folder.realPath, 'read-only');
+      // R11-LNET：只读负责人按需带 live 搜索（web_search 是 CLI 内建工具，不需要放开 shell 网络）。
+      writerWebSearchEnabled = task && task.enableWebSearch === true;
+      argv = buildCodexProjectArgv(folder.realPath, 'read-only', {
+        enableWebSearch: writerWebSearchEnabled,
+      });
     }
     const env =
       mode === 'workspace-write'

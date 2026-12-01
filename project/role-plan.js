@@ -858,6 +858,7 @@ function classifyProjectPlan(input = {}) {
   let exactWriteSetVerifiable = tasks.length > 0;
   let ownershipVerifiable = true;
   let hasDelete = false;
+  let hasDeleteOnlyTask = false;
   let hasMove = false;
   let hasOutOfScope = false;
   let allTaskWritersSingle = tasks.length > 0;
@@ -891,6 +892,12 @@ function classifyProjectPlan(input = {}) {
       }
       return { valid, entries };
     })();
+    // R11-I5A10：首版不支持只删除文件的任务（有删除项且无非删除写入项），在分类阶段直接拒派。
+    const hasNonDeleteWrite = parsedWrites.entries.some((e) => e.op !== 'delete');
+    const hasAnyDeleteEntry = parsedDeletes.entries.length > 0 || parsedWrites.entries.some((e) => e.op === 'delete');
+    if (hasAnyDeleteEntry && !hasNonDeleteWrite) {
+      hasDeleteOnlyTask = true;
+    }
     const combinedWriteEntries = [...parsedWrites.entries, ...parsedDeletes.entries];
     if (!parsedWrites.valid || !parsedDeletes.valid || combinedWriteEntries.length === 0) {
       exactWriteSetVerifiable = false;
@@ -1157,7 +1164,8 @@ function classifyProjectPlan(input = {}) {
 
   let tier = 'architecture';
   let fastTrackKind = null;
-  let dispatchAllowed = !needsCompletion;
+  // R11-I5A10：首版拒派只删除任务（DELETE_ONLY_UNSUPPORTED_V1），保持原有分级口径不误报大项目。
+  let dispatchAllowed = !needsCompletion && !hasDeleteOnlyTask;
 
   if (largeReasons.length > 0) {
     tier = 'large';
@@ -1234,6 +1242,7 @@ function classifyProjectPlan(input = {}) {
 
   return {
     policyVersion: DISPATCH_POLICY_VERSION,
+    ...(hasDeleteOnlyTask ? { code: 'DELETE_ONLY_UNSUPPORTED_V1', detail: '首版不支持只删除文件的任务，请手动删除。' } : {}),
     tier,
     fastTrackKind,
     dispatchAllowed,

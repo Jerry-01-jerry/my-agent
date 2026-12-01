@@ -1475,7 +1475,9 @@ async function runR10IntentTests(test) {
 
       assert.equal(v2Skill.ok, true);
       assert.ok(v2Skill.content.includes('## 6. 需求理解、澄清与上下文边界（R10）'));
-      assert.match(v2Skill.content, /只读.*严禁联网|严禁.*直接联网/);
+      // R11-LNET ①：删掉「只读执行器严禁联网」旧口径，改为负责人自己联网查（只发需求与网址、不下代码）。
+      assert.doesNotMatch(v2Skill.content, /严禁(直接)?联网/);
+      assert.match(v2Skill.content, /出计划前自己联网查/);
 
       // 端到端核对关开关时不进系统提示词，开开关时才进
       const projDir = path.join(root, 'proj');

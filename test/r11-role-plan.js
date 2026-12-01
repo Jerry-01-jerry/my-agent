@@ -952,7 +952,7 @@ async function runRolePlanTests(test) {
     );
   });
 
-  await test('R11-I5A6 P2-3（残余套件转正）：纯 deletes 任务（writes 为空）分类写集纳入 deletes 且允许派发、阻断小任务直通', () => {
+  await test('R11-I5A6 P2-3（R11-I5A10 首版收口更新期望）：纯 deletes 任务（writes 为空）分类阶段即拒派 DELETE_ONLY_UNSUPPORTED_V1', () => {
     makeBaseContext(
       { 'src/a/keep.js': 'exports.k = 1;', 'src/a/obsolete.js': 'exports.old = 1;' },
       {
@@ -969,11 +969,10 @@ async function runRolePlanTests(test) {
             adapter,
             testFingerprint: makeTestFingerprint(),
           });
-          assert.equal(res.needsCompletion, false, `纯 deletes 任务不应被判缺失写集：${JSON.stringify(res.unverifiableIssues)}`);
-          assert.equal(res.dispatchAllowed, true);
+          assert.equal(res.dispatchAllowed, false, '首版只删除任务必须在分类阶段拒派');
+          assert.equal(res.code, 'DELETE_ONLY_UNSUPPORTED_V1');
+          assert.equal(res.detail, '首版不支持只删除文件的任务，请手动删除。');
           assert.equal(res.risks.hasDelete, true);
-          assert.deepEqual(res.writePaths, ['src/a/obsolete.js']);
-          assert.equal(res.tier, 'architecture', '含删除的任务绝不走小任务直通');
         },
       }
     );

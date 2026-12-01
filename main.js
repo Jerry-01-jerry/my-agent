@@ -41,6 +41,7 @@ const { sanitizeErrorDetail, setQuotaObserver } = require('./providers/chat-comp
 const { createQuotaService, MIN_POLL_INTERVAL_MS } = require('./providers/quota');
 const { createContextManager, redactText } = require('./context');
 const { CREDENTIAL_SIGNATURES } = require('./project/candidate-gate');
+const rolePublishHost = require('./project/role-publish-host');
 const { createGroupChat, normalizeIdentityCard } = require('./group-chat');
 const { createLeader } = require('./leader');
 const { createSpacesManager, newUniqueId } = require('./project/spaces');
@@ -1519,9 +1520,48 @@ function createProjectMemberIpcBridge(deps) {
   ipc.handle('roleSplit:approveMerge', async (event, payload = {}) => {
     const ctx = validateRoleSplitIpc(event, payload, { requireRequestId: true, requireHealthyBinding: true });
     if (!ctx.ok) return ctx;
+    // R11-I5B ③：生产路径默认注入真实合并执行器（锁内复验 + 真实基线快照 + publishOnce）。
+    // 测试模式下如果注了替身仍以替身优先，但没注替身时照样走生产执行器，不再「只有测试模式才传」。
+    const pm = ctx.rt.leader.projectManager;
+    const productionApply = async (applyCtx) => {
+      const mergeCard = applyCtx && applyCtx.mergeCard;
+      const materials = pm.getRoleSplitPublishMaterials(
+        (mergeCard && (mergeCard.planId || mergeCard.mergeCardId)) || null
+      );
+      if (!materials) {
+        return {
+          ok: false,
+          published: false,
+          code: 'APPLY_REQUIRED',
+          detail: '宿主没有这张合并卡的冻结暂存与闸门材料，禁止发布。',
+        };
+      }
+      const binding = pm.getRoleSplitBinding();
+      if (!binding || binding.realPath !== materials.bindingRealPath) {
+        return {
+          ok: false,
+          published: false,
+          code: 'STALE_CONTEXT',
+          detail: '合并材料对应的项目绑定已变化，禁止发布。',
+        };
+      }
+      return rolePublishHost.executeProductionPublish({
+        binding,
+        coordinator: applyCtx.coordinator,
+        mergeCard,
+        mergeReceipt: applyCtx.mergeReceipt,
+        frozen: materials.frozen,
+        gateResult: materials.gateResult,
+        releaseEvidence: materials.testEvidence,
+        backupBaseDir: materials.backupBaseDir,
+        runId: `role-publish-${mergeCard.mergeCardId}`,
+        round: mergeCard.mergeCardVersion || 1,
+      });
+    };
+    productionApply.production = true;
     const applyFn = IS_TEST_MODE && typeof global.__TEST_ROLE_SPLIT_APPLY__ === 'function'
       ? (applyCtx) => global.__TEST_ROLE_SPLIT_APPLY__({ spaceId: ctx.spaceId, ...applyCtx })
-      : null;
+      : productionApply;
     const { current, res } = await checkedMemberResult(ctx, () =>
       ctx.rt.leader.projectManager.approveRoleSplitMerge(
         {

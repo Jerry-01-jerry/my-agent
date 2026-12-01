@@ -61,7 +61,9 @@ const {
   evaluateReleaseGate,
   resumeInterruptedPublish,
   scanBindingState,
+  PUBLISH_PHASES,
 } = require('./role-integration');
+const snapshot = require('./snapshot');
 const { parseTestCommand, evaluateTestEvidence } = require('./test-runner');
 const { createFileToolHandler } = require('../workers/file-server');
 const {
@@ -1171,6 +1173,8 @@ function createMergeConfirmationCard({
   sensitiveOps = [],
   testEvidence,
   reviewEvidence,
+  // R11-HV2F2 ③：模型名是否只是请求值，必须跟着合并卡一起给老板看。
+  modelEchoSummary = null,
   consumptionReceipts = [],
   spaceId,
   bindingEpoch,
@@ -1198,6 +1202,12 @@ function createMergeConfirmationCard({
       verdict: reviewEvidence.verdict,
       digest: reviewEvidence.digest,
       treeHash: reviewEvidence.treeHash,
+    } : null,
+    modelEchoSummary: modelEchoSummary ? {
+      requestValue: Array.isArray(modelEchoSummary.requestValue) ? [...modelEchoSummary.requestValue] : [],
+      echoVerified: Array.isArray(modelEchoSummary.echoVerified) ? [...modelEchoSummary.echoVerified] : [],
+      note: modelEchoSummary.note || null,
+      entries: Array.isArray(modelEchoSummary.entries) ? modelEchoSummary.entries.map((e) => ({ ...e })) : [],
     } : null,
     consumptionReceiptIds: (Array.isArray(consumptionReceipts) ? consumptionReceipts : []).map((r) => r.receiptId).filter(Boolean),
   });
@@ -1505,6 +1515,15 @@ function normalizeRoleSplitTasks(tasks) {
       }
       task[field] = [...new Set(normalized)];
     }
+    // R11-I5A10：首版不支持只删除文件的任务（有 deletes 且无 writes），在出卡阶段直接拒派，零写手、零测试员调用。
+    const taskWrites = Array.isArray(task.writes) ? task.writes : [];
+    const taskDeletes = Array.isArray(task.deletes) ? task.deletes : [];
+    if (taskDeletes.length > 0 && taskWrites.length === 0) {
+      return fail('DELETE_ONLY_UNSUPPORTED_V1', '首版不支持只删除文件的任务，请手动删除。', {
+        taskId,
+        deletes: taskDeletes,
+      });
+    }
     if (task.dependsOn !== undefined) {
       if (!Array.isArray(task.dependsOn) || task.dependsOn.some((d) => typeof d !== 'string' || !d.trim())) {
         return fail('INVALID_TASKS', `任务 ${taskId} 的 dependsOn 必须是字符串数组。`);
@@ -1701,6 +1720,10 @@ function createRoleSplitController({
   getTrustedProposal = null,
   now = Date.now,
   onEvent = () => {},
+  // R11-I5B ③：恢复发布锁时用的真实基线快照构造器（宿主注入；返回 snapshot 对象或 null）。
+  buildBaselineSnapshot = null,
+  // R11-I5B3 ④：发布前快照所在目录（读回 snapshotRef 时必须用同一个根）。
+  backupBaseDir = null,
 } = {}) {
   const gate = createAdmissionGate(getAdmissionConfig);
 
@@ -2932,12 +2955,16 @@ function createRoleSplitController({
       approvedAt: now(),
     };
 
-    const pubRes = await publishWithMergeReceipt({
-      coordinator: coordEntry.coordinator,
-      mergeCard,
-      mergeReceipt,
-      apply,
-    });
+    // R11-I5B ③：生产执行器自己持锁并走 publishOnce（锁内复验 + 真实基线快照 + 发布），
+    // 这里不能再套一层 publishWithMergeReceipt，否则同键内层重入拿不到同一份 prepared 上下文。
+    const pubRes = apply.production === true
+      ? await apply({ coordinator: coordEntry.coordinator, mergeCard, mergeReceipt })
+      : await publishWithMergeReceipt({
+          coordinator: coordEntry.coordinator,
+          mergeCard,
+          mergeReceipt,
+          apply,
+        });
 
     // R11-I2 ③（GF4R P3）：先判定「谁才是真正的发布赢家」。
     // publishOnce 保证同键只有一个赢家（published:true && duplicate!==true）；其余窗口拿到的是
@@ -3072,6 +3099,42 @@ function createRoleSplitController({
     const coordEntry = getBindingCoordinator(binding);
     if (!coordEntry) return fail('COORDINATOR_UNAVAILABLE', '无法打开绑定发布协调器。');
 
+    // R11-I5BF ④（保守兜底）：老板点 recover 时程序不再自动写回。
+    // 只要还有未收尾的 applying 发布，就只如实报「没法自动恢复」+ 受影响文件 + 备份位置，
+    // 日志保持待核实，绝不报「已恢复」。
+    const journalHandle = coordEntry.coordinator && coordEntry.coordinator.journal;
+    const applyingRecords = (journalHandle && typeof journalHandle.records === 'function' ? journalHandle.records() : [])
+      .filter((rec) => rec && rec.phase === PUBLISH_PHASES.APPLYING);
+    if (applyingRecords.length > 0) {
+      const affectedFiles = [...new Set(applyingRecords.flatMap((rec) => (
+        Array.isArray(rec.ops) ? rec.ops.map((op) => (op && op.relPath) || null) : []
+      )).filter(Boolean))].sort();
+      const applyingKeys = applyingRecords.map((rec) => rec.key);
+      const snapshotRefs = applyingRecords.map((rec) => rec.snapshotRef).filter((ref) => ref && ref.snapshotId);
+      const res = {
+        ok: false,
+        code: 'RECOVER_REQUIRES_OWNER',
+        error: 'RECOVER_REQUIRES_OWNER',
+        detail: `没法自动恢复：还有 ${applyingRecords.length} 笔发布停在 applying。受影响文件：${affectedFiles.join('、') || '见发布日志'}；`
+          + `发布前备份在 ${backupBaseDir || '（未知备份根）'}${snapshotRefs.length > 0 ? `（快照 ${snapshotRefs.map((r) => r.snapshotId).join('、')}）` : ''}。`
+          + '日志保持待核实，请老板核对后手工处理。',
+        affectedFiles,
+        backupBaseDir: backupBaseDir || null,
+        snapshotRefs,
+        applyingKeys,
+        journalState: 'applying',
+      };
+      lastLockError = {
+        code: res.code,
+        detail: res.detail,
+        affectedFiles,
+        backupBaseDir: res.backupBaseDir,
+        applyingKeys,
+        requiresOwnerAction: true,
+      };
+      emitUpdate();
+      return res;
+    }
     const res = recoverStalePublishLock({
       binding,
       coordinator: coordEntry.coordinator,

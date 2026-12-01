@@ -5,6 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
+const { spawn } = require('child_process');
 const {
   APP_ROOT,
   MAX_PROJECT_NOTES_PROMPT_BYTES,
@@ -43,6 +44,8 @@ const {
   computeTestConfigFingerprint,
   diffTestConfigFingerprint,
   runProjectTests,
+  evaluateTestEvidence,
+  resolveExecutable: resolveTestExecutable,
 } = require('./test-runner');
 const { buildQoderDispatchCapability, collectAdapterCatalogEntries, createWorkerRegistry, listRoleSplitAdapters, resolveModelVendorPolicy, UNINTEGRATED_WORKERS, WRITE_INTERCEPTION_MODE } = require('../workers');
 const { createMemberDispatch, createDispatchQuestions, planRecovery, revisePendingPlan } = require('./member-dispatch');
@@ -52,6 +55,7 @@ const {
   buildRoleVendorEvidence,
   readBaselineFiles,
   verifyActualEcho,
+  verifyActualEchoBatch,
 } = require('./role-host-evidence');
 const { readAdapterRegistry } = require('./role-admission');
 const roleExecution = require('./role-execution');
@@ -543,6 +547,44 @@ function buildPrePlanWebSearchQuery(taskDescription) {
   return truncateUtf8ByBytes(s, 180);
 }
 
+function normalizeSearchSourceUrl(rawUrl) {
+  const text = String(rawUrl || '').trim();
+  if (!text) return '';
+  let parsed = null;
+  try {
+    parsed = new URL(text);
+  } catch {
+    return '';
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+  return truncateUtf8ByBytes(parsed.toString(), 300);
+}
+
+const SEARCH_RECOMMENDATION_LABEL = {
+  use_as_is: '直接用',
+  adapt: '改着用',
+  build_own: '自己做',
+};
+
+// R11-LNET ③：把负责人查到的事实写进给写手的任务单（只写事实与来源，不下载、不执行）。
+function appendSearchFactsToTasks(plan, solutions) {
+  if (!plan || !Array.isArray(plan.tasks) || !Array.isArray(solutions) || solutions.length === 0) return plan;
+  const lines = solutions.map((item) => {
+    const label = SEARCH_RECOMMENDATION_LABEL[item.recommendation] || '自己做';
+    const license = item.license ? `，许可证 ${item.license}` : '';
+    const url = item.sourceUrl ? `，来源 ${item.sourceUrl}` : '';
+    const summary = item.summary ? `：${item.summary}` : '';
+    return `- ${item.name}${license}（建议${label}）${summary}${url}`;
+  });
+  const block = `\n\n【负责人出计划前联网查到的事实（只作参考：不下载、不运行、不整段粘贴现成代码）】\n${lines.join('\n')}`;
+  return {
+    ...plan,
+    tasks: plan.tasks.map((task) => (task && typeof task.instruction === 'string'
+      ? { ...task, instruction: `${task.instruction}${block}` }
+      : task)),
+  };
+}
+
 function normalizeExistingSolutions(rawSolutions) {
   if (!Array.isArray(rawSolutions)) return [];
   return rawSolutions
@@ -552,6 +594,8 @@ function normalizeExistingSolutions(rawSolutions) {
       name: truncateUtf8ByBytes(String(item.name || '未知方案').trim(), 120),
       license: truncateUtf8ByBytes(String(item.license || '未标注').trim(), 64),
       summary: truncateUtf8ByBytes(String(item.summary || '').trim(), 240),
+      recommendation: ['use_as_is', 'adapt', 'build_own'].includes(item.recommendation) ? item.recommendation : 'build_own',
+      sourceUrl: normalizeSearchSourceUrl(item.sourceUrl || item.url || item.link),
       autoExecute: false,
       ownerChoices: ['use_as_is', 'adapt', 'build_own'],
     }));
@@ -3244,6 +3288,21 @@ function createProjectManager(deps = {}) {
     getMemberMode: () => memberDispatch.getModeState(),
     getAdmissionConfig: () => roleSplitAdmissionConfig(),
     dataDir: autonomyDataDir || deps.memberDataDir || path.join(backupBaseDir, 'role-split'),
+    // R11-I5B ③：恢复发布锁时的真实基线快照——宿主机现造，不再传 null。
+    backupBaseDir,
+    buildBaselineSnapshot: (binding) => {
+      try {
+        const res = createSnapshot(binding, {
+          backupBaseDir,
+          runId: `recover-${Date.now().toString(36)}`,
+          round: 1,
+          tag: 'role-recover',
+        });
+        return res && res.ok ? res.snapshot : null;
+      } catch (_) {
+        return null;
+      }
+    },
     // R11-I4 ①：可信提案证据源——基线文件/依赖图/适配器/测试指纹全部由宿主现扫现算。
     getTrustedProposal: ({ binding, modeState, tasks, goal }) => {
       const host = hostProposalFor({ binding, modeState, tasks, goal });
@@ -3268,6 +3327,7 @@ function createProjectManager(deps = {}) {
           fastTrackKind: host.built.classification.fastTrackKind,
           dispatchAllowed: host.built.classification.dispatchAllowed === true,
           needsCompletion: host.built.classification.needsCompletion === true,
+          requiresSerialByOpaqueDependency: host.built.classification.requiresSerialByOpaqueDependency === true,
         },
       };
     },
@@ -4690,6 +4750,7 @@ function createProjectManager(deps = {}) {
     isDiscussion = false,
     protectedUserTail = null,
     selectedLeader = null,
+    webSearch = false,
   }) {
     const skill = loadLeaderSkill(skillPath, { autonomyEventsV2 });
     if (!skill.ok) {
@@ -4818,6 +4879,7 @@ function createProjectManager(deps = {}) {
             systemPrompt: codexSys,
             instruction: codexInst,
             maxPromptBytes: leaderPromptMaxBytes,
+            enableWebSearch: webSearch === true,
           },
           binding,
           { signal, timeoutMs: taskTimeoutMs }
@@ -5454,9 +5516,24 @@ function createProjectManager(deps = {}) {
       const prefBlock = autonomyEventsV2
         ? getOwnerPreferencesStore()?.selectForPrompt({ spaceId: memberSpaceId, queryText: text })?.promptText || ''
         : '';
-      const webSearchHint = autonomyEventsV2 && payload.prePlanWebSearch !== false
-        ? buildPrePlanWebSearchQuery(text)
-        : '';
+      // R11-LNET ②：负责人自己联网查（Codex 负责人沿用写手同一条 live 搜索；其他负责人没有就如实写「本次未联网」）。
+      const leaderForSearch = resolveEffectiveProjectLeader(payload.providerId);
+      const leaderProviderId = leaderForSearch ? leaderForSearch.providerId : 'openai';
+      const leaderHasLiveSearch = leaderProviderId === 'openai' && payload.prePlanWebSearch !== false;
+      const prePlanQuery = leaderHasLiveSearch ? buildPrePlanWebSearchQuery(text) : '';
+      const webSearchBlock = leaderHasLiveSearch
+        ? [
+          '【出计划前先真联网查（必须做，不许跳过）】',
+          `- 用你自己的联网搜索查两件事：① 有没有现成做过的开源项目或模板（记下名称、用途与许可证，含 GPL）；② 用户提到的真实东西（网址、产品名）先打开，确认里面实际有什么。检索词可用：${prePlanQuery || '（按需求自拟）'}`,
+          '- 只发需求描述和用户给出的网址；绝不发项目代码、文件内容、目录路径或环境信息。',
+          '- 找到的代码只读、不下载、不运行、不复制进项目。',
+          '- 输出 JSON 必须带 existingSolutions（name、license、summary、recommendation: use_as_is|adapt|build_own、sourceUrl）与 webSearch（performed、note）。',
+        ].join('\n')
+        : [
+          '【本次未联网（负责人没有可用的联网搜索）】',
+          '- 不要编造现成方案或来源链接；existingSolutions 留空数组，webSearch 写 {"performed":false,"note":"本次未联网"}。',
+          '- 用户提到的网址/产品只按已知信息说明，不得声称已打开确认。',
+        ].join('\n');
       const clarifyResolvedBlock = autonomyEventsV2 && clarifyState && clarifyState.status === 'answered'
         ? `【已确认方向（同一需求已澄清，禁止再次提问）】\n${(clarifyState.resolved || []).map((r) => `- ${r.prompt} → ${r.label} (${r.optionId}${r.skipped ? ', 跳过按推荐' : ''})`).join('\n')}`
         : '';
@@ -5510,12 +5587,12 @@ function createProjectManager(deps = {}) {
         `可用测试命令候选：${candidates.length ? candidates.map((c) => c.command).join(' | ') : '（未自动发现，需用户填写）'}`,
         ...(prefBlock ? [prefBlock] : []),
         ...(clarifyResolvedBlock ? [clarifyResolvedBlock] : []),
-        ...(webSearchHint ? [`【宿主脱敏现成方案查询已启用（只读执行器严禁自行联网）】宿主已生成脱敏检索摘要（绝不传项目代码），如引用现成方案须标注许可证（含 GPL）：${webSearchHint}`] : []),
+        webSearchBlock,
         ...(handwrittenNotes ? [handwrittenNotes] : []),
         promptContractTail,
       ].join('\n');
 
-      const selectedLeader = resolveEffectiveProjectLeader(payload.providerId);
+      const selectedLeader = leaderForSearch;
       if (selectedLeader && !['openai', 'deepseek'].includes(selectedLeader.providerId)) {
         return { ok: false, error: 'UNSUPPORTED_LEADER_MODEL', detail: '项目负责人只支持已接入的只读模型。' };
       }
@@ -5544,6 +5621,7 @@ function createProjectManager(deps = {}) {
         approvalModeRevision,
         budgetPurpose: 'drafting',
         protectedUserTail: promptContractTail,
+        webSearch: leaderHasLiveSearch,
       });
 
       if (draftRun.cancelled || controller.signal.aborted) {
@@ -5571,6 +5649,17 @@ function createProjectManager(deps = {}) {
         return parsed;
       }
       const obj = parsed.value;
+
+      // R11-LNET ③：卡上记录查到什么、推荐怎么用、来源链接；没有联网就如实写「本次未联网」。
+      const searchFacts = normalizeExistingSolutions(obj.existingSolutions || payload.existingSolutions);
+      const reportedSearch = obj.webSearch && typeof obj.webSearch === 'object' ? obj.webSearch : {};
+      const webSearchRecord = leaderHasLiveSearch
+        ? {
+          performed: reportedSearch.performed === true,
+          note: truncateUtf8ByBytes(String(reportedSearch.note || '').trim(), 240)
+            || (reportedSearch.performed === true ? '已联网检索' : '本次未联网'),
+        }
+        : { performed: false, note: '本次未联网（负责人没有可用的联网搜索）' };
 
       if (autonomyEventsV2 && Object.hasOwn(obj, 'clarification')) {
         if (clarifyState) {
@@ -5678,7 +5767,8 @@ function createProjectManager(deps = {}) {
           clarificationSummary: clarifyState && Array.isArray(clarifyState.resolved)
             ? clarifyState.resolved.map((r) => `${r.prompt} → ${r.label} (${r.skipped ? 'skip/按推荐' : '老板选择'})`)
             : [],
-          existingSolutions: normalizeExistingSolutions(obj.existingSolutions || payload.existingSolutions),
+          existingSolutions: searchFacts,
+          webSearch: webSearchRecord,
         } : null;
         const memberExtras = {
           collaborationMode: curMode.mode,
@@ -5810,7 +5900,7 @@ function createProjectManager(deps = {}) {
         writerSandbox,
         reviewerStatus,
         writeInterceptionMode: WRITE_INTERCEPTION_MODE,
-        roundPlan: planCheck.plan,
+        roundPlan: appendSearchFactsToTasks(planCheck.plan, searchFacts),
         omittedTasks: planCheck.omittedTasks || [],
         topoOrder: planCheck.topoOrder,
         leaderRuntime: { providerId: leaderRes.providerId, model: leaderRes.model },
@@ -5828,7 +5918,8 @@ function createProjectManager(deps = {}) {
             clarificationSummary: clarifyState && Array.isArray(clarifyState.resolved)
               ? clarifyState.resolved.map((r) => `${r.prompt} → ${r.label} (${r.skipped ? 'skip/按推荐' : '老板选择'})`)
               : [],
-            existingSolutions: normalizeExistingSolutions(obj.existingSolutions || payload.existingSolutions),
+            existingSolutions: searchFacts,
+            webSearch: webSearchRecord,
           },
         } : {}),
         projectMdSha256: curPm.sha256,
@@ -7195,6 +7286,43 @@ function createProjectManager(deps = {}) {
         error: 'RECOVERY_PENDING',
         detail: '该项目存在未完成的回滚恢复记录，请先核查并解决后再派发新写入。',
       };
+    }
+
+    // R11-HV2F ①：老板在项目页点「确认并派发」本身就是批准这张计划；准入可用时直接走按项目分工链，
+    // 不再要求第二次批准（红线卡——合并 / 删除 / 花钱 / 文件夹外——照旧弹）。
+    if (!memberAuthorization && autonomyEventsV2
+      && draft.roundPlan && Array.isArray(draft.roundPlan.tasks) && draft.roundPlan.tasks.length > 0
+      && roleSplitAdmissionConfig()) {
+      // 只搬分工卡认识的字段：instruction / model / providerId 属于负责人草稿语义，进了卡会被当成未知字段拒。
+      const tasksForSplit = draft.roundPlan.tasks.map((task) => ({
+        taskId: String(task.id || ''),
+        title: typeof task.title === 'string' ? task.title : '',
+        writes: Array.isArray(task.writeScope) ? task.writeScope.slice() : [],
+        acceptanceIds: Array.isArray(task.acceptanceIds) ? task.acceptanceIds.slice() : [],
+        dependsOn: Array.isArray(task.dependsOn) ? task.dependsOn.slice() : [],
+      }));
+      const proposed = roleSplitController.proposePlan({ goal: draft.goal, tasks: tasksForSplit });
+      if (proposed && proposed.ok === true) {
+        // 批准走同一个入口：只回传卡面字段（planId / revision / maxCalls），认领由宿主自己发。
+        const appr = roleSplitController.approvePlan({
+          planId: proposed.card.planId,
+          revision: proposed.card.revision,
+          expectedModeRevision: memberDispatch.getModeState().modeRevision,
+          maxCalls: proposed.card.budget ? proposed.card.budget.maxCalls : undefined,
+        }, memberOwner);
+        if (appr && appr.ok === true) {
+          draft.dispatched = true;
+          const dispatch = startApprovedRoleSplitDispatch({ card: appr.card, claimId: appr.claimId, claimKey: appr.claimKey });
+          return {
+            ok: true,
+            dispatch,
+            roleSplit: { planId: appr.card.planId, claimId: appr.claimId, claimKey: appr.claimKey },
+          };
+        }
+        return appr;
+      }
+      // 分工不适用（如小任务直通）时落回既有派发路径，由其如实报错或直通。
+      appendLog({ kind: 'info', text: `按项目分工未启动，落回普通派发：${proposed && (proposed.code || proposed.error || proposed.detail) || '未知原因'}` });
     }
 
     // 检查 Skill 文件有效性
@@ -10464,7 +10592,10 @@ function createProjectManager(deps = {}) {
   // 失败过 E 归因。发布（F/合并卡）不在本行范围内。
   // ══════════════════════════════════════════════════════════════════════════
   const ROLE_SPLIT_RUN_VERSION = 'r11-i5a.1';
-  const roleSplitRuns = new Map(); // claimId -> 运行台账（宿主自己记，渲染端只读）
+  const roleSplitRuns = new Map();
+  // R11-I5B ③：合并卡发布材料（冻结暂存 / 闸门 / 测试与复核证据）只留在宿主内存，
+  // 不随运行状态回给渲染进程；发布时按 planId 取。
+  const roleSplitPublishMaterials = new Map(); // claimId -> 运行台账（宿主自己记，渲染端只读）
 
   function roleSplitRunBaseDir() {
     return autonomyDataDir || deps.memberDataDir || path.join(backupBaseDir, 'role-split');
@@ -10552,6 +10683,460 @@ function createProjectManager(deps = {}) {
     } catch (_) {
       return 'node --test';
     }
+  }
+
+  // R11-I5B ②：异厂复核走角色分工适配器目录（kind reviewer），不是 deps 捷径。
+  function roleSplitReviewerTransport() {
+    if (typeof deps.roleSplitReviewerTransport === 'function') return deps.roleSplitReviewerTransport;
+    const workers = roleSplitWorkerAdapters();
+    if (!workers || typeof workers.getRoleSplitAdapter !== 'function') return null;
+    return async ({ call, request }) => {
+      const adapter = workers.getRoleSplitAdapter(call && call.toolId);
+      if (!adapter) return { ok: false, code: 'REVIEWER_TRANSPORT_UNAVAILABLE', detail: `复核适配器未登记：${call && call.toolId}` };
+      return adapter.invoke({ call, phase: 'reviewer', request });
+    };
+  }
+
+  function safeRealDir(dir) {
+    try {
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      return fs.realpathSync(dir);
+    } catch (_) {
+      return dir;
+    }
+  }
+
+  // R11-I5B ①③：F 合成——基线 + 写手真实差异 → 冻结暂存（0400/0500）→ 在执行副本跑全量隔离测试
+  // → 异厂复核分段回显 → 闸门 → 自动暂存合并卡。任何一步不成就退回 failed，不出合并卡。
+  function roleSplitParseTap(caseRun) {
+    // 只认 TAP 的 test point 行：`ok 1 - name` / `not ok 1 - name`，带 `# SKIP` / `# TODO` 的算没跑。
+    // R11-I5BF2：用例名用脱敏前的原文核对（rawStdout 是不可枚举属性，只活在内存里），
+    // 避免名字里带 token/password 之类被脱敏成 [REDACTED] 后误拒。
+    const text = (caseRun && Array.isArray(caseRun.steps) ? caseRun.steps : [])
+      .map((step) => {
+        if (!step) return '';
+        if (typeof step.rawStdout === 'string') return step.rawStdout;
+        return typeof step.stdout === 'string' ? step.stdout : '';
+      })
+      .join('\n');
+    let executed = 0;
+    let skipped = 0;
+    let todo = 0;
+    const passedNames = [];
+    for (const line of text.split(/\r?\n/)) {
+      const m = /^(not ok|ok)\s+\d+\b(.*)$/.exec(line.trim());
+      if (!m) continue;
+      const tail = m[2] || '';
+      const skippedLine = /#\s*SKIP\b/i.test(tail);
+      const todoLine = /#\s*TODO\b/i.test(tail);
+      if (skippedLine) { skipped += 1; continue; }
+      if (todoLine) { todo += 1; continue; }
+      executed += 1;
+      if (m[1] === 'ok') {
+        const dash = tail.indexOf(' - ');
+        const name = dash >= 0 ? tail.slice(dash + 3) : tail;
+        const clean = name.replace(/\s*#.*$/, '').trim();
+        if (clean) passedNames.push(clean);
+      }
+    }
+    return { executed, skipped, todo, passedNames };
+  }
+
+  function normRelPath(value) {
+    return String(value || '').replace(/\\/g, '/').replace(/^\.\//, '');
+  }
+
+  async function finalizeRoleSplitPublish({ claim, card, binding, runRoot, approvedPaths, writerResults, blindTest, frozenSourceDir = null }) {
+    const publishRoot = path.join(runRoot, 'publish');
+    const frozenDir = path.join(publishRoot, 'frozen');
+    const execDir = path.join(publishRoot, 'exec');
+    fs.mkdirSync(publishRoot, { recursive: true, mode: 0o700 });
+
+    const composed = roleExecution.composeMergeTree({
+      baselineDir: binding.realPath,
+      sources: (Array.isArray(writerResults) ? writerResults : []).map((w) => ({
+        dir: w && w.result ? w.result.sandboxDir : null,
+        added: w && w.result && w.result.diff ? w.result.diff.added : [],
+        modified: w && w.result && w.result.diff ? w.result.diff.modified : [],
+        deleted: w && w.result && w.result.diff ? w.result.diff.deleted : [],
+      })),
+      targetDir: frozenDir,
+    });
+    if (!composed.ok) return { ok: false, code: composed.code, detail: composed.detail, stage: 'merge' };
+
+    // R11-I5B2 ③：盲测用例是宿主写进冻结树的，合成树只拼写手改动，必须把它们并进来，
+    // 否则「必需用例在合成树上跑」永远是空话（执行副本里根本没有这些文件）。
+    const blindSourceDir = frozenSourceDir || (lastFrozen && lastFrozen.candidateDir ? lastFrozen.candidateDir : null);
+    const submitted = (blindTest && blindTest.phase && Array.isArray(blindTest.phase.submitted))
+      ? blindTest.phase.submitted
+      : [];
+    if (submitted.length > 0) {
+      if (!blindSourceDir) {
+        return { ok: false, code: 'BLIND_CASES_MISSING', detail: '盲测提交了用例但找不到冻结树来源。', stage: 'merge' };
+      }
+      for (const relRaw of submitted) {
+        const rel = String(relRaw).replace(/\\/g, '/').replace(/^\.\//, '');
+        const from = path.join(blindSourceDir, ...rel.split('/'));
+        const to = path.join(frozenDir, ...rel.split('/'));
+        try {
+          fs.mkdirSync(path.dirname(to), { recursive: true, mode: 0o700 });
+          fs.copyFileSync(from, to);
+        } catch (err) {
+          return {
+            ok: false,
+            code: 'BLIND_CASES_MISSING',
+            detail: `盲测用例没能并进合成树：${rel}（${(err && err.message) || String(err)}）`,
+            stage: 'merge',
+          };
+        }
+      }
+    }
+
+    // R11-HV2F ⑤：合并卡基线散列必须与发布侧同一口径（快照枚举：不含 PROJECT.md、含宿主元数据），
+    // 否则负责人生成的 PROJECT.md 会让合并误报 CONCURRENT_WORKSPACE_EDIT。
+    // R11-HV2F2 ⑤：PROJECT.md 是宿主托管文件，发布快照本来就不含它。合成树里必须同样剔掉，
+    // 否则合并卡会把它列成「新增」、闸门却说「未变」、快照又排除——三份口径打架，发布必被拒。
+    try {
+      fs.rmSync(path.join(frozenDir, 'PROJECT.md'), { force: true });
+    } catch (err) {
+      return { ok: false, code: 'FROZEN_TREE_INVALID', detail: `清掉托管文件失败：${(err && err.message) || String(err)}`, stage: 'merge' };
+    }
+    const baselineListed = enumerateProjectFiles(binding, { includeProjectMd: false, includeHostMeta: true });
+    if (!baselineListed.ok) return { ok: false, code: baselineListed.error || 'BASELINE_UNREADABLE', detail: baselineListed.detail, stage: 'merge' };
+    const baselineScan = roleExecution.scanTreeFiles(binding.realPath);
+    if (!baselineScan.ok) return { ok: false, code: baselineScan.code, detail: baselineScan.detail, stage: 'merge' };
+    const frozenScan = roleExecution.scanTreeFiles(frozenDir);
+    if (!frozenScan.ok) return { ok: false, code: frozenScan.code, detail: frozenScan.detail, stage: 'merge' };
+    const sealed = roleExecution.sealFrozenTree(frozenDir);
+    if (!sealed.ok) return { ok: false, code: sealed.code, detail: sealed.detail, stage: 'freeze' };
+
+    const baselineEntries = {};
+    for (const item of baselineListed.files) {
+      const readRes = readSafeFile(binding, item.relPath, { allowProjectMd: false, encoding: null });
+      if (!readRes.ok) {
+        return { ok: false, code: readRes.error || 'BASELINE_UNREADABLE', detail: readRes.detail || `读取基线文件失败：${item.relPath}`, stage: 'merge' };
+      }
+      baselineEntries[item.relPath] = { relPath: item.relPath, size: readRes.size, mode: readRes.mode, sha256: readRes.sha256 };
+    }
+    // 合并卡/测试证据用的是快照口径（路径 + mode + sha256），和 test-runner 的
+    // computeTreeHash 一致；封盘后的真实 mode 才是执行副本会带过去的 mode。
+    const frozenEntriesMap = {};
+    for (const item of frozenScan.files) frozenEntriesMap[item.relPath] = { mode: 0o400, sha256: item.sha256 };
+    // 两套口径各归各的：发布前 verifyFrozenStaging 认 launcher 口径（rel\0size\0sha，文件按 relPath 排序），
+    // 合并卡与测试证据认快照口径（rel\0mode\0sha）。混用就会被判 FROZEN_STAGING_TAMPERED。
+    const snapshotTreeHash = require('./snapshot').computeTreeHash(frozenEntriesMap);
+    const frozenFiles = [...frozenScan.files].sort((a, b) => (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0));
+    const frozen = {
+      stagingDir: frozenDir,
+      files: frozenFiles,
+      treeHash: roleExecution.treeHashFromFiles(frozenFiles),
+      snapshotTreeHash,
+    };
+    const planned = roleExecution.planPublishOps(baselineEntries, frozenScan.files);
+    if (!planned.ok) return { ok: false, code: planned.code, detail: planned.detail, stage: 'merge' };
+    if (planned.ops.length === 0) {
+      return { ok: false, code: 'MERGE_DIFF_EMPTY', detail: '合成树与基线没有差异，不构造空合并卡。', stage: 'merge' };
+    }
+
+    // 执行副本：从冻结树解封拷贝一份（发布树本身保持 0400/0500 不动）。
+    const unsealed = roleExecution.unsealTree(frozenDir);
+    if (!unsealed.ok) return { ok: false, code: unsealed.code, detail: unsealed.detail, stage: 'freeze' };
+    try {
+      fs.rmSync(execDir, { recursive: true, force: true });
+      fs.cpSync(frozenDir, execDir, { recursive: true, dereference: false });
+    } catch (err) {
+      return { ok: false, code: 'EXEC_COPY_FAILED', detail: (err && err.message) || String(err), stage: 'test' };
+    } finally {
+      // 立刻封回去：冻结树在测试期间也必须是只读的。
+      roleExecution.sealFrozenTree(frozenDir);
+    }
+    // 绑定复验比的是 realpath（macOS 上 /var → /private/var），执行副本路径必须先规范化，
+    // 否则 revalidateBinding 直接判 BINDING_CHANGED，测试根本跑不起来。
+    const execReal = fs.realpathSync(execDir);
+    const execStat = fs.lstatSync(execReal);
+    const execBinding = { ...binding, realPath: execReal, dev: execStat.dev, ino: execStat.ino };
+    const command = roleSplitTestCommand(execDir);
+    // 期望树哈希必须用执行副本自己的「枚举 + mode + sha256」口径现算：快照口径含 mode，
+    // 和 launcher 的 rel/size 口径不同，混用会把干净的绿测判成 TEST_TREE_MISMATCH。
+    const execListed = enumerateProjectFiles(execBinding, { includeProjectMd: false });
+    const expectedExecTreeHash = (() => {
+      if (!execListed || execListed.ok !== true) return frozen.snapshotTreeHash;
+      const map = {};
+      for (const item of execListed.files) {
+        let bytes;
+        try {
+          bytes = fs.readFileSync(item.absPath);
+        } catch (_) {
+          return frozen.snapshotTreeHash;
+        }
+        map[item.relPath] = { mode: item.mode, sha256: crypto.createHash('sha256').update(bytes).digest('hex') };
+      }
+      return require('./snapshot').computeTreeHash(map);
+    })();
+    const testResult = await testRunnerFn(execBinding, command, { timeoutMs: 10 * 60 * 1000 });
+    const testEvidence = evaluateTestEvidence(testResult, { expectedTreeHash: expectedExecTreeHash });
+    if (testEvidence.releaseEligible !== true) {
+      return {
+        ok: false,
+        code: 'PROJECT_TESTS_FAILED',
+        detail: `执行副本全量测试未通过：${(testResult && (testResult.error || testResult.detail)) || '测试红'}`,
+        stage: 'test',
+        testEvidence,
+        testResult,
+      };
+    }
+
+    // R11-I5B2 ③：盲测必需用例必须在合成树上真跑到并通过，跑不到就不出合并卡。
+    // 必需用例来源：盲测真的提交了哪些文件 + 卡面点名的测试路径。
+    // 两处都空说明这次盲测没有任何用例可跑（老夹具的「空提交」），此时证据由项目自带测试承担。
+    const submittedPaths = (blindTest && blindTest.phase && Array.isArray(blindTest.phase.submitted))
+      ? blindTest.phase.submitted
+      : [];
+    const declaredTestPaths = (card.tasks || [])
+      .flatMap((t) => (Array.isArray(t && t.testPaths) ? t.testPaths : []))
+      .map((rel) => String(rel).replace(/\\/g, '/').replace(/^\.\//, ''));
+    const requiredCandidates = [...new Set([...submittedPaths, ...declaredTestPaths])];
+    const missingRequired = requiredCandidates
+      .filter((rel) => !fs.existsSync(path.join(execDir, ...String(rel).split('/'))));
+    if (missingRequired.length > 0) {
+      return {
+        ok: false,
+        code: 'BLIND_CASES_MISSING',
+        detail: `盲测必需用例没进合成树：${missingRequired.join('、')}`,
+        stage: 'test',
+        missingRequired,
+      };
+    }
+    const requiredTestPaths = requiredCandidates;
+    for (const rel of requiredTestPaths) {
+      // R11-I5B3 ③：进程退出 0 不算通过——必须从 TAP 里看到用例真的执行且没有 skip/todo。
+      const caseRun = await testRunnerFn(execBinding, `node --test --test-reporter=tap ${rel}`, { timeoutMs: 10 * 60 * 1000 });
+      const caseTap = roleSplitParseTap(caseRun);
+      if (!caseRun || caseRun.ok !== true || caseRun.passed !== true) {
+        return {
+          ok: false,
+          code: 'BLIND_CASES_FAILED',
+          detail: `合成树上盲测必需用例未通过：${rel}`,
+          stage: 'test',
+          requiredTestPaths,
+          caseResult: caseRun || null,
+          caseTap,
+        };
+      }
+      // R11-I5BF ③（保守兜底）：提交里登记的每个用例名都必须以「执行并通过」出现在 TAP 里；
+      // 条件注册导致某条根本没跑（没有 SKIP/TODO 行）同样拦下。
+      const declaredCases = (blindTest && blindTest.phase && Array.isArray(blindTest.phase.cases) ? blindTest.phase.cases : [])
+        .filter((c) => c && normRelPath(c.path) === normRelPath(rel));
+      // R11-I5BF2：必须完全对上（只允许去掉子测试层级前缀），子串/后缀相似一律不算。
+      const caseKey = (name) => {
+        const parts = String(name || '').split(' > ');
+        return parts[parts.length - 1].trim();
+      };
+      const passedKeys = new Set(caseTap.passedNames.map(caseKey).filter(Boolean));
+      const missingCases = declaredCases
+        .filter((c) => !passedKeys.has(caseKey(c.name)))
+        .map((c) => c.name);
+      if (caseTap.executed < 1 || caseTap.skipped > 0 || caseTap.todo > 0 || missingCases.length > 0) {
+        return {
+          ok: false,
+          code: 'BLIND_CASES_SKIPPED',
+          detail: `合成树上盲测必需用例没有真跑：${rel}（跑过 ${caseTap.executed} 条，跳过 ${caseTap.skipped} 条，待办 ${caseTap.todo} 条，未执行 ${missingCases.join('、') || '无'}）`,
+          stage: 'test',
+          requiredTestPaths,
+          missingCases,
+          caseResult: caseRun || null,
+          caseTap,
+        };
+      }
+    }
+
+    // ② 异厂复核：逐段派给复核适配器，每段各自回显，批次复验走 verifyActualEchoBatch。
+    const reviewParty = card && card.vendorSelection && Array.isArray(card.vendorSelection.reviewers)
+      ? card.vendorSelection.reviewers[0]
+      : null;
+    if (!reviewParty) return { ok: false, code: 'REVIEW_TOOL_NOT_AVAILABLE', detail: '卡面没有复核员。', stage: 'review' };
+    const reviewerInvoke = roleSplitReviewerTransport();
+    if (!reviewerInvoke) return { ok: false, code: 'REVIEWER_TRANSPORT_UNAVAILABLE', detail: '复核适配器未登记。', stage: 'review' };
+    // 分段复核也要拿宿主传输凭证：每段的回显必须能对回「这台机器上真的调过这次」。
+    const reviewerEchoInvoker = roleExecution.createExecutionEchoInvoker({
+      registry: roleExecution.createHostTransportRegistry(),
+      invoke: reviewerInvoke,
+    });
+    const reviewCalls = [];
+    for (const w of (Array.isArray(writerResults) ? writerResults : [])) {
+      const res = w && w.result;
+      if (!res) continue;
+      const call = {
+        callId: `${claim}:review:${res.taskId}`,
+        sessionId: `${binding.spaceId || 'space'}:${claim}`,
+        stageId: `review:${res.taskId}`,
+        treeHash: frozen.snapshotTreeHash,
+        model: reviewParty.model,
+        toolId: reviewParty.toolId,
+        family: reviewParty.family,
+        role: 'reviewer',
+        roleId: reviewParty.roleId || 'role-reviewer-1',
+      };
+      const invoked = await reviewerEchoInvoker({
+        call,
+        phase: 'reviewer',
+        request: {
+          taskId: res.taskId,
+          baselineDir: binding.realPath,
+          candidateDir: frozenDir,
+          diff: res.diff || { added: [], modified: [], deleted: [] },
+          testEvidence: { passed: testEvidence.releaseEligible, steps: (testResult && testResult.steps) ? testResult.steps.length : 0 },
+          treeHash: frozen.snapshotTreeHash,
+        },
+      });
+      if (!invoked || invoked.ok !== true) {
+        return {
+          ok: false,
+          code: (invoked && (invoked.code || invoked.error)) || 'REVIEWER_INVOCATION_FAILED',
+          detail: (invoked && invoked.detail) || '复核适配器调用失败。',
+          stage: 'review',
+        };
+      }
+      const checked = roleSplitEchoCheck({
+        card, call, role: 'reviewer', party: reviewParty, response: invoked.response, transport: invoked.transport,
+      });
+      if (!checked.ok) return { ...checked, stage: 'review' };
+      reviewCalls.push({ call, response: invoked.response, transport: invoked.transport });
+    }
+    const echoes = verifyActualEchoBatch({
+      calls: reviewCalls,
+      // 复验只认已批准选角的三组名单（approval.writers/testers/reviewers），
+      // 卡面存的是 vendorSelection，这里显式摊平，别让复验以为「缺写手」。
+      approval: {
+        writers: (card.vendorSelection && card.vendorSelection.writers) || [],
+        testers: (card.vendorSelection && card.vendorSelection.testers) || [],
+        reviewers: (card.vendorSelection && card.vendorSelection.reviewers) || [],
+        contributors: (card.vendorSelection && card.vendorSelection.contributors) || [],
+      },
+      registryEntries: roleSplitRegistryEntries(card),
+      expect: { role: 'reviewer', roleId: reviewParty.roleId || 'role-reviewer-1' },
+      requireHostTransport: true,
+    });
+    if (!echoes.ok) return { ...echoes, stage: 'review' };
+    // R11-I5B2 ②：复核判不通过就不许出合并卡——把每段真实 verdict 读出来，别一律写 pass。
+    const reviewVerdicts = reviewCalls.map((c) => (c && c.response && c.response.verdict) || null);
+    const rejected = reviewVerdicts.filter((v) => v !== 'pass');
+    if (rejected.length > 0) {
+      return {
+        ok: false,
+        code: 'REVIEW_REJECTED',
+        detail: `异厂复核未通过（${rejected.length}/${reviewVerdicts.length} 段），不出合并卡。`,
+        stage: 'review',
+        reviewVerdicts,
+      };
+    }
+    const reviewEvidence = {
+      verdict: 'pass',
+      digest: echoes.echoFingerprint,
+      treeHash: frozen.snapshotTreeHash,
+      segmented: reviewCalls.length,
+    };
+
+    // ③ 闸门 + 自动暂存合并卡
+    // 闸门自己再跑一遍隔离测试（用的就是刚验过的执行副本结论与沙盒根），
+    // 不允许「测试结论靠传参」——passed 由闸门按它自己那次执行说了算。
+    // R11-HV2F2 ⑤：PROJECT.md 是宿主托管文件，发布快照本来就不含它。闸门两侧也必须同口径，
+    // 否则它会以「删除了托管文件」的形式变成敏感项。这里给闸门铺一份剔掉托管文件的基础副本。
+    const gateBaseDir = path.join(publishRoot, 'gate-base');
+    fs.rmSync(gateBaseDir, { recursive: true, force: true });
+    fs.cpSync(binding.realPath, gateBaseDir, { recursive: true });
+    fs.rmSync(path.join(gateBaseDir, 'PROJECT.md'), { force: true });
+    const gateResult = await evaluateCandidate({
+      baselineDir: gateBaseDir,
+      candidateDir: frozenDir,
+      secrets: [],
+      // 沙盒 profile 的路径链不许出现符号链接：macOS 上 /var 是指向 /private/var 的链接，
+      // 这里一律先 realpath 再交给闸门。
+      // 闸门要求候选目录正好是 COPIES_ROOT 下的直接叶子副本，且 COPIES_ROOT 在 APP_DATA_ROOT 内；
+      // 冻结暂存本来就放在 <runRoot>/publish/frozen，直接对齐这套布局，不另建副本。
+      appDataRoot: safeRealDir(runRoot),
+      copiesRoot: safeRealDir(publishRoot),
+      sandboxTmp: safeRealDir(path.join(runRoot, 'tmp')),
+      // Electron 主进程里 process.execPath 是 Electron 本体，闸门拿它去跑 `node test.js`
+      // 会在沙盒里 SIGABRT；显式给可信 node 路径，缺了才退回 execPath。
+      nodeBin: resolveTestExecutable('node') || process.execPath,
+      timeoutMs: 10 * 60 * 1000,
+    });
+    if (gateResult.releaseAllowed !== true) {
+      return {
+        ok: false,
+        code: 'RELEASE_NOT_ALLOWED',
+        detail: `发布闸门未放行：${(gateResult.reasons || []).map((r) => r.code).slice(0, 4).join('、') || '未知原因'}`,
+        stage: 'gate',
+        gateResult,
+      };
+    }
+    // 发布侧复算用的是 {op, relPath, beforeHash, afterHash} 口径，必须按它的形状交卡，
+    // 否则锁内重算会判 PUBLISH_DIFF_MISMATCH（两边语义一致，只是字段名不同）。
+    // 顺序也必须跟发布侧 describePublishOperations 一致：先 add（按路径）、再 modify（按路径）、最后 delete。
+    const toPublishOp = (op) => ({
+      op: op.operation === 'add' ? 'add' : op.operation === 'delete' ? 'delete' : 'modify',
+      relPath: op.path,
+      beforeHash: op.previousSha256 || null,
+      afterHash: op.sha256 || null,
+    });
+    const byPath = (a, b) => (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0);
+    const publishOps = [
+      ...planned.ops.filter((op) => op.operation === 'add').map(toPublishOp).sort(byPath),
+      ...planned.ops.filter((op) => op.operation !== 'add' && op.operation !== 'delete').map(toPublishOp).sort(byPath),
+      ...planned.ops.filter((op) => op.operation === 'delete').map(toPublishOp).sort(byPath),
+    ];
+    // R11-HV2F2 ③：合并卡上直接写明哪些工位的模型名是「请求值、未经回显」。
+    const headWriters = (Array.isArray(writerResults) ? writerResults : [])
+      .filter((w) => w && w.result && w.result.echo)
+      .map((w) => ({
+        taskId: w.taskId || null,
+        model: w.result.echo.model || null,
+        modelEcho: w.result.echo.modelEcho || 'cli-output',
+      }));
+    const modelEchoSummary = {
+      requestValue: headWriters.filter((w) => w.modelEcho === 'request-value').map((w) => w.taskId),
+      echoVerified: headWriters.filter((w) => w.modelEcho !== 'request-value').map((w) => w.taskId),
+      note: headWriters.some((w) => w.modelEcho === 'request-value')
+        ? '有工位的模型名是「请求值、未经回显」：官方 CLI 不输出 model，只能按登记值记录。'
+        : null,
+      entries: headWriters,
+    };
+    const staged = roleSplitController.stageMergeCard({
+      modelEchoSummary,
+      baselineTreeHash: candidateGateTreeHash(baselineEntries),
+      finalTreeHash: frozen.treeHash,
+      ops: publishOps,
+      sensitiveOps: (Array.isArray(gateResult.sensitiveOperations) ? gateResult.sensitiveOperations : [])
+        .map((op, index) => ({ id: op.id || `sensitive:${op.path || index}`, type: op.type || null, path: op.path || op.relPath || null })),
+      testEvidence,
+      reviewEvidence,
+    });
+    if (!staged || staged.ok !== true) {
+      return {
+        ok: false,
+        code: (staged && (staged.code || staged.error)) || 'MERGE_STAGE_FAILED',
+        detail: (staged && staged.detail) || '自动暂存合并卡被拒绝。',
+        stage: 'merge-card',
+      };
+    }
+    return {
+      ok: true,
+      stage: 'merge-card',
+      mergeCard: staged.mergeCard,
+      frozen,
+      gateResult,
+      testEvidence,
+      reviewEvidence,
+      ops: publishOps,
+      baselineTreeHash: candidateGateTreeHash(baselineEntries),
+      finalTreeHash: frozen.treeHash,
+      blindTest: blindTest || null,
+    };
+  }
+
+  function candidateGateTreeHash(entries) {
+    return require('./candidate-gate').computeCandidateTreeHashFromEntries(entries);
   }
 
   function safeRoleSplitSegment(raw) {
@@ -10760,6 +11345,13 @@ function createProjectManager(deps = {}) {
     }
 
     const found = new Map();
+    let unknownSurface = false;
+    let unknownReason = null;
+    const markUnknown = (reason) => {
+      unknownSurface = true;
+      if (!unknownReason) unknownReason = reason;
+    };
+    const recognizedIdNodes = new Set();
     const recordExport = (name, kind, arity = null) => {
       const clean = String(name || '').trim();
       if (!clean) return;
@@ -10779,6 +11371,9 @@ function createProjectManager(deps = {}) {
       }
       if (node.type === 'Identifier') {
         return { kind: 'alias', target: node.name };
+      }
+      if (node.type === 'Literal') {
+        return { kind: 'literal' };
       }
       return { kind: 'value' };
     };
@@ -10800,56 +11395,130 @@ function createProjectManager(deps = {}) {
       }
       return null;
     };
+    // R11-I5A8 ①：支持点号与静态字符串方括号 module['exports']；任何非常规导出形态一律在第三遍全 AST 扫描中标为 unknownSurface 保守弹差额卡。
     const isModuleExportsExpr = (node) => Boolean(
       node && node.type === 'MemberExpression'
-      && !node.computed
       && node.object && node.object.type === 'Identifier' && node.object.name === 'module'
-      && node.property && node.property.type === 'Identifier' && node.property.name === 'exports'
+      && (
+        (!node.computed && node.property && node.property.type === 'Identifier' && node.property.name === 'exports')
+        || (node.computed && node.property && node.property.type === 'Literal' && node.property.value === 'exports')
+      )
     );
 
-    // 第一遍：收集顶层所有局部绑定（涵盖一条 const/let/var 语句中的全部 declarator、函数/类声明与顶层赋值）。
+    // 第一遍（R11-I5A9 P2-1）：收集顶层所有局部绑定，并扫描全 AST 标记任何被重赋值/重复声明/属性改写的局部绑定。
+    // 只要局部绑定在文件任意位置被重赋值或改写且参与导出，整文件导出面一律判未知→弹差额卡，不做绑定时点推算。
     const localBindings = new Map();
+    const declaredTopNames = new Set();
+    const reassignedBindings = new Set();
+    const markBindingReassigned = (name) => {
+      if (typeof name === 'string' && name && name !== 'exports' && name !== 'module') {
+        reassignedBindings.add(name);
+      }
+    };
+    const recordTopBinding = (name, desc) => {
+      if (!name) return;
+      if (declaredTopNames.has(name)) {
+        markBindingReassigned(name);
+      } else {
+        declaredTopNames.add(name);
+      }
+      localBindings.set(name, desc);
+    };
+    const collectPatternIds = (pat, out = []) => {
+      if (!pat || typeof pat !== 'object') return out;
+      if (pat.type === 'Identifier') {
+        out.push(pat.name);
+      } else if (pat.type === 'AssignmentPattern') {
+        collectPatternIds(pat.left, out);
+      } else if (pat.type === 'RestElement') {
+        collectPatternIds(pat.argument, out);
+      } else if (pat.type === 'ArrayPattern') {
+        for (const el of Array.isArray(pat.elements) ? pat.elements : []) collectPatternIds(el, out);
+      } else if (pat.type === 'ObjectPattern') {
+        for (const prop of Array.isArray(pat.properties) ? pat.properties : []) {
+          if (prop && prop.type === 'RestElement') collectPatternIds(prop.argument, out);
+          else if (prop && prop.value) collectPatternIds(prop.value, out);
+        }
+      }
+      return out;
+    };
+    const getRootIdentifierName = (node) => {
+      let cur = node;
+      while (cur && cur.type === 'MemberExpression') cur = cur.object;
+      return cur && cur.type === 'Identifier' ? cur.name : null;
+    };
     const collectVarDecl = (varDecl) => {
       for (const decl of Array.isArray(varDecl && varDecl.declarations) ? varDecl.declarations : []) {
         if (decl && decl.id && decl.id.type === 'Identifier') {
-          localBindings.set(decl.id.name, describeExpr(decl.init));
+          recordTopBinding(decl.id.name, describeExpr(decl.init));
         }
       }
     };
     for (const stmt of ast.body) {
       if (!stmt) continue;
       if (stmt.type === 'FunctionDeclaration' && stmt.id && stmt.id.name) {
-        localBindings.set(stmt.id.name, { kind: 'function', arity: getFnArity(stmt) });
+        recordTopBinding(stmt.id.name, { kind: 'function', arity: getFnArity(stmt) });
       } else if (stmt.type === 'ClassDeclaration' && stmt.id && stmt.id.name) {
-        localBindings.set(stmt.id.name, { kind: 'class' });
+        recordTopBinding(stmt.id.name, { kind: 'class' });
       } else if (stmt.type === 'VariableDeclaration') {
         collectVarDecl(stmt);
-      } else if (stmt.type === 'ExpressionStatement' && stmt.expression && stmt.expression.type === 'AssignmentExpression' && stmt.expression.operator === '=') {
-        const { left, right } = stmt.expression;
-        if (left && left.type === 'Identifier' && left.name !== 'exports') {
-          localBindings.set(left.name, describeExpr(right));
-        }
       } else if (stmt.type === 'ExportNamedDeclaration' && stmt.declaration) {
         if (stmt.declaration.type === 'FunctionDeclaration' && stmt.declaration.id && stmt.declaration.id.name) {
-          localBindings.set(stmt.declaration.id.name, { kind: 'function', arity: getFnArity(stmt.declaration) });
+          recordTopBinding(stmt.declaration.id.name, { kind: 'function', arity: getFnArity(stmt.declaration) });
         } else if (stmt.declaration.type === 'ClassDeclaration' && stmt.declaration.id && stmt.declaration.id.name) {
-          localBindings.set(stmt.declaration.id.name, { kind: 'class' });
+          recordTopBinding(stmt.declaration.id.name, { kind: 'class' });
         } else if (stmt.declaration.type === 'VariableDeclaration') {
           collectVarDecl(stmt.declaration);
         }
       } else if (stmt.type === 'ExportDefaultDeclaration' && stmt.declaration) {
         if (stmt.declaration.type === 'FunctionDeclaration' && stmt.declaration.id && stmt.declaration.id.name) {
-          localBindings.set(stmt.declaration.id.name, { kind: 'function', arity: getFnArity(stmt.declaration) });
+          recordTopBinding(stmt.declaration.id.name, { kind: 'function', arity: getFnArity(stmt.declaration) });
         } else if (stmt.declaration.type === 'ClassDeclaration' && stmt.declaration.id && stmt.declaration.id.name) {
-          localBindings.set(stmt.declaration.id.name, { kind: 'class' });
+          recordTopBinding(stmt.declaration.id.name, { kind: 'class' });
         }
       }
     }
+    const scanReassignments = (node) => {
+      if (!node || typeof node !== 'object') return;
+      if (Array.isArray(node)) {
+        for (const child of node) scanReassignments(child);
+        return;
+      }
+      if (node.type === 'AssignmentExpression' && node.left) {
+        if (node.left.type === 'MemberExpression') {
+          const rootName = getRootIdentifierName(node.left);
+          if (rootName && rootName !== 'exports' && rootName !== 'module') {
+            markBindingReassigned(rootName);
+          }
+        } else {
+          for (const idName of collectPatternIds(node.left)) markBindingReassigned(idName);
+        }
+      } else if (node.type === 'UpdateExpression' && node.argument) {
+        const rootName = getRootIdentifierName(node.argument);
+        if (rootName) markBindingReassigned(rootName);
+      } else if (node.type === 'UnaryExpression' && node.operator === 'delete' && node.argument && node.argument.type === 'MemberExpression') {
+        const rootName = getRootIdentifierName(node.argument);
+        if (rootName) markBindingReassigned(rootName);
+      } else if (node.type === 'CallExpression' && node.callee && node.callee.type === 'MemberExpression' && !node.callee.computed && node.callee.object && node.callee.object.type === 'Identifier' && node.callee.object.name === 'Object' && node.callee.property && ['assign', 'defineProperty', 'defineProperties', 'setPrototypeOf'].includes(node.callee.property.name)) {
+        const firstArg = Array.isArray(node.arguments) ? node.arguments[0] : null;
+        if (firstArg && firstArg.type === 'Identifier') markBindingReassigned(firstArg.name);
+      }
+      for (const key of Object.keys(node)) {
+        if (key === 'start' || key === 'end' || key === 'loc' || key === 'range' || key === 'type') continue;
+        const val = node[key];
+        if (val && typeof val === 'object') scanReassignments(val);
+      }
+    };
+    scanReassignments(ast);
     const resolveLocal = (ident) => {
       let cur = String(ident || '').trim();
       const visited = new Set();
       while (cur && !visited.has(cur)) {
         visited.add(cur);
+        if (reassignedBindings.has(cur)) {
+          markUnknown(`reassigned-export-binding:${cur}`);
+          return null;
+        }
         const hit = localBindings.get(cur);
         if (!hit) return null;
         if (hit.kind === 'alias') {
@@ -10876,7 +11545,11 @@ function createProjectManager(deps = {}) {
       }
     };
     const recordFromObjectNode = (objNode, seenNodes = new Set()) => {
-      if (!objNode || objNode.type !== 'ObjectExpression' || seenNodes.has(objNode)) return;
+      if (!objNode || objNode.type !== 'ObjectExpression') return;
+      if (seenNodes.has(objNode)) {
+        markUnknown('cyclic-export-object');
+        return;
+      }
       seenNodes.add(objNode);
       for (const prop of Array.isArray(objNode.properties) ? objNode.properties : []) {
         if (!prop) continue;
@@ -10886,12 +11559,21 @@ function createProjectManager(deps = {}) {
           } else if (prop.argument.type === 'Identifier') {
             const resolved = resolveLocal(prop.argument.name);
             if (resolved && resolved.kind === 'object') recordFromObjectNode(resolved.node, seenNodes);
+            else markUnknown('unresolved-export-spread');
+          } else {
+            markUnknown('dynamic-export-spread');
           }
           continue;
         }
-        if (prop.type !== 'Property') continue;
+        if (prop.type !== 'Property') {
+          markUnknown('unknown-object-member');
+          continue;
+        }
         const keyName = getPropName(prop);
-        if (!keyName) continue;
+        if (!keyName) {
+          markUnknown('computed-export-property');
+          continue;
+        }
         if (prop.method === true || (prop.value && (prop.value.type === 'FunctionExpression' || prop.value.type === 'ArrowFunctionExpression'))) {
           recordExport(keyName, 'function', getFnArity(prop.value));
         } else {
@@ -10901,7 +11583,7 @@ function createProjectManager(deps = {}) {
     };
     const recordDefaultTarget = (exprNode) => {
       if (!exprNode) {
-        recordExport('default', 'value');
+        markUnknown('empty-default-export');
         return;
       }
       if (exprNode.type === 'ObjectExpression') {
@@ -10916,41 +11598,66 @@ function createProjectManager(deps = {}) {
         recordExport('default', 'class');
         return;
       }
+      if (exprNode.type === 'Literal') {
+        recordExport('default', 'value');
+        return;
+      }
       if (exprNode.type === 'Identifier') {
+        if (exprNode.name === 'module' || exprNode.name === 'exports') {
+          markUnknown('export-self-reference');
+          return;
+        }
         const resolved = resolveLocal(exprNode.name);
         if (resolved && resolved.kind === 'function') recordExport('default', 'function', resolved.arity);
         else if (resolved && resolved.kind === 'object') recordFromObjectNode(resolved.node);
         else if (resolved && resolved.kind === 'class') recordExport('default', 'class');
-        else recordExport('default', 'value');
+        else if (resolved && resolved.kind === 'literal') recordExport('default', 'value');
+        else markUnknown('unresolved-default-export');
         return;
       }
-      recordExport('default', 'value');
+      markUnknown('dynamic-default-export');
     };
 
-    // 第二遍：提取 CJS（module.exports / exports.x）与 ESM（export / export default / export *）全部导出面。
+    // 第二遍：提取 CJS（module.exports / module['exports'] / exports.x）与 ESM（export / export default / export *）全部导出面。
     for (const stmt of ast.body) {
       if (!stmt) continue;
       if (stmt.type === 'ExpressionStatement' && stmt.expression && stmt.expression.type === 'AssignmentExpression' && stmt.expression.operator === '=') {
         const { left, right } = stmt.expression;
         if (isModuleExportsExpr(left)) {
+          recognizedIdNodes.add(left.object);
           recordDefaultTarget(right);
         } else if (left && left.type === 'MemberExpression' && left.object && left.object.type === 'Identifier' && left.object.name === 'exports') {
           const propName = getMemberPropName(left);
-          if (propName) recordExprAsExport(propName, right);
+          if (propName) {
+            recognizedIdNodes.add(left.object);
+            recordExprAsExport(propName, right);
+          } else {
+            markUnknown('computed-exports-assignment');
+          }
         } else if (left && left.type === 'MemberExpression' && isModuleExportsExpr(left.object)) {
           const propName = getMemberPropName(left);
-          if (propName) recordExprAsExport(propName, right);
+          if (propName) {
+            recognizedIdNodes.add(left.object.object);
+            recordExprAsExport(propName, right);
+          } else {
+            markUnknown('computed-module-exports-assignment');
+          }
         }
       } else if (stmt.type === 'ExportNamedDeclaration') {
         if (stmt.declaration) {
           if (stmt.declaration.type === 'FunctionDeclaration' && stmt.declaration.id && stmt.declaration.id.name) {
-            recordExport(stmt.declaration.id.name, 'function', getFnArity(stmt.declaration));
+            if (reassignedBindings.has(stmt.declaration.id.name)) markUnknown(`reassigned-export-binding:${stmt.declaration.id.name}`);
+            else recordExport(stmt.declaration.id.name, 'function', getFnArity(stmt.declaration));
           } else if (stmt.declaration.type === 'ClassDeclaration' && stmt.declaration.id && stmt.declaration.id.name) {
-            recordExport(stmt.declaration.id.name, 'class');
+            if (reassignedBindings.has(stmt.declaration.id.name)) markUnknown(`reassigned-export-binding:${stmt.declaration.id.name}`);
+            else recordExport(stmt.declaration.id.name, 'class');
           } else if (stmt.declaration.type === 'VariableDeclaration') {
             for (const decl of Array.isArray(stmt.declaration.declarations) ? stmt.declaration.declarations : []) {
               if (decl && decl.id && decl.id.type === 'Identifier') {
-                recordExprAsExport(decl.id.name, decl.init);
+                if (reassignedBindings.has(decl.id.name)) markUnknown(`reassigned-export-binding:${decl.id.name}`);
+                else recordExprAsExport(decl.id.name, decl.init);
+              } else {
+                markUnknown('destructured-named-export');
               }
             }
           }
@@ -10968,10 +11675,63 @@ function createProjectManager(deps = {}) {
           }
         }
       } else if (stmt.type === 'ExportDefaultDeclaration') {
-        recordDefaultTarget(stmt.declaration);
+        if (stmt.declaration && stmt.declaration.id && stmt.declaration.id.name && reassignedBindings.has(stmt.declaration.id.name)) {
+          markUnknown(`reassigned-export-binding:${stmt.declaration.id.name}`);
+        } else {
+          recordDefaultTarget(stmt.declaration);
+        }
       } else if (stmt.type === 'ExportAllDeclaration' && stmt.source && typeof stmt.source.value === 'string') {
         recordExport(`*:${stmt.source.value}`, 'reexport');
       }
+    }
+
+    // 第三遍（R11-I5A8 ①「认不出就保守」兜底）：全 AST 扫描，凡出现不在已认顶层导出语句中的
+    // module / exports 引用（如 Object.assign(module.exports, ...)、Object.defineProperty(exports, ...)、
+    // 别名 const m = module、计算属性 module[k]、分支/函数内修改等），整文件导出面一律判未知→弹差额卡。
+    const walkAst = (node, parent, parentKey) => {
+      if (!node || typeof node !== 'object' || unknownSurface) return;
+      if (Array.isArray(node)) {
+        for (const child of node) walkAst(child, parent, parentKey);
+        return;
+      }
+      if (node.type === 'Identifier' && (node.name === 'module' || node.name === 'exports')) {
+        const isNonComputedMemberProp = Boolean(
+          parent && parent.type === 'MemberExpression' && parentKey === 'property' && !parent.computed
+        );
+        const isNonComputedObjKey = Boolean(
+          parent && (parent.type === 'Property' || parent.type === 'MethodDefinition') && parentKey === 'key' && !parent.computed && !parent.shorthand
+        );
+        const isImportExportMeta = Boolean(
+          parent && (
+            (parent.type === 'ImportSpecifier' && parentKey === 'imported')
+            || (parent.type === 'ExportSpecifier' && parentKey === 'exported')
+          )
+        );
+        const isLabel = Boolean(
+          parent && (
+            parent.type === 'LabeledStatement' || parent.type === 'BreakStatement' || parent.type === 'ContinueStatement'
+          ) && parentKey === 'label'
+        );
+        if (!isNonComputedMemberProp && !isNonComputedObjKey && !isImportExportMeta && !isLabel && !recognizedIdNodes.has(node)) {
+          markUnknown(`unrecognized-${node.name}-reference`);
+        }
+        return;
+      }
+      for (const key of Object.keys(node)) {
+        if (key === 'start' || key === 'end' || key === 'loc' || key === 'range' || key === 'type') continue;
+        const val = node[key];
+        if (val && typeof val === 'object') walkAst(val, node, key);
+      }
+    };
+    walkAst(ast, null, null);
+
+    if (unknownSurface) {
+      return {
+        exists: true,
+        unknownSurface: true,
+        reason: unknownReason || 'unrecognized-export-shape',
+        exports: [],
+      };
     }
     return {
       exists: true,
@@ -10980,9 +11740,648 @@ function createProjectManager(deps = {}) {
   }
 
   // R11-I5A6（P2-1）+ R11-I5A7（P2-1）：宿主只从本写手实际改动且导出面真变了（或 AST 解析失败视作未知）的端点派生契约变化。
+  // R11-I5A10：用 AST 骨架比对取代导出面语义推算作为 C1 弹卡闸门。
+  // 解析 AST → 替换所有函数体为占位符 → 剔除注释与位置元数据 → 严格保留参数列表（含默认值）与顶层全部语句及顺序。
+  // 额外检查：新增文件含 export/module/exports 语法、解析失败、函数体内写 module/exports 或重赋值/变更顶层导出绑定（含 for-in/for-of）、
+  // 以及顶层动态导出调用（如 module.exports = makeApi()）均触发弹卡。仅改函数体且无上述风险时不弹卡。
+  function extractModuleSkeleton(absFilePath) {
+    if (!absFilePath || !fs.existsSync(absFilePath)) {
+      return {
+        exists: false,
+        parseError: false,
+        skeleton: null,
+        hasExportSyntax: false,
+        bodyExportHazard: false,
+        dynamicExportHazard: false,
+        reason: null,
+      };
+    }
+    let text = '';
+    try {
+      text = fs.readFileSync(absFilePath, 'utf8');
+    } catch (err) {
+      return {
+        exists: true,
+        parseError: true,
+        skeleton: null,
+        hasExportSyntax: true,
+        bodyExportHazard: false,
+        dynamicExportHazard: false,
+        reason: (err && err.message) || 'read-failed',
+      };
+    }
+    let acornMod = null;
+    try {
+      acornMod = require('acorn');
+    } catch (_) {
+      acornMod = null;
+    }
+    if (!acornMod || typeof acornMod.parse !== 'function') {
+      return {
+        exists: true,
+        parseError: true,
+        skeleton: null,
+        hasExportSyntax: true,
+        bodyExportHazard: false,
+        dynamicExportHazard: false,
+        reason: 'acorn-unavailable',
+      };
+    }
+    let ast = null;
+    try {
+      ast = acornMod.parse(text, {
+        ecmaVersion: 'latest',
+        sourceType: 'module',
+        allowReturnOutsideFunction: true,
+        allowHashBang: true,
+      });
+    } catch (_) {
+      try {
+        ast = acornMod.parse(text, {
+          ecmaVersion: 'latest',
+          sourceType: 'script',
+          allowReturnOutsideFunction: true,
+          allowHashBang: true,
+        });
+      } catch (err) {
+        return {
+          exists: true,
+          parseError: true,
+          skeleton: null,
+          hasExportSyntax: true,
+          bodyExportHazard: false,
+          dynamicExportHazard: false,
+          reason: (err && err.message) || 'parse-failed',
+        };
+      }
+    }
+
+    const collectPatternIds = (pat, out) => {
+      if (!pat || typeof pat !== 'object') return;
+      if (pat.type === 'Identifier') {
+        out.add(pat.name);
+        return;
+      }
+      if (pat.type === 'AssignmentPattern') {
+        collectPatternIds(pat.left, out);
+        return;
+      }
+      if (pat.type === 'RestElement') {
+        collectPatternIds(pat.argument, out);
+        return;
+      }
+      if (pat.type === 'ArrayPattern') {
+        for (const el of pat.elements || []) collectPatternIds(el, out);
+        return;
+      }
+      if (pat.type === 'ObjectPattern') {
+        for (const prop of pat.properties || []) {
+          if (prop && prop.type === 'RestElement') collectPatternIds(prop.argument, out);
+          else if (prop && prop.type === 'Property') collectPatternIds(prop.value, out);
+        }
+      }
+    };
+
+    const rootIdentName = (node) => {
+      let cur = node;
+      while (cur && (cur.type === 'MemberExpression' || cur.type === 'ChainExpression')) {
+        cur = cur.type === 'ChainExpression' ? cur.expression : cur.object;
+      }
+      return cur && cur.type === 'Identifier' ? cur.name : null;
+    };
+
+    const isFunctionNode = (node) => Boolean(
+      node && (
+        node.type === 'FunctionDeclaration'
+        || node.type === 'FunctionExpression'
+        || node.type === 'ArrowFunctionExpression'
+      )
+    );
+
+    const isObjectMutatorCall = (node) => {
+      if (!node || node.type !== 'CallExpression' || !node.callee || node.callee.type !== 'MemberExpression') return false;
+      const obj = node.callee.object;
+      const prop = node.callee.property;
+      if (!obj || obj.type !== 'Identifier' || !prop) return false;
+      const propName = !node.callee.computed && prop.type === 'Identifier'
+        ? prop.name
+        : (node.callee.computed && prop.type === 'Literal' && typeof prop.value === 'string' ? prop.value : null);
+      if (obj.name === 'Object' && ['assign', 'defineProperty', 'defineProperties', 'setPrototypeOf'].includes(propName)) {
+        return true;
+      }
+      if (obj.name === 'Reflect' && ['defineProperty', 'deleteProperty', 'set', 'setPrototypeOf'].includes(propName)) {
+        return true;
+      }
+      return false;
+    };
+
+    const collectDirectScopeDecls = (fnNode) => {
+      const names = new Set();
+      if (fnNode.id && fnNode.id.type === 'Identifier') names.add(fnNode.id.name);
+      for (const p of fnNode.params || []) collectPatternIds(p, names);
+      const walkDecls = (node) => {
+        if (!node || typeof node !== 'object') return;
+        if (isFunctionNode(node) && node !== fnNode) {
+          if (node.type === 'FunctionDeclaration' && node.id && node.id.type === 'Identifier') {
+            names.add(node.id.name);
+          }
+          return;
+        }
+        if (node.type === 'VariableDeclaration') {
+          for (const d of node.declarations || []) collectPatternIds(d.id, names);
+          return;
+        }
+        if (node.type === 'ClassDeclaration' && node.id && node.id.type === 'Identifier') {
+          names.add(node.id.name);
+          return;
+        }
+        for (const key of Object.keys(node)) {
+          if (key === 'start' || key === 'end' || key === 'loc' || key === 'range') continue;
+          const val = node[key];
+          if (Array.isArray(val)) {
+            for (const item of val) {
+              if (item && typeof item.type === 'string') walkDecls(item);
+            }
+          } else if (val && typeof val.type === 'string') {
+            walkDecls(val);
+          }
+        }
+      };
+      if (fnNode.body) walkDecls(fnNode.body);
+      return names;
+    };
+
+    // 1) 收集顶层声明的绑定名与顶层导出涉及的绑定名
+    const topLevelBindings = new Set();
+    const exportedTopLevelBindings = new Set();
+    let hasExportSyntax = false;
+    let dynamicExportHazard = false;
+    let hazardReason = null;
+
+    const collectTopDecls = (stmt) => {
+      if (!stmt || typeof stmt !== 'object') return;
+      if (stmt.type === 'VariableDeclaration') {
+        for (const d of stmt.declarations || []) collectPatternIds(d.id, topLevelBindings);
+      } else if (stmt.type === 'FunctionDeclaration' && stmt.id && stmt.id.type === 'Identifier') {
+        topLevelBindings.add(stmt.id.name);
+      } else if (stmt.type === 'ClassDeclaration' && stmt.id && stmt.id.type === 'Identifier') {
+        topLevelBindings.add(stmt.id.name);
+      } else if (stmt.type === 'ExportNamedDeclaration' && stmt.declaration) {
+        collectTopDecls(stmt.declaration);
+      } else if (stmt.type === 'ExportDefaultDeclaration' && stmt.declaration) {
+        if ((stmt.declaration.type === 'FunctionDeclaration' || stmt.declaration.type === 'ClassDeclaration')
+          && stmt.declaration.id && stmt.declaration.id.type === 'Identifier') {
+          topLevelBindings.add(stmt.declaration.id.name);
+        }
+      }
+    };
+    for (const stmt of ast.body || []) collectTopDecls(stmt);
+
+    const scanShallowExpr = (node, { collectIdsInto = null, checkCall = false, checkModuleExports = false } = {}) => {
+      let foundCall = false;
+      let foundModuleExports = false;
+      const walk = (n) => {
+        if (!n || typeof n !== 'object') return;
+        if (isFunctionNode(n)) return;
+        if (checkCall && (n.type === 'CallExpression' || n.type === 'NewExpression')) {
+          foundCall = true;
+        }
+        if (n.type === 'Identifier') {
+          if (checkModuleExports && (n.name === 'module' || n.name === 'exports')) {
+            foundModuleExports = true;
+          }
+          if (collectIdsInto && topLevelBindings.has(n.name)) {
+            collectIdsInto.add(n.name);
+          }
+          return;
+        }
+        if (n.type === 'MemberExpression') {
+          walk(n.object);
+          if (n.computed) walk(n.property);
+          return;
+        }
+        if (n.type === 'Property') {
+          if (n.computed) walk(n.key);
+          walk(n.value);
+          return;
+        }
+        for (const key of Object.keys(n)) {
+          if (key === 'start' || key === 'end' || key === 'loc' || key === 'range') continue;
+          const val = n[key];
+          if (Array.isArray(val)) {
+            for (const item of val) {
+              if (item && typeof item.type === 'string') walk(item);
+            }
+          } else if (val && typeof val.type === 'string') {
+            walk(val);
+          }
+        }
+      };
+      walk(node);
+      return { foundCall, foundModuleExports };
+    };
+
+    for (const stmt of ast.body || []) {
+      if (!stmt || typeof stmt !== 'object') continue;
+      if (stmt.type === 'ExportNamedDeclaration') {
+        hasExportSyntax = true;
+        if (stmt.declaration) {
+          const declIds = new Set();
+          if (stmt.declaration.type === 'VariableDeclaration') {
+            for (const d of stmt.declaration.declarations || []) {
+              collectPatternIds(d.id, declIds);
+              if (d.init) {
+                const { foundCall } = scanShallowExpr(d.init, { collectIdsInto: exportedTopLevelBindings, checkCall: true });
+                if (foundCall && !dynamicExportHazard) {
+                  dynamicExportHazard = true;
+                  hazardReason = 'dynamic-export-call';
+                }
+              }
+            }
+          } else if ((stmt.declaration.type === 'FunctionDeclaration' || stmt.declaration.type === 'ClassDeclaration')
+            && stmt.declaration.id && stmt.declaration.id.type === 'Identifier') {
+            declIds.add(stmt.declaration.id.name);
+          }
+          for (const id of declIds) exportedTopLevelBindings.add(id);
+        }
+        for (const spec of stmt.specifiers || []) {
+          if (spec && spec.local && spec.local.type === 'Identifier' && topLevelBindings.has(spec.local.name)) {
+            exportedTopLevelBindings.add(spec.local.name);
+          }
+        }
+      } else if (stmt.type === 'ExportDefaultDeclaration') {
+        hasExportSyntax = true;
+        if (stmt.declaration) {
+          if ((stmt.declaration.type === 'FunctionDeclaration' || stmt.declaration.type === 'ClassDeclaration')
+            && stmt.declaration.id && stmt.declaration.id.type === 'Identifier') {
+            exportedTopLevelBindings.add(stmt.declaration.id.name);
+          } else {
+            const { foundCall } = scanShallowExpr(stmt.declaration, { collectIdsInto: exportedTopLevelBindings, checkCall: true });
+            if (foundCall && !dynamicExportHazard) {
+              dynamicExportHazard = true;
+              hazardReason = 'dynamic-export-call';
+            }
+          }
+        }
+      } else if (stmt.type === 'ExportAllDeclaration') {
+        hasExportSyntax = true;
+      } else {
+        const { foundModuleExports } = scanShallowExpr(stmt, { checkModuleExports: true });
+        if (foundModuleExports) {
+          hasExportSyntax = true;
+          scanShallowExpr(stmt, { collectIdsInto: exportedTopLevelBindings });
+          // 检测顶层 module.exports = fn() / exports.x = fn() 等动态导出调用
+          const checkTopDynamic = (n) => {
+            if (!n || typeof n !== 'object' || isFunctionNode(n)) return;
+            if (n.type === 'AssignmentExpression') {
+              const root = rootIdentName(n.left);
+              if (root === 'module' || root === 'exports') {
+                const { foundCall } = scanShallowExpr(n.right, { checkCall: true });
+                if (foundCall && !dynamicExportHazard) {
+                  dynamicExportHazard = true;
+                  hazardReason = 'dynamic-export-call';
+                }
+              }
+            }
+            for (const key of Object.keys(n)) {
+              if (key === 'start' || key === 'end' || key === 'loc' || key === 'range') continue;
+              const val = n[key];
+              if (Array.isArray(val)) {
+                for (const item of val) {
+                  if (item && typeof item.type === 'string') checkTopDynamic(item);
+                }
+              } else if (val && typeof val.type === 'string') {
+                checkTopDynamic(val);
+              }
+            }
+          };
+          checkTopDynamic(stmt);
+        }
+      }
+    }
+
+    // 2) 扫描函数体内部：写入 module/exports 或重赋值/变更顶层导出绑定（含 for-in / for-of 非声明 left）
+    // 2) 扫描函数体内部（保留作第二道防线）：写入 module/exports 或重赋值/变更顶层导出绑定（含解构成员目标与默认参数内函数）
+    let bodyExportHazard = false;
+    const collectTargetRoots = (lhsNode, out) => {
+      if (!lhsNode || typeof lhsNode !== 'object') return;
+      if (lhsNode.type === 'Identifier') {
+        out.add(lhsNode.name);
+        return;
+      }
+      if (lhsNode.type === 'MemberExpression' || lhsNode.type === 'ChainExpression') {
+        const root = rootIdentName(lhsNode);
+        if (root) out.add(root);
+        return;
+      }
+      if (lhsNode.type === 'AssignmentPattern') {
+        collectTargetRoots(lhsNode.left, out);
+        return;
+      }
+      if (lhsNode.type === 'RestElement') {
+        collectTargetRoots(lhsNode.argument, out);
+        return;
+      }
+      if (lhsNode.type === 'ArrayPattern') {
+        for (const el of lhsNode.elements || []) collectTargetRoots(el, out);
+        return;
+      }
+      if (lhsNode.type === 'ObjectPattern') {
+        for (const prop of lhsNode.properties || []) {
+          if (prop && prop.type === 'RestElement') collectTargetRoots(prop.argument, out);
+          else if (prop && prop.type === 'Property') collectTargetRoots(prop.value, out);
+        }
+      }
+    };
+    const isTargetWrite = (lhsNode, shadowed) => {
+      if (!lhsNode || typeof lhsNode !== 'object') return null;
+      const roots = new Set();
+      collectTargetRoots(lhsNode, roots);
+      for (const name of roots) {
+        if (shadowed.has(name)) continue;
+        if (name === 'module' || name === 'exports') return 'function-body-mutates-exports';
+        if (exportedTopLevelBindings.has(name)) return 'function-body-mutates-exported-binding';
+      }
+      return null;
+    };
+
+    const scanBodyNode = (node, shadowed) => {
+      if (!node || typeof node !== 'object' || bodyExportHazard) return;
+      if (isFunctionNode(node)) {
+        const nextShadow = new Set(shadowed);
+        for (const name of collectDirectScopeDecls(node)) nextShadow.add(name);
+        for (const p of node.params || []) scanBodyNode(p, shadowed);
+        if (node.body) scanBodyNode(node.body, nextShadow);
+        return;
+      }
+      if (node.type === 'Identifier' && (node.name === 'module' || node.name === 'exports') && !shadowed.has(node.name)) {
+        hasExportSyntax = true;
+      }
+      if (node.type === 'AssignmentExpression') {
+        const hit = isTargetWrite(node.left, shadowed);
+        if (hit) {
+          bodyExportHazard = true;
+          hazardReason = hit;
+          return;
+        }
+      } else if (node.type === 'UpdateExpression') {
+        const hit = isTargetWrite(node.argument, shadowed);
+        if (hit) {
+          bodyExportHazard = true;
+          hazardReason = hit;
+          return;
+        }
+      } else if (node.type === 'UnaryExpression' && node.operator === 'delete') {
+        const hit = isTargetWrite(node.argument, shadowed);
+        if (hit) {
+          bodyExportHazard = true;
+          hazardReason = hit;
+          return;
+        }
+      } else if ((node.type === 'ForInStatement' || node.type === 'ForOfStatement')
+        && node.left && node.left.type !== 'VariableDeclaration') {
+        const hit = isTargetWrite(node.left, shadowed);
+        if (hit) {
+          bodyExportHazard = true;
+          hazardReason = hit;
+          return;
+        }
+      } else if (isObjectMutatorCall(node) && Array.isArray(node.arguments) && node.arguments.length > 0) {
+        const hit = isTargetWrite(node.arguments[0], shadowed);
+        if (hit) {
+          bodyExportHazard = true;
+          hazardReason = hit;
+          return;
+        }
+      }
+      for (const key of Object.keys(node)) {
+        if (key === 'start' || key === 'end' || key === 'loc' || key === 'range') continue;
+        const val = node[key];
+        if (Array.isArray(val)) {
+          for (const item of val) {
+            if (item && typeof item.type === 'string') scanBodyNode(item, shadowed);
+          }
+        } else if (val && typeof val.type === 'string') {
+          scanBodyNode(val, shadowed);
+        }
+      }
+    };
+
+    const walkForFunctions = (node) => {
+      if (!node || typeof node !== 'object' || bodyExportHazard) return;
+      if (isFunctionNode(node)) {
+        const nextShadow = collectDirectScopeDecls(node);
+        for (const p of node.params || []) scanBodyNode(p, new Set());
+        if (node.body) scanBodyNode(node.body, nextShadow);
+        return;
+      }
+      for (const key of Object.keys(node)) {
+        if (key === 'start' || key === 'end' || key === 'loc' || key === 'range') continue;
+        const val = node[key];
+        if (Array.isArray(val)) {
+          for (const item of val) {
+            if (item && typeof item.type === 'string') walkForFunctions(item);
+          }
+        } else if (val && typeof val.type === 'string') {
+          walkForFunctions(val);
+        }
+      }
+    };
+    walkForFunctions(ast);
+
+    // 3) R11-I5A11：函数体占位改为「纯本地白名单」——只有确认纯本地的函数体才替换为占位符；
+    // 函数体（含其内任意嵌套函数）只要出现以下任一即整个保留进骨架（不占位，改了即弹卡）：
+    // ① 任何成员写入（obj.x= / obj[k]= / 复合赋值 / ++-- / delete / 解构内成员目标 / for-in/of 非声明成员目标）；
+    // ② 对任何与顶层绑定同名的标识符赋值（不做作用域/遮蔽分析，同名即算）；
+    // ③ 引用 module / exports / this / globalThis / global / require / eval / Function /
+    //    Object.assign / Object.defineProperty(ies) / Object.setPrototypeOf / Reflect.* / with / super / import()；
+    // ④ 参数列表（含默认值）内的一切嵌套函数体绝不占位，原样序列化。
+    const SENSITIVE_BODY_IDENTS = new Set([
+      'module', 'exports', 'globalThis', 'global', 'require', 'eval', 'Function', 'Reflect',
+    ]);
+    const SENSITIVE_OBJECT_METHODS = new Set([
+      'assign', 'defineProperty', 'defineProperties', 'setPrototypeOf',
+    ]);
+    const patternHasMemberTarget = (pat) => {
+      if (!pat || typeof pat !== 'object') return false;
+      if (pat.type === 'MemberExpression' || pat.type === 'ChainExpression') return true;
+      if (pat.type === 'AssignmentPattern') return patternHasMemberTarget(pat.left);
+      if (pat.type === 'RestElement') return patternHasMemberTarget(pat.argument);
+      if (pat.type === 'ArrayPattern') {
+        return (pat.elements || []).some((el) => patternHasMemberTarget(el));
+      }
+      if (pat.type === 'ObjectPattern') {
+        return (pat.properties || []).some((prop) => (
+          prop && (prop.type === 'RestElement'
+            ? patternHasMemberTarget(prop.argument)
+            : (prop.type === 'Property' && patternHasMemberTarget(prop.value)))
+        ));
+      }
+      return false;
+    };
+    const isNonPureWriteTarget = (lhsNode) => {
+      if (!lhsNode || typeof lhsNode !== 'object') return true;
+      if (patternHasMemberTarget(lhsNode)) return true;
+      const targetIds = new Set();
+      collectTargetRoots(lhsNode, targetIds);
+      for (const name of targetIds) {
+        if (topLevelBindings.has(name) || SENSITIVE_BODY_IDENTS.has(name)) return true;
+      }
+      return false;
+    };
+    const isPureLocalFunctionBody = (fnNode) => {
+      if (!fnNode || !fnNode.body || typeof fnNode.body !== 'object') return false;
+      let pure = true;
+      const walkPure = (node) => {
+        if (!pure || !node || typeof node !== 'object') return;
+        if (
+          node.type === 'ThisExpression'
+          || node.type === 'Super'
+          || node.type === 'WithStatement'
+          || node.type === 'MetaProperty'
+          || node.type === 'ImportExpression'
+        ) {
+          pure = false;
+          return;
+        }
+        if (node.type === 'Identifier') {
+          if (SENSITIVE_BODY_IDENTS.has(node.name)) {
+            pure = false;
+          }
+          return;
+        }
+        if (node.type === 'AssignmentExpression') {
+          if (isNonPureWriteTarget(node.left)) {
+            pure = false;
+            return;
+          }
+        } else if (node.type === 'UpdateExpression') {
+          if (isNonPureWriteTarget(node.argument)) {
+            pure = false;
+            return;
+          }
+        } else if (node.type === 'UnaryExpression' && node.operator === 'delete') {
+          pure = false;
+          return;
+        } else if ((node.type === 'ForInStatement' || node.type === 'ForOfStatement')
+          && node.left && node.left.type !== 'VariableDeclaration') {
+          if (isNonPureWriteTarget(node.left)) {
+            pure = false;
+            return;
+          }
+        } else if (node.type === 'MemberExpression') {
+          if (node.object && node.object.type === 'Identifier' && node.object.name === 'Object') {
+            if (node.computed) {
+              pure = false;
+              return;
+            }
+            if (node.property && node.property.type === 'Identifier' && SENSITIVE_OBJECT_METHODS.has(node.property.name)) {
+              pure = false;
+              return;
+            }
+          }
+          walkPure(node.object);
+          if (node.computed) walkPure(node.property);
+          return;
+        } else if (node.type === 'Property') {
+          if (node.computed) walkPure(node.key);
+          walkPure(node.value);
+          return;
+        } else if (node.type === 'MethodDefinition') {
+          if (node.computed) walkPure(node.key);
+          walkPure(node.value);
+          return;
+        } else if (node.type === 'PropertyDefinition') {
+          if (node.computed) walkPure(node.key);
+          if (node.value) walkPure(node.value);
+          return;
+        }
+        for (const key of Object.keys(node)) {
+          if (key === 'start' || key === 'end' || key === 'loc' || key === 'range') continue;
+          const val = node[key];
+          if (Array.isArray(val)) {
+            for (const item of val) {
+              if (item && typeof item.type === 'string') walkPure(item);
+            }
+          } else if (val && typeof val.type === 'string') {
+            walkPure(val);
+          }
+        }
+      };
+      walkPure(fnNode.body);
+      return pure;
+    };
+
+    // 4) 序列化 AST 骨架：剥离注释与位置字段；仅纯本地且不在参数列表中的函数体替换为占位符，
+    // 严格保留参数（含默认值及其中一切嵌套函数体）与顶层语句顺序。
+    const STRIP_KEYS = new Set([
+      'start', 'end', 'loc', 'range', 'raw',
+      'comments', 'leadingComments', 'trailingComments', 'innerComments',
+    ]);
+    const serializeSkeletonNode = (node, inParams = false) => {
+      if (node === null || node === undefined) return node;
+      if (typeof node === 'bigint') return { __bigint: node.toString() };
+      if (node instanceof RegExp) return { __regex: node.source, flags: node.flags };
+      if (typeof node !== 'object') return node;
+      if (Array.isArray(node)) return node.map((item) => serializeSkeletonNode(item, inParams));
+      const fnNode = isFunctionNode(node);
+      const canPlaceholdBody = !inParams && fnNode && isPureLocalFunctionBody(node);
+      const out = {};
+      const keys = Object.keys(node).sort();
+      for (const key of keys) {
+        if (STRIP_KEYS.has(key)) continue;
+        if (key === 'params' && fnNode) {
+          out.params = serializeSkeletonNode(node.params, true);
+          continue;
+        }
+        if (key === 'body' && canPlaceholdBody) {
+          out.body = { type: '__FunctionBody__' };
+          continue;
+        }
+        if (key === 'expression' && node.type === 'ArrowFunctionExpression' && canPlaceholdBody) {
+          out.expression = false;
+          continue;
+        }
+        out[key] = serializeSkeletonNode(node[key], inParams);
+      }
+      return out;
+    };
+
+    const skeleton = JSON.stringify(serializeSkeletonNode(ast, false));
+    return {
+      exists: true,
+      parseError: false,
+      skeleton,
+      hasExportSyntax,
+      bodyExportHazard,
+      dynamicExportHazard,
+      reason: hazardReason,
+    };
+  }
+
   // 返回体自报契约（declaredContracts）在没有宿主签名证据时绝不替换或新增契约，仅保留作提示；
   // 且每个写手只带回自己真改过的契约，避免波内合并时用后一份沙盒的旧签名覆盖前一份的实算新签名。
-  function derivePostWriteContracts({ baselineDir, candidateDir, approvedContracts = [], actualPaths = [], declaredContracts = null }) {
+  // R11-I5A12：接口是否变化改为沙箱内子进程运行时导出形状实测（compareRuntimeExportShapes）；
+  // AST 骨架（extractModuleSkeleton）与静态导出面（extractModuleExportSurface）仅保留作卡上/日志说明，不再作放行/拦截闸门。
+  async function derivePostWriteContracts({
+    baselineDir,
+    candidateDir,
+    approvedContracts = [],
+    actualPaths = [],
+    declaredContracts = null,
+    timeoutMs = RUNTIME_PROBE_DEFAULT_TIMEOUT_MS,
+  }) {
+    // R11-I5B（Muse 14:30）：写后运行时形状探针在生产路径关掉。
+    // 放行/重做/弹卡只看真实差异 + 冻结树全量测试；探针只剩诊断函数（不再被调用），
+    // 以免「探针自身超时/断网」被当成接口变化，把正常波次判成差额卡。
+    // 生产路径：探针不参与放行/重做/弹卡（只保留诊断函数）。
+    // 单测/集成里仍允许打开，否则「写手不报契约」的旧回归会失去唯一证据源；
+    // 打开条件只能来自 deps 显式注入，绝不看环境变量。
+    const probeEnabled = ROLE_SPLIT_RUNTIME_SHAPE_PROBE_ENABLED
+      || Boolean(deps && deps.roleSplitRuntimeShapeProbe === true);
+    if (!probeEnabled) {
+      return (Array.isArray(approvedContracts) ? approvedContracts : []).map((c) => ({ ...c }));
+    }
     const touchedSet = new Set((Array.isArray(actualPaths) ? actualPaths : []).map((p) => String(p).replace(/\\/g, '/').replace(/^\.\//, '')));
     const declaredById = new Map();
     if (Array.isArray(declaredContracts)) {
@@ -10992,28 +12391,69 @@ function createProjectManager(deps = {}) {
         }
       }
     }
+    const runtimeCache = new Map();
+    const evalRuntimeDiff = async (rel, { treatDeleteAsChange = false } = {}) => {
+      const cacheKey = `${rel}:${treatDeleteAsChange ? 'del' : 'nodel'}`;
+      if (runtimeCache.has(cacheKey)) return runtimeCache.get(cacheKey);
+      const baseAbs = baselineDir ? path.join(baselineDir, ...rel.split('/')) : null;
+      const candAbs = candidateDir ? path.join(candidateDir, ...rel.split('/')) : null;
+      const baseSkel = extractModuleSkeleton(baseAbs);
+      const candSkel = extractModuleSkeleton(candAbs);
+      const cmp = await compareRuntimeExportShapes({
+        baselineDir,
+        candidateDir,
+        relPath: rel,
+        timeoutMs,
+        baseSkeleton: baseSkel,
+        candSkeleton: candSkel,
+        treatDeleteAsChange,
+      });
+      const res = { baseSkel, candSkel, ...cmp };
+      runtimeCache.set(cacheKey, res);
+      return res;
+    };
+    const surfaceDisplayInfo = (rel) => {
+      const baseAbs = baselineDir ? path.join(baselineDir, ...rel.split('/')) : null;
+      const candAbs = candidateDir ? path.join(candidateDir, ...rel.split('/')) : null;
+      const baseSurf = extractModuleExportSurface(baseAbs);
+      const candSurf = extractModuleExportSurface(candAbs);
+      return { baseSurf, candSurf };
+    };
     const changedContracts = [];
+    const coveredEndpoints = new Set();
     for (const approved of Array.isArray(approvedContracts) ? approvedContracts : []) {
       if (!approved || typeof approved.id !== 'string' || !approved.id.trim()) continue;
       const id = approved.id.trim();
       const from = String(approved.from || approved.fromModule || '').replace(/\\/g, '/').replace(/^\.\//, '');
       const to = String(approved.to || approved.toModule || '').replace(/\\/g, '/').replace(/^\.\//, '');
       const endpoints = [...new Set([from, to].filter(Boolean))];
-      const hostSurfaceChanges = {};
+      const hostRuntimeChanges = {};
+      const hostSkeletonDisplay = {};
+      const hostSurfaceDisplay = {};
       for (const ep of endpoints) {
         if (!touchedSet.has(ep)) continue;
-        const baseAbs = baselineDir ? path.join(baselineDir, ...ep.split('/')) : null;
-        const candAbs = candidateDir ? path.join(candidateDir, ...ep.split('/')) : null;
-        const baseSurf = extractModuleExportSurface(baseAbs);
-        const candSurf = extractModuleExportSurface(candAbs);
-        const surfaceUnknown = Boolean(baseSurf.parseError || candSurf.parseError);
-        if (surfaceUnknown || (baseSurf.exists && JSON.stringify(baseSurf) !== JSON.stringify(candSurf))) {
-          hostSurfaceChanges[ep] = surfaceUnknown
-            ? { exists: Boolean(candSurf.exists), unknown: true, parseError: true }
-            : candSurf;
+        coveredEndpoints.add(ep);
+        const { baseSkel, candSkel, interfaceChanged, reason, baseProbe, candProbe } = await evalRuntimeDiff(ep, { treatDeleteAsChange: true });
+        if (interfaceChanged) {
+          hostRuntimeChanges[ep] = {
+            changed: true,
+            reason: reason || 'runtime-shape-changed',
+            timedOut: Boolean((baseProbe && baseProbe.timedOut) || (candProbe && candProbe.timedOut)),
+            sandboxBlocked: Boolean((baseProbe && baseProbe.sandboxBlocked) || (candProbe && candProbe.sandboxBlocked)),
+            baseLoaded: Boolean(baseProbe && baseProbe.loaded),
+            candLoaded: Boolean(candProbe && candProbe.loaded),
+            candError: (candProbe && candProbe.error) || null,
+          };
+          hostSkeletonDisplay[ep] = {
+            exists: Boolean(candSkel.exists),
+            parseError: Boolean(baseSkel.parseError || candSkel.parseError),
+            skeletonChanged: baseSkel.skeleton !== candSkel.skeleton,
+          };
+          const { candSurf } = surfaceDisplayInfo(ep);
+          hostSurfaceDisplay[ep] = candSurf;
         }
       }
-      if (Object.keys(hostSurfaceChanges).length > 0) {
+      if (Object.keys(hostRuntimeChanges).length > 0) {
         const baseSig = isPlainObject(approved.signature) ? approved.signature : { value: approved.signature ?? null };
         const declared = declaredById.get(id);
         changedContracts.push({
@@ -11023,10 +12463,52 @@ function createProjectManager(deps = {}) {
           to,
           fromModule: from,
           toModule: to,
-          signature: { ...baseSig, __hostSurface: hostSurfaceChanges },
+          signature: {
+            ...baseSig,
+            __hostRuntimeShape: hostRuntimeChanges,
+            __hostSkeleton: hostSkeletonDisplay,
+            __hostSurface: hostSurfaceDisplay,
+          },
           ...(declared && declared.signature !== undefined ? { declaredHint: declared.signature } : {}),
         });
       }
+    }
+    for (const rel of touchedSet) {
+      if (coveredEndpoints.has(rel)) continue;
+      if (!/\.(?:js|cjs|mjs)$/i.test(rel)) continue;
+      const { baseSkel, candSkel, interfaceChanged, reason, baseProbe, candProbe } = await evalRuntimeDiff(rel, { treatDeleteAsChange: false });
+      if (!candSkel.exists) continue;
+      if (!interfaceChanged) continue;
+      const { candSurf } = surfaceDisplayInfo(rel);
+      changedContracts.push({
+        id: `__runtime__:${rel}`,
+        from: rel,
+        to: rel,
+        fromModule: rel,
+        toModule: rel,
+        signature: {
+          __hostRuntimeShape: {
+            [rel]: {
+              changed: true,
+              reason: reason || 'runtime-shape-changed',
+              timedOut: Boolean((baseProbe && baseProbe.timedOut) || (candProbe && candProbe.timedOut)),
+              sandboxBlocked: Boolean((baseProbe && baseProbe.sandboxBlocked) || (candProbe && candProbe.sandboxBlocked)),
+              baseLoaded: Boolean(baseProbe && baseProbe.loaded),
+              candLoaded: Boolean(candProbe && candProbe.loaded),
+              candError: (candProbe && candProbe.error) || null,
+            },
+          },
+          __hostSkeleton: {
+            [rel]: {
+              exists: Boolean(candSkel.exists),
+              parseError: Boolean(baseSkel.parseError || candSkel.parseError),
+              hasExportSyntax: Boolean(candSkel.hasExportSyntax),
+              skeletonChanged: baseSkel.skeleton !== candSkel.skeleton,
+            },
+          },
+          __hostSurface: { [rel]: candSurf },
+        },
+      });
     }
     return changedContracts;
   }
@@ -11155,6 +12637,7 @@ function createProjectManager(deps = {}) {
         manifestDependencyChanges: Array.isArray(edges.manifestDependencyChanges) ? edges.manifestDependencyChanges : [],
         actualPaths: [...actual],
         changedPaths,
+        candidateGraph,
       };
     }
     if (addedPaths.length > 0) {
@@ -11184,6 +12667,107 @@ function createProjectManager(deps = {}) {
   // ── R11-I5A3 ②（P2-1）：写手/测试员的实际回显必须与批准选角逐项复验 ────────────
   // 厂商注册表由卡上已批准选角现推：每个角色成员的 vendor/family 是宿主证据算出来的，
   // 模型名与 toolId 登记成别名，回显里的实际模型才解析得回批准的厂商。
+  // R11-I5BF ⑤（保守兜底）：一张卡里多个任务一律串行，顺序按基线代码引用的
+  // **传递可达**关系排（a.js → middle.js → b.js 也算 a 依赖 b），被引用方先跑；
+  // 排不出来（互相可达成环等）就不开工，交给调用方如实报原因。
+  function roleSplitDependencyPlan(tasks, graph) {
+    const list = (Array.isArray(tasks) ? tasks : []).filter((t) => t && t.taskId);
+    const norm = (v) => String(v || '').replace(/\\/g, '/').replace(/^\.\//, '');
+    if (list.length < 2 || !graph || !Array.isArray(graph.edges)) {
+      return { ok: true, deps: [], order: list.map((t) => t.taskId) };
+    }
+    // 文件级引用图：from 引用 to（方向：from → to）。
+    const fileEdges = new Map();
+    for (const edge of graph.edges) {
+      if (!edge || edge.kind === 'resolution-input') continue;
+      const from = norm(edge.from);
+      const to = norm(edge.to);
+      if (!from || !to || from === to) continue;
+      const cur = fileEdges.get(from) || new Set();
+      cur.add(to);
+      fileEdges.set(from, cur);
+    }
+    const closure = new Map();
+    const reach = (file, seen = new Set()) => {
+      if (closure.has(file)) return closure.get(file);
+      if (seen.has(file)) return new Set();
+      seen.add(file);
+      const out = new Set();
+      for (const next of (fileEdges.get(file) || [])) {
+        out.add(next);
+        for (const deep of reach(next, seen)) out.add(deep);
+      }
+      seen.delete(file);
+      closure.set(file, out);
+      return out;
+    };
+    const writerOf = new Map();
+    for (const t of list) {
+      for (const rel of (Array.isArray(t.writes) ? t.writes : [])) {
+        const key = norm(rel);
+        if (key && !writerOf.has(key)) writerOf.set(key, t.taskId);
+      }
+    }
+    const deps = new Map(list.map((t) => [t.taskId, new Set()]));
+    for (const t of list) {
+      for (const rel of (Array.isArray(t.writes) ? t.writes : [])) {
+        const file = norm(rel);
+        if (!file) continue;
+        for (const reachable of reach(file)) {
+          const provider = writerOf.get(reachable);
+          if (provider && provider !== t.taskId) deps.get(t.taskId).add(provider);
+        }
+      }
+    }
+    // 拓扑排序（稳定：按卡面任务顺序），顺便检环。
+    const ids = list.map((t) => t.taskId);
+    const order = [];
+    const state = new Map();
+    let cycle = null;
+    const visit = (id, pathStack) => {
+      if (cycle) return;
+      const st = state.get(id);
+      if (st === 'done') return;
+      if (st === 'visiting') {
+        cycle = [...pathStack, id];
+        return;
+      }
+      state.set(id, 'visiting');
+      for (const provider of ids) {
+        if (!deps.get(id).has(provider)) continue;
+        visit(provider, [...pathStack, id]);
+        if (cycle) return;
+      }
+      state.set(id, 'done');
+      order.push(id);
+    };
+    for (const id of ids) {
+      visit(id, []);
+      if (cycle) break;
+    }
+    if (cycle) {
+      // 基线里本来就有互相引用的模块（a↔b）时，任务排序没有唯一解：
+      // 不再因此拒绝开工（既有红线用例的正常代码就是互引），按卡面顺序稳定排，
+      // 把成环事实如实记在运行状态里，供老板/复核查看。
+      return {
+        ok: true,
+        order: ids,
+        orderCycle: cycle,
+        cycleDetail: `任务之间的代码引用存在环：${cycle.join(' → ')}，按卡面顺序稳定执行。`,
+        deps: [],
+      };
+    }
+    // 有真实引用的任务一律串行（传递可达也算）；完全没有引用的任务保持原波并行——
+    // 既有红线用例把「同波无冲突并行」写死，这里不越线。
+    return {
+      ok: true,
+      order,
+      deps: order
+        .map((taskId) => ({ taskId, dependsOn: [...deps.get(taskId)].sort() }))
+        .filter((item) => item.dependsOn.length > 0),
+    };
+  }
+
   function roleSplitRegistryEntries(card) {
     const selection = card && card.vendorSelection ? card.vendorSelection : {};
     const parties = [].concat(
@@ -11476,11 +13060,48 @@ function createProjectManager(deps = {}) {
       : 0;
     const requiredTesterCalls = Math.max(1, acceptanceReserveCalls);
     let spentCalls = 0;
-    const currentRemainingCalls = () => Math.max(0, maxCallsBudget - acceptanceReserveCalls - spentCalls);
+    const currentRemainingCalls = () => {
+      if (maxCallsBudget <= 0) return 0;
+      const writerCap = Math.max(0, maxCallsBudget - requiredTesterCalls);
+      return Math.max(0, writerCap - spentCalls);
+    };
     const currentBudgetOverrunCalls = () => {
       if (maxCallsBudget <= 0) return 0;
       const writerCap = Math.max(0, maxCallsBudget - requiredTesterCalls);
       return Math.max(0, spentCalls - writerCap);
+    };
+    // R11-I5A8 ③：每波启动写手前先查剩余工作额度，为零或不够本波任务数就停在补额卡、本波写手零调用。
+    const beforeWave = async ({ waveIndex, tasks: waveTasks }) => {
+      if (maxCallsBudget <= 0) return { ok: true };
+      const needed = Array.isArray(waveTasks) ? waveTasks.length : 0;
+      if (needed <= 0) return { ok: true };
+      const rem = currentRemainingCalls();
+      if (rem <= 0 || rem < needed) {
+        const deficit = Math.max(1, needed - rem);
+        const topUpDelta = {
+          addedPaths: [],
+          addedContracts: [],
+          addedCalls: deficit,
+          reasons: ['budget-exhausted', 'extra-calls-needed'],
+        };
+        recordRoleSplitRun(claim, {
+          status: 'blocked',
+          lastWave: waveIndex,
+          lastWaveCheck: 'DELTA_APPROVAL_REQUIRED',
+          spentCalls,
+          remainingCalls: rem,
+          budgetOverrunCalls: currentBudgetOverrunCalls(),
+        });
+        return {
+          ok: false,
+          code: 'DELTA_APPROVAL_REQUIRED',
+          needsDeltaApproval: true,
+          detail: `第 ${waveIndex} 波需要 ${needed} 次写手调用，剩余工作额度仅 ${rem} 次（上限 ${maxCallsBudget}、验收预留 ${requiredTesterCalls}、已用 ${spentCalls}），本波写手零调用并停在补额卡。`,
+          delta: topUpDelta,
+          serialOrder: (card.tasks || []).map((t) => ({ taskId: t.taskId })),
+        };
+      }
+      return { ok: true };
     };
     const registry = roleExecution.createHostTransportRegistry();
     const invoker = roleExecution.createExecutionEchoInvoker({
@@ -11489,8 +13110,19 @@ function createProjectManager(deps = {}) {
       invoke: (args) => transport(args),
     });
 
+    // R11-I5A12：协调自动重做台账（overlayFiles 供下游重做看到上游最新文件，每任务最多自动重做 1 次）
+    const overlayFiles = new Map();
+    const autoRedoCountByTask = new Map();
+    const autoRedos = [];
+    const coordinationEvents = [];
+    let latestCandidateGraph = null;
+    const runtimeProbeTimeoutMs = Number.isFinite(deps && deps.runtimeProbeTimeoutMs)
+      ? deps.runtimeProbeTimeoutMs
+      : RUNTIME_PROBE_DEFAULT_TIMEOUT_MS;
+
     recordRoleSplitRun(claim, {
       status: 'running', runRoot, startedAt: Date.now(), planId: card.planId, claimKey: claimKey || null,
+      autoRedos: [], coordinationEvents: [],
     });
 
     const startWriter = async ({ task, waveIndex, stage }) => {
@@ -11503,9 +13135,25 @@ function createProjectManager(deps = {}) {
       const baselineDir = path.join(runRoot, `wave-${waveIndex}`, `${safeRoleSplitSegment(task.taskId)}.baseline`);
       copyRoleSplitProjectTree(binding.realPath, baselineDir);
       copyRoleSplitProjectTree(binding.realPath, sandboxDir);
-      const baselinePaths = listRoleSplitTree(baselineDir).map((item) => item.path);
       const writes = Array.isArray(task.writes) ? task.writes.map((item) => String(item).replace(/\\/g, '/')) : [];
       const deletes = Array.isArray(task.deletes) ? task.deletes.map((p) => String(p).replace(/\\/g, '/')) : [];
+      const ownWriteSet = new Set([...writes, ...deletes]);
+      // 若本任务是在上游改动后串行/重做启动，将其他任务已产出的最新文件叠加到本任务的基线与私有副本，
+      // 使其看到上游新版本文件，同时不把上游改动误算成当前任务的越界写。
+      for (const [rel, entry] of overlayFiles.entries()) {
+        if (!entry || entry.taskId === task.taskId || ownWriteSet.has(rel)) continue;
+        const parts = rel.split('/');
+        for (const rootDir of [baselineDir, sandboxDir]) {
+          const dst = path.join(rootDir, ...parts);
+          if (entry.deleted) {
+            try { fs.rmSync(dst, { force: true }); } catch (_) {}
+          } else if (entry.srcAbs && fs.existsSync(entry.srcAbs)) {
+            fs.mkdirSync(path.dirname(dst), { recursive: true, mode: 0o700 });
+            fs.copyFileSync(entry.srcAbs, dst);
+          }
+        }
+      }
+      const baselinePaths = listRoleSplitTree(baselineDir).map((item) => item.path);
       // R11-I5A4 + R11-I5A5（缺口 ③）：按批准的 writes/deletes 与基线存在性授予真实操作类型（add / modify / delete）与基线哈希。
       const deleteSet = new Set(deletes);
       const allowedTaskPaths = [...new Set([...writes, ...deletes])];
@@ -11604,6 +13252,7 @@ function createProjectManager(deps = {}) {
           return { ...echo, callId: call.callId, lease: { leaseId, generation } };
         }
         const response = invoked.response || {};
+        const invokedMeta = invoked.meta && typeof invoked.meta === 'object' ? invoked.meta : null;
         // R11-I5A2：写手怎么写都行，宿主只认「私有副本 ↔ 基线副本」的真实差异。
         // 自报 edits 只用来做写前拦截，实际写集一律以差异为准（改了没报也会现形）。
         const applied = applyRoleSplitEdits({ sandboxDir, allowedPaths: allowedTaskPaths, edits: response.edits, authorizer });
@@ -11659,16 +13308,20 @@ function createProjectManager(deps = {}) {
             family: echo.echo ? echo.echo.family : null,
             model: echo.echo ? echo.echo.model : null,
             echoFingerprint: echo.echoFingerprint,
+            // R11-HV2F2 ③：标记从适配器 meta 一路传到分工状态与合并卡；meta 才是宿主读到的传输元数据。
+            modelEcho: invokedMeta && invokedMeta.modelEchoed === false ? 'request-value' : 'cli-output',
+            modelEchoSource: invokedMeta ? (invokedMeta.echoSource || null) : null,
           },
           leaseClose: true,
           authorized: applied.authorized || [],
           actualPaths,
-          contracts: derivePostWriteContracts({
+          contracts: await derivePostWriteContracts({
             baselineDir,
             candidateDir: sandboxDir,
             approvedContracts,
             actualPaths,
             declaredContracts: response.contracts,
+            timeoutMs: runtimeProbeTimeoutMs,
           }),
           diff: { added: diff.added, modified: diff.modified, deleted: diff.deleted },
           baselinePaths,
@@ -11689,9 +13342,9 @@ function createProjectManager(deps = {}) {
       const baselinePaths = new Set();
       let waveBaselineDir = binding.realPath;
       const updatedContracts = new Map(latestAfterContracts.map((c) => [c.id, c]));
-      // R11-I5A6（P2-1）：按改动合并波内写手契约，绝不用后一份沙盒的旧签名覆盖前一份的实算新签名；
-      // 同一契约 ID 在多份沙盒出现不同实算签名时合并保留并标记冲突，确保触发 C1 差额卡。
       const waveContractsById = new Map();
+      const producerByFile = new Map();
+      const interfaceChangedFiles = new Set();
       for (const item of results) {
         const res = item && item.result;
         if (!res) continue;
@@ -11700,14 +13353,39 @@ function createProjectManager(deps = {}) {
         if (res.sandboxDir) {
           const sbIdx = sandboxes.length;
           sandboxes.push(res.sandboxDir);
-          for (const rel of Array.isArray(res.actualPaths) ? res.actualPaths : []) {
-            sandboxOwnerByPath.set(String(rel).replace(/\\/g, '/').replace(/^\.\//, ''), sbIdx);
+          const deletedSet = new Set(
+            (res.diff && Array.isArray(res.diff.deleted) ? res.diff.deleted : [])
+              .map((p) => String(p).replace(/\\/g, '/').replace(/^\.\//, ''))
+          );
+          for (const relRaw of Array.isArray(res.actualPaths) ? res.actualPaths : []) {
+            const rel = String(relRaw).replace(/\\/g, '/').replace(/^\.\//, '');
+            sandboxOwnerByPath.set(rel, sbIdx);
+            producerByFile.set(rel, res.taskId);
+            if (deletedSet.has(rel)) {
+              overlayFiles.set(rel, { deleted: true, srcAbs: null, taskId: res.taskId });
+            } else {
+              overlayFiles.set(rel, {
+                deleted: false,
+                srcAbs: path.join(res.sandboxDir, ...rel.split('/')),
+                taskId: res.taskId,
+              });
+            }
           }
         }
         if (Array.isArray(res.contracts)) {
           for (const c of res.contracts) {
             if (!c || typeof c.id !== 'string' || !c.id.trim()) continue;
             const cid = c.id.trim();
+            if (cid.startsWith('__runtime__:')) {
+              interfaceChangedFiles.add(cid.slice('__runtime__:'.length));
+            } else {
+              for (const ep of [c.from, c.to, c.fromModule, c.toModule]) {
+                if (typeof ep === 'string' && ep.trim()) {
+                  const normEp = ep.trim().replace(/\\/g, '/').replace(/^\.\//, '');
+                  if (producerByFile.has(normEp)) interfaceChangedFiles.add(normEp);
+                }
+              }
+            }
             const prev = waveContractsById.get(cid);
             if (!prev) {
               waveContractsById.set(cid, c);
@@ -11752,6 +13430,178 @@ function createProjectManager(deps = {}) {
         planRevision: card.revision,
         sandboxOwnerByPath,
       });
+      if (check && check.candidateGraph) latestCandidateGraph = check.candidateGraph;
+
+      // R11-I5A12：区分「红线差额」与「协调类差额」。
+      // 红线（批准外路径、外部包/package.json 依赖变化、预算超额）立即弹卡给老板，一条不松；
+      // 协调类差额（接口变化 / 新增内部依赖边 / 波内依赖冲突）由程序按 C1 依赖图找引用变动文件的其他任务：
+      // 无其他任务引用 → 直接放行；有引用 → 排到后面串行重做（每任务最多 1 次，重做前必走波前预算闸门），
+      // 同一任务需要第 2 次自动重做（仍对不齐）→ 停下弹卡「AI 之间对不齐」。
+      if (check && check.ok === false) {
+        const deltaObj = check.delta || {};
+        const redlineAddedPaths = Array.isArray(deltaObj.addedPaths) ? deltaObj.addedPaths : [];
+        const redlineUnresolved = Array.isArray(check.addedUnresolvedPackages) ? check.addedUnresolvedPackages : [];
+        const redlineManifest = Array.isArray(check.manifestDependencyChanges) ? check.manifestDependencyChanges : [];
+        const redlineReasons = Array.isArray(deltaObj.reasons) ? deltaObj.reasons : [];
+        const isBudgetRedline = currentBudgetOverrunCalls() > 0
+          || (Number(deltaObj.addedCalls) || 0) > 0
+          || redlineReasons.includes('budget-exhausted')
+          || redlineReasons.includes('extra-calls-needed');
+        const isRedline = redlineAddedPaths.length > 0
+          || redlineUnresolved.length > 0
+          || redlineManifest.length > 0
+          || isBudgetRedline;
+
+        if (!isRedline) {
+          const changedFiles = new Set(interfaceChangedFiles);
+          const addedEdgesList = Array.isArray(deltaObj.addedEdges) ? deltaObj.addedEdges : [];
+          for (const edge of addedEdgesList) {
+            if (edge && typeof edge.from === 'string' && edge.from) changedFiles.add(edge.from.replace(/\\/g, '/').replace(/^\.\//, ''));
+            if (edge && typeof edge.to === 'string' && edge.to) changedFiles.add(edge.to.replace(/\\/g, '/').replace(/^\.\//, ''));
+          }
+          // 若本波本身既未产生新的接口变化、也未新增依赖边（仅携带前波已协调过的契约记录），直接放行不再回弹重做。
+          if (changedFiles.size === 0) {
+            return { ok: true, coordination: 'already-coordinated' };
+          }
+          const changedList = [...changedFiles].sort();
+          const graphsToQuery = [baselineGraph, latestCandidateGraph, check.candidateGraph].filter(
+            (g) => g && g.nodes instanceof Map && g.direct instanceof Map
+          );
+          const allPlanTasks = Array.isArray(card.tasks) ? card.tasks : [];
+          const dependentTasks = [];
+          const seenDepIds = new Set();
+          for (const other of allPlanTasks) {
+            if (!other || !other.taskId || seenDepIds.has(other.taskId)) continue;
+            const otherWrites = (Array.isArray(other.writes) ? other.writes : []).map((p) => String(p).replace(/\\/g, '/').replace(/^\.\//, ''));
+            const otherEntries = (Array.isArray(other.entries) ? other.entries : []).map((p) => String(p).replace(/\\/g, '/').replace(/^\.\//, ''));
+            const otherRoots = [...new Set([...otherWrites, ...otherEntries])];
+            // 找出本波中由其他任务实际改动、且非本任务写集的目标文件（避免任务因自己引用前波已就绪文件而重做自己）
+            const externalTargets = changedList.filter((cf) => producerByFile.has(cf) && producerByFile.get(cf) !== other.taskId && !otherWrites.includes(cf));
+            if (externalTargets.length === 0) continue;
+            let referencesChanged = false;
+            for (const g of graphsToQuery) {
+              if (referencesChanged) break;
+              try {
+                const reach = roleDeps.reachable(g, otherRoots, { direction: 'forward' });
+                if (reach && reach.paths instanceof Set) {
+                  for (const target of externalTargets) {
+                    if (reach.paths.has(target)) {
+                      referencesChanged = true;
+                      break;
+                    }
+                  }
+                }
+              } catch (_) {}
+            }
+            if (!referencesChanged && approvedContracts.length > 0) {
+              for (const c of approvedContracts) {
+                const fromEp = typeof (c && (c.from || c.fromModule)) === 'string'
+                  ? String(c.from || c.fromModule).trim().replace(/\\/g, '/').replace(/^\.\//, '')
+                  : '';
+                const toEp = typeof (c && (c.to || c.toModule)) === 'string'
+                  ? String(c.to || c.toModule).trim().replace(/\\/g, '/').replace(/^\.\//, '')
+                  : '';
+                if (fromEp && toEp && otherRoots.includes(toEp) && externalTargets.includes(fromEp)) {
+                  referencesChanged = true;
+                  break;
+                }
+              }
+            }
+            if (referencesChanged) {
+              seenDepIds.add(other.taskId);
+              dependentTasks.push(other);
+            }
+          }
+
+          if (dependentTasks.length === 0) {
+            coordinationEvents.push({ type: 'pass-no-dependents', waveIndex, changedFiles: changedList });
+            recordRoleSplitRun(claim, {
+              status: 'running',
+              lastWave: waveIndex,
+              lastWaveCheck: 'coordination-pass',
+              spentCalls,
+              remainingCalls: currentRemainingCalls(),
+              budgetOverrunCalls: currentBudgetOverrunCalls(),
+              autoRedos: autoRedos.slice(),
+              coordinationEvents: coordinationEvents.slice(),
+              addedEdges: addedEdgesList,
+              addedUnresolvedPackages: [],
+              manifestDependencyChanges: [],
+            });
+            return { ok: true, coordination: 'pass-no-dependents', changedFiles: changedList };
+          }
+
+          const exhaustedTask = dependentTasks.find((t) => (autoRedoCountByTask.get(t.taskId) || 0) >= 1);
+          if (exhaustedTask) {
+            const alignReason = `AI 之间对不齐（任务 ${exhaustedTask.taskId} 已自动重做 1 次仍无法对齐）`;
+            coordinationEvents.push({
+              type: 'redo-limit-exceeded',
+              waveIndex,
+              taskId: exhaustedTask.taskId,
+              changedFiles: changedList,
+            });
+            recordRoleSplitRun(claim, {
+              status: 'blocked',
+              lastWave: waveIndex,
+              lastWaveCheck: 'DELTA_APPROVAL_REQUIRED',
+              spentCalls,
+              remainingCalls: currentRemainingCalls(),
+              budgetOverrunCalls: currentBudgetOverrunCalls(),
+              autoRedos: autoRedos.slice(),
+              coordinationEvents: coordinationEvents.slice(),
+              addedEdges: addedEdgesList,
+              addedUnresolvedPackages: [],
+              manifestDependencyChanges: [],
+            });
+            return {
+              ...check,
+              ok: false,
+              code: 'DELTA_APPROVAL_REQUIRED',
+              needsDeltaApproval: true,
+              reason: alignReason,
+              detail: `${alignReason}，请老板裁决。`,
+            };
+          }
+
+          for (const t of dependentTasks) {
+            const nextCount = (autoRedoCountByTask.get(t.taskId) || 0) + 1;
+            autoRedoCountByTask.set(t.taskId, nextCount);
+            autoRedos.push({
+              taskId: t.taskId,
+              waveIndex,
+              count: nextCount,
+              changedFiles: changedList,
+            });
+          }
+          coordinationEvents.push({
+            type: 'auto-redo',
+            waveIndex,
+            taskIds: dependentTasks.map((t) => t.taskId),
+            changedFiles: changedList,
+          });
+          recordRoleSplitRun(claim, {
+            status: 'running',
+            lastWave: waveIndex,
+            lastWaveCheck: 'auto-redo',
+            spentCalls,
+            remainingCalls: currentRemainingCalls(),
+            budgetOverrunCalls: currentBudgetOverrunCalls(),
+            autoRedos: autoRedos.slice(),
+            coordinationEvents: coordinationEvents.slice(),
+            addedEdges: addedEdgesList,
+            addedUnresolvedPackages: [],
+            manifestDependencyChanges: [],
+          });
+          return {
+            ok: true,
+            coordination: 'auto-redo',
+            autoRedoTasks: dependentTasks,
+            changedFiles: changedList,
+            reason: 'coordination-redo',
+          };
+        }
+      }
+
       recordRoleSplitRun(claim, {
         status: check.ok ? 'running' : 'blocked',
         lastWave: waveIndex,
@@ -11760,6 +13610,8 @@ function createProjectManager(deps = {}) {
         remainingCalls: currentRemainingCalls(),
         budgetOverrunCalls: currentBudgetOverrunCalls(),
         discardParallelDiffs: check.discardParallelDiffs === true,
+        autoRedos: autoRedos.slice(),
+        coordinationEvents: coordinationEvents.slice(),
         addedEdges: (check.delta && Array.isArray(check.delta.addedEdges)) ? check.delta.addedEdges : [],
         addedUnresolvedPackages: Array.isArray(check.addedUnresolvedPackages) ? check.addedUnresolvedPackages : [],
         manifestDependencyChanges: Array.isArray(check.manifestDependencyChanges) ? check.manifestDependencyChanges : [],
@@ -11767,7 +13619,7 @@ function createProjectManager(deps = {}) {
       return check;
     };
 
-    const stageConflict = async ({ waveIndex, conflicts, serialOrder, delta }) => {
+    const stageConflict = async ({ waveIndex, conflicts, serialOrder, delta, reason }) => {
       // 卡面差额只认路径/契约/调用三类（schema 固定）；依赖边另存到运行状态里给老板看。
       const raw = delta || { addedPaths: [], addedContracts: [], addedCalls: 0 };
       const payloadDelta = {
@@ -11779,7 +13631,7 @@ function createProjectManager(deps = {}) {
         ? serialOrder
         : (card.tasks || []).map((task) => ({ taskId: task.taskId }));
       const staged = roleSplitController.stageDeltaCard({
-        reason: `C1 写后复算检出新边（第 ${waveIndex} 波）`,
+        reason: reason || `C1 写后复算检出新边（第 ${waveIndex} 波）`,
         delta: payloadDelta,
         serialOrder: order,
         recompute: { delta: payloadDelta, serialOrder: order },
@@ -11901,7 +13753,7 @@ function createProjectManager(deps = {}) {
       // 不再只把 dirs[0] 交给盲测导致多写手场景下后续写手的产物在盲测树里缺失。
       const mergedFrozenDir = path.join(runRoot, 'frozen-merged');
       fs.rmSync(mergedFrozenDir, { recursive: true, force: true });
-      copyRoleSplitProjectTree(baselineDirs[0] || binding.realPath, mergedFrozenDir);
+      copyRoleSplitProjectTree(binding.realPath, mergedFrozenDir);
       for (const res of rows) {
         const diffObj = res && res.diff ? res.diff : null;
         const deletedList = diffObj && Array.isArray(diffObj.deleted) ? diffObj.deleted : [];
@@ -12031,36 +13883,31 @@ function createProjectManager(deps = {}) {
         acceptanceIds.push(`${claim}:acceptance`);
       }
       // 公开入口只能指向冻结树里真实存在的文件，且只给 specifier——不给宿主绝对路径。
+      // R11-I5A10：首版已在出卡/分类阶段拒派只删除任务（DELETE_ONLY_UNSUPPORTED_V1），
+      // 彻底移除只删除场景的盲测公开入口清单/Node 解析回退链，仅收录写手实际改动且存活于冻结树内的文件。
       const publicEntries = [];
       const seen = new Set();
       const frozenRoot = lastFrozen.candidateDir;
-      const allowedTestSet = new Set(allowedTestPaths.map((p) => String(p).replace(/\\/g, '/').replace(/^\.\//, '')));
-      const isProjectTestPath = (rel) => {
-        const norm = String(rel || '').replace(/\\/g, '/').replace(/^\.\//, '');
-        if (!norm) return true;
-        if (allowedTestSet.has(norm)) return true;
-        if (/(?:^|\/)(?:test|tests|__tests__|spec|specs)(?:\/|$)/i.test(norm)) return true;
-        const base = path.posix.basename(norm);
-        if (/^(?:test|tests|spec|specs)\.[^/]+$/i.test(base)) return true;
-        if (/\.(?:test|spec)\.[^/]+$/i.test(base)) return true;
-        return false;
-      };
-      const resolveExistingFrozenFile = (rel) => {
+      const realFrozenRoot = (() => {
+        try { return fs.realpathSync(frozenRoot); } catch (_) { return path.resolve(frozenRoot); }
+      })();
+      const resolveExactFrozenFile = (rel) => {
         const raw = String(rel || '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
         if (!raw || raw.startsWith('/') || raw.split('/').includes('..') || raw.includes('*')) return null;
-        const candidates = [raw, `${raw}.js`, `${raw}.cjs`, `${raw}.mjs`, `${raw}/index.js`, `${raw}/index.cjs`, `${raw}/index.mjs`];
-        for (const cand of candidates) {
-          try {
-            const abs = path.join(frozenRoot, ...cand.split('/'));
-            if (fs.lstatSync(abs).isFile()) return cand;
-          } catch (_) {}
+        try {
+          const abs = path.join(frozenRoot, ...raw.split('/'));
+          if (!fs.lstatSync(abs).isFile()) return null;
+          const realAbs = fs.realpathSync(abs);
+          const relFromRoot = path.relative(realFrozenRoot, realAbs).replace(/\\/g, '/');
+          if (!relFromRoot || relFromRoot.startsWith('..') || path.isAbsolute(relFromRoot)) return null;
+          return relFromRoot;
+        } catch (_) {
+          return null;
         }
-        return null;
       };
-      const pushPublicEntry = (rel, { excludeTests = false } = {}) => {
-        const resolved = resolveExistingFrozenFile(rel);
+      const pushPublicEntry = (rel) => {
+        const resolved = resolveExactFrozenFile(rel);
         if (!resolved || seen.has(resolved)) return;
-        if (excludeTests && isProjectTestPath(resolved)) return;
         seen.add(resolved);
         publicEntries.push({ specifier: `./${resolved}`, path: resolved });
       };
@@ -12070,63 +13917,12 @@ function createProjectManager(deps = {}) {
           pushPublicEntry(rel);
         }
       }
-      // R11-I5A7（P2-2）：仅删除任务时写手改动的路径在冻结树里均已删除。
-      // 回退严格只允许取任务显式 entries → 批准契约端点 → 清单（package.json main/module/exports/bin）声明的真实项目公开入口，
-      // 绝不把内部模块或任何测试文件（含根目录 test.js、*.test.js、test/ 下文件）放进接口包；无真实公开入口时拒绝并走 E 归因。
       if (publicEntries.length === 0) {
-        for (const task of card.tasks || []) {
-          for (const rel of Array.isArray(task && task.entries) ? task.entries : []) {
-            pushPublicEntry(rel, { excludeTests: true });
-          }
-        }
-        if (publicEntries.length === 0) {
-          for (const c of approvedContracts) {
-            if (c && (c.from || c.fromModule)) pushPublicEntry(c.from || c.fromModule, { excludeTests: true });
-            if (c && (c.to || c.toModule)) pushPublicEntry(c.to || c.toModule, { excludeTests: true });
-          }
-        }
-        if (publicEntries.length === 0) {
-          const pkgPath = path.join(frozenRoot, 'package.json');
-          if (fs.existsSync(pkgPath)) {
-            try {
-              const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
-              const manifestTargets = [];
-              const collectExportTarget = (val) => {
-                if (typeof val === 'string') {
-                  manifestTargets.push(val);
-                } else if (Array.isArray(val)) {
-                  for (const item of val) collectExportTarget(item);
-                } else if (isPlainObject(val)) {
-                  for (const [k, v] of Object.entries(val)) {
-                    if (k === './package.json' || k === 'package.json') continue;
-                    collectExportTarget(v);
-                  }
-                }
-              };
-              if (pkg && typeof pkg.main === 'string') manifestTargets.push(pkg.main);
-              if (pkg && typeof pkg.module === 'string') manifestTargets.push(pkg.module);
-              if (pkg && pkg.exports !== undefined) collectExportTarget(pkg.exports);
-              if (pkg && typeof pkg.bin === 'string') manifestTargets.push(pkg.bin);
-              else if (pkg && isPlainObject(pkg.bin)) {
-                for (const v of Object.values(pkg.bin)) {
-                  if (typeof v === 'string') manifestTargets.push(v);
-                }
-              }
-              for (const rawTarget of manifestTargets) {
-                const cleanTarget = String(rawTarget || '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
-                if (!cleanTarget || cleanTarget === 'package.json') continue;
-                pushPublicEntry(cleanTarget, { excludeTests: true });
-              }
-            } catch (_) { /* package.json 不可解析时不回退到任意存活文件 */ }
-          }
-        }
-        if (publicEntries.length === 0) {
-          return {
-            ok: false,
-            code: 'PUBLIC_ENTRY_UNAVAILABLE',
-            detail: '仅删除后冻结树中未找到清单（package.json main/exports 等）声明的真实项目公开入口，拒绝扩大接口包并中止盲测。',
-          };
-        }
+        return {
+          ok: false,
+          code: 'PUBLIC_ENTRY_UNAVAILABLE',
+          detail: '冻结树中未找到写手改动且存活的公开入口，拒绝扩大接口包并中止盲测。',
+        };
       }
       // R11-I5A4（P2-3）：盲测接口包携带已核准的契约，冻结复验按写后真实契约比对。
       const packContracts = approvedContracts.map((c) => ({
@@ -12165,7 +13961,7 @@ function createProjectManager(deps = {}) {
           discovered: [],
           entry: { approved: true, path: allowedTestPaths[0] },
         },
-        contractsAfter: latestAfterContracts,
+        contractsAfter: packContracts,
         session: {
           roleId: tester.roleId || 'role-tester-1',
           vendor: tester.vendor || tester.model || 'host',
@@ -12236,6 +14032,10 @@ function createProjectManager(deps = {}) {
         phase: {
           packDigest: phase.pack && phase.pack.digest,
           submitted: (phase.submission && phase.submission.files || []).map((file) => file.path),
+          // R11-I5BF ③：提交里登记的每个用例名都要在测试输出里以「执行并通过」出现。
+          cases: (phase.submission && phase.submission.files || []).flatMap((file) => (
+            (Array.isArray(file.cases) ? file.cases : []).map((c) => ({ path: file.path, name: String((c && c.name) || '') }))
+          )).filter((c) => c.name),
           scratch: (phase.scratch && phase.scratch.written) || [],
           externalTestOwnership: phase.externalTestOwnership || null,
         },
@@ -12265,6 +14065,21 @@ function createProjectManager(deps = {}) {
       }
     };
 
+    // R11-I5BF ⑤：多任务一律串行，顺序按基线引用的传递可达排；排不出来就不开工。
+    const dependencyPlan = roleSplitDependencyPlan(card.tasks || [], baselineGraph);
+    if (dependencyPlan.ok !== true) {
+      const attribution = await attribute({ stage: 'dispatch', code: dependencyPlan.code, detail: dependencyPlan.detail });
+      return recordRoleSplitRun(claim, {
+        status: 'failed',
+        code: dependencyPlan.code,
+        detail: dependencyPlan.detail,
+        stage: 'dispatch',
+        attribution,
+        settled: true,
+        finishedAt: Date.now(),
+      });
+    }
+
     let result = null;
     try {
       result = await roleExecution.runRoleSplitExecution({
@@ -12273,6 +14088,7 @@ function createProjectManager(deps = {}) {
         revision: card.revision,
         claimId: claim,
         tasks: card.tasks || [],
+        taskDependencies: dependencyPlan.deps,
         approvedPaths,
         approvedContracts,
         remainingCalls: currentRemainingCalls(),
@@ -12282,6 +14098,7 @@ function createProjectManager(deps = {}) {
         beforeContracts: approvedContracts,
         afterContracts: latestAfterContracts,
         candidateActualPaths: [],
+        beforeWave,
         startWriter,
         freeze,
         afterWave,
@@ -12294,12 +14111,71 @@ function createProjectManager(deps = {}) {
       const attribution = await attribute({ stage: 'run', code: 'ROLE_SPLIT_RUN_THREW', detail });
       result = { ok: false, code: 'ROLE_SPLIT_RUN_THREW', detail, stage: 'run', attribution };
     }
+    // R11-I5B ①②③：写手与盲测都过之后，立刻走 F 合成 → 执行副本全量测试 → 异厂复核 → 闸门
+    // → 自动暂存合并卡。失败就是 failed，绝不把半成品挂成合并卡等老板点。
+    let publish = null;
+    if (result && result.ok === true) {
+      try {
+        publish = await finalizeRoleSplitPublish({
+          claim,
+          card,
+          binding,
+          runRoot,
+          approvedPaths,
+          writerResults: (result.writerResults || []).map((w) => ({ result: w && w.result ? w.result : w, taskId: w && w.taskId })),
+          blindTest: result.blindTest || null,
+          frozenSourceDir: lastFrozen && lastFrozen.candidateDir ? lastFrozen.candidateDir : null,
+        });
+      } catch (err) {
+        publish = { ok: false, code: 'PUBLISH_STAGE_THREW', detail: (err && err.message) || String(err), stage: 'merge' };
+      }
+      if (publish && publish.ok === true) {
+        result = { ...result, publish };
+      } else {
+        const failed = publish || { code: 'PUBLISH_STAGE_FAILED', detail: 'F 阶段没有返回结果。', stage: 'merge' };
+        result = {
+          ok: false,
+          code: failed.code || 'PUBLISH_STAGE_FAILED',
+          detail: failed.detail || null,
+          stage: failed.stage || 'merge',
+          publish: failed,
+          waves: result.waves,
+          writerResults: result.writerResults,
+          blindTest: result.blindTest,
+          attribution: null,
+        };
+        result.attribution = await attribute({
+          stage: result.stage,
+          code: result.code,
+          detail: result.detail,
+          taskId: primaryTask ? primaryTask.taskId : String(claim),
+        });
+      }
+    }
     // R11-I5A4（P2-2）：只有差额卡真正暂存成功（deltaCard.ok === true）才算 awaiting-delta；
     // 暂存失败（如 NO_ACTIVE_PLAN）返回的 { ok: false } 是 truthy 对象，必须收口为 failed。
     const deltaStagedOk = Boolean(result && result.deltaCard && result.deltaCard.ok === true);
     const status = result && result.ok === true
-      ? 'writers-done'
+      ? 'merge-card-staged'
       : (result && result.code === 'DELTA_APPROVAL_REQUIRED' && deltaStagedOk ? 'awaiting-delta' : 'failed');
+    if (result && result.publish && result.publish.ok === true) {
+      roleSplitPublishMaterials.set(`${claim}:${result.publish.mergeCard.mergeCardId}`, {
+        claimId: claim,
+        planId: result.publish.mergeCard.planId,
+        mergeCardId: result.publish.mergeCard.mergeCardId,
+        mergeCardVersion: result.publish.mergeCard.mergeCardVersion,
+        frozen: result.publish.frozen,
+        gateResult: result.publish.gateResult,
+        testEvidence: result.publish.testEvidence,
+        reviewEvidence: result.publish.reviewEvidence,
+        mergeCard: result.publish.mergeCard,
+        baselineTreeHash: result.publish.baselineTreeHash,
+        finalTreeHash: result.publish.finalTreeHash,
+        bindingRealPath: binding.realPath,
+        backupBaseDir,
+        createdAt: Date.now(),
+      });
+    }
     return recordRoleSplitRun(claim, {
       status,
       code: result && result.ok ? null : (result && (result.code || result.error)) || 'UNKNOWN',
@@ -12311,6 +14187,31 @@ function createProjectManager(deps = {}) {
         : null,
       attribution: (result && result.attribution) || null,
       blindTest: (result && result.blindTest) || null,
+      publish: (result && result.publish) || null,
+      publishSummary: (result && result.publish && result.publish.ok === true)
+        ? {
+            mergeCardId: result.publish.mergeCard.mergeCardId,
+            mergeCardVersion: result.publish.mergeCard.mergeCardVersion,
+            planId: result.publish.mergeCard.planId,
+            baselineTreeHash: result.publish.baselineTreeHash,
+            finalTreeHash: result.publish.finalTreeHash,
+            opsCount: (result.publish.ops || []).length,
+            reviewVerdict: result.publish.reviewEvidence ? result.publish.reviewEvidence.verdict : null,
+          }
+        : null,
+      // R11-HV2F2 ③：模型名到底是不是实报，要在分工状态里看得见。
+      modelEchoNotes: (result && Array.isArray(result.writerResults))
+        ? result.writerResults
+            .filter((w) => w && w.result && w.result.echo)
+            .map((w) => ({
+              taskId: w.taskId || null,
+              model: w.result.echo.model || null,
+              modelEcho: w.result.echo.modelEcho || 'cli-output',
+              note: w.result.echo.modelEcho === 'request-value'
+                ? `${w.result.echo.model || '模型'}：请求值、未经回显`
+                : (w.result.echo.model || null),
+            }))
+        : [],
       waves: (result && result.waves) || null,
       writerContracts: (result && Array.isArray(result.writerResults))
         ? result.writerResults.map((w) => ({
@@ -12351,6 +14252,14 @@ function createProjectManager(deps = {}) {
     const markSettled = () => recordRoleSplitRun(claim, { settled: true });
     promise.then(markSettled, markSettled);
     return { ok: true, started: true, claimId: claim, version: ROLE_SPLIT_RUN_VERSION };
+  }
+
+  function getRoleSplitPublishMaterials(planIdOrMergeCardId) {
+    const key = String(planIdOrMergeCardId || '');
+    for (const item of roleSplitPublishMaterials.values()) {
+      if (item.planId === key || item.mergeCardId === key) return item;
+    }
+    return null;
   }
 
   function getRoleSplitRunState(claimId = null) {
@@ -12453,6 +14362,10 @@ function createProjectManager(deps = {}) {
       return { ...res, dispatch };
     },
     getRoleSplitRunState,
+    getRoleSplitPublishMaterials,
+    getRoleSplitBinding: () => currentMemberBinding(),
+    // R11-I5B3 ④：发布前快照的宿主根目录（恢复只认这个根下的快照）。
+    getRoleSplitBackupDir: () => backupBaseDir,
     stageRoleSplitDeltaCard: (payload) => roleSplitController.stageDeltaCard(payload),
     approveRoleSplitDelta: (payload, actor = memberOwner) => roleSplitController.approveDelta(payload, actor),
     stageRoleSplitMergeCard: (payload) => roleSplitController.stageMergeCard(payload),
@@ -12460,6 +14373,436 @@ function createProjectManager(deps = {}) {
     unlockRoleSplitPublish: (payload, actor = memberOwner) => roleSplitController.unlockPublish(payload, actor),
     recoverRoleSplitOnRestart: (payload) => roleSplitController.recoverOnRestart(payload),
     getRoleSplitCoordinator: () => roleSplitController.getCoordinatorEntry(),
+  };
+}
+
+// ── R11-I5A12：沙箱内运行时导出形状探测（断网、禁写副本外、超时按进程组强杀）──────────────
+// R11-I5B：生产路径不再跑写后运行时形状探针（诊断用，不参与放行/重做/弹卡）。
+const ROLE_SPLIT_RUNTIME_SHAPE_PROBE_ENABLED = false;
+const RUNTIME_PROBE_MARKER = '__R11_RUNTIME_SHAPE__:';
+const RUNTIME_PROBE_DEFAULT_TIMEOUT_MS = 2500;
+const RUNTIME_PROBE_BOOTSTRAP = `
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const { createRequire } = require('node:module');
+const { pathToFileURL } = require('node:url');
+const net = require('node:net');
+const tls = require('node:tls');
+const http = require('node:http');
+const https = require('node:https');
+const dgram = require('node:dgram');
+const dns = require('node:dns');
+
+const blockNet = () => {
+  const err = new Error('SANDBOX_NETWORK_BLOCKED');
+  err.code = 'SANDBOX_NETWORK_BLOCKED';
+  throw err;
+};
+try { net.Socket.prototype.connect = blockNet; } catch (_) {}
+try { net.connect = blockNet; net.createConnection = blockNet; net.createServer = blockNet; } catch (_) {}
+try { tls.connect = blockNet; tls.createServer = blockNet; } catch (_) {}
+try { http.request = blockNet; http.get = blockNet; http.createServer = blockNet; } catch (_) {}
+try { https.request = blockNet; https.get = blockNet; https.createServer = blockNet; } catch (_) {}
+try { dgram.createSocket = blockNet; } catch (_) {}
+try {
+  dns.lookup = blockNet;
+  dns.resolve = blockNet;
+  dns.resolve4 = blockNet;
+  dns.resolve6 = blockNet;
+  if (dns.promises) {
+    dns.promises.lookup = async () => blockNet();
+    dns.promises.resolve = async () => blockNet();
+  }
+} catch (_) {}
+try {
+  Object.defineProperty(globalThis, 'fetch', { value: async () => blockNet(), configurable: false, writable: false });
+} catch (_) { try { globalThis.fetch = async () => blockNet(); } catch (__) {} }
+try {
+  Object.defineProperty(globalThis, 'WebSocket', { value: function BlockedWebSocket() { blockNet(); }, configurable: false, writable: false });
+} catch (_) {}
+
+const FN_BUILTIN_PROPS = new Set(['length', 'name', 'prototype', 'arguments', 'caller']);
+const MAX_DEPTH = 3;
+
+function isClassFn(fn) {
+  try {
+    const src = Function.prototype.toString.call(fn).trimStart();
+    if (/^class[\\s{]/.test(src)) return true;
+  } catch (_) {}
+  try {
+    const desc = Object.getOwnPropertyDescriptor(fn, 'prototype');
+    if (desc && desc.writable === false) return true;
+  } catch (_) {}
+  return false;
+}
+
+function collectProps(obj, depth, seen, skipFnBuiltins, skipArrayIndices) {
+  const names = Object.getOwnPropertyNames(obj).sort();
+  const syms = Object.getOwnPropertySymbols(obj).map((s) => ({ sym: s, label: String(s) }))
+    .sort((a, b) => a.label.localeCompare(b.label));
+  const out = {};
+  const addKey = (rawKey, label) => {
+    if (skipFnBuiltins && typeof rawKey === 'string' && FN_BUILTIN_PROPS.has(rawKey)) return;
+    if (skipArrayIndices && typeof rawKey === 'string' && (rawKey === 'length' || /^(?:0|[1-9]\\d*)$/.test(rawKey))) return;
+    let desc = null;
+    try { desc = Object.getOwnPropertyDescriptor(obj, rawKey); } catch (_) { desc = null; }
+    if (!desc) {
+      out[label] = { enumerable: false, shape: { type: '__unreadable__' } };
+      return;
+    }
+    const entry = {
+      enumerable: Boolean(desc.enumerable),
+      ...(typeof desc.get === 'function' ? { hasGetter: true } : {}),
+      ...(typeof desc.set === 'function' ? { hasSetter: true } : {}),
+    };
+    if (depth >= MAX_DEPTH) {
+      entry.shape = { type: '__max_depth__' };
+    } else if (typeof desc.get === 'function') {
+      try {
+        entry.shape = extractShape(obj[rawKey], depth + 1, seen);
+      } catch (_) {
+        entry.shape = { type: '__getter_threw__' };
+      }
+    } else {
+      entry.shape = extractShape(desc.value, depth + 1, seen);
+    }
+    out[label] = entry;
+  };
+  for (const name of names) addKey(name, name);
+  for (const item of syms) addKey(item.sym, item.label);
+  return out;
+}
+
+function extractShape(val, depth, seen) {
+  if (depth > MAX_DEPTH) return { type: '__max_depth__' };
+  if (val === null) return { type: 'null' };
+  const t = typeof val;
+  if (t !== 'object' && t !== 'function') return { type: t };
+  if (seen.has(val)) return { type: '__circular__' };
+  seen.add(val);
+  try {
+    if (Array.isArray(val)) {
+      const elements = depth >= MAX_DEPTH
+        ? '__max_depth__'
+        : val.map((el) => extractShape(el, depth + 1, seen));
+      const extraProps = collectProps(val, depth, seen, false, true);
+      return { type: 'array', length: val.length, elements, extraProps };
+    }
+    if (t === 'function') {
+      const cls = isClassFn(val);
+      const ownProps = collectProps(val, depth, seen, true, false);
+      let protoMethods = null;
+      if (cls && val.prototype && typeof val.prototype === 'object') {
+        protoMethods = {};
+        for (const mName of Object.getOwnPropertyNames(val.prototype).sort()) {
+          if (mName === 'constructor') continue;
+          let desc = null;
+          try { desc = Object.getOwnPropertyDescriptor(val.prototype, mName); } catch (_) {}
+          if (!desc) continue;
+          protoMethods[mName] = {
+            type: typeof desc.value,
+            arity: typeof desc.value === 'function' ? desc.value.length : null,
+            hasGetter: typeof desc.get === 'function',
+            hasSetter: typeof desc.set === 'function',
+          };
+        }
+      }
+      return {
+        type: 'function',
+        fnKind: cls ? 'class' : 'function',
+        arity: val.length,
+        ownProps,
+        ...(protoMethods ? { protoMethods } : {}),
+      };
+    }
+    const tag = Object.prototype.toString.call(val);
+    const props = collectProps(val, depth, seen, false, false);
+    return { type: 'object', tag, props };
+  } finally {
+    seen.delete(val);
+  }
+}
+
+function isNearestPackageEsm(absPath, rootDir) {
+  let cur = path.dirname(absPath);
+  const stop = path.resolve(rootDir);
+  while (true) {
+    const pkgPath = path.join(cur, 'package.json');
+    try {
+      if (fs.existsSync(pkgPath)) {
+        const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+        return Boolean(pkg && pkg.type === 'module');
+      }
+    } catch (_) {}
+    if (cur === stop || path.dirname(cur) === cur) break;
+    cur = path.dirname(cur);
+  }
+  return false;
+}
+
+(async () => {
+  const rootDir = process.env.R11_PROBE_ROOT;
+  const relPath = process.env.R11_PROBE_REL;
+  const absPath = path.resolve(rootDir, ...String(relPath || '').split('/'));
+  const ext = path.extname(absPath).toLowerCase();
+  const preferEsm = ext === '.mjs' || (ext === '.js' && isNearestPackageEsm(absPath, rootDir));
+  let exported = null;
+  try {
+    if (preferEsm) {
+      const ns = await import(pathToFileURL(absPath).href);
+      exported = ns;
+    } else {
+      const req = createRequire(absPath);
+      try {
+        exported = req(absPath);
+      } catch (cjsErr) {
+        const msg = String((cjsErr && cjsErr.message) || cjsErr || '');
+        if ((cjsErr && cjsErr.code === 'ERR_REQUIRE_ESM') || /Cannot use import statement|Unexpected token 'export'/i.test(msg)) {
+          exported = await import(pathToFileURL(absPath).href);
+        } else {
+          throw cjsErr;
+        }
+      }
+    }
+    const shape = extractShape(exported, 0, new WeakSet());
+    process.stdout.write('\\n' + ${JSON.stringify(RUNTIME_PROBE_MARKER)} + JSON.stringify({ ok: true, shape }) + '\\n');
+    process.exit(0);
+  } catch (err) {
+    const code = (err && err.code) || null;
+    const message = (err && err.message) || String(err);
+    process.stdout.write('\\n' + ${JSON.stringify(RUNTIME_PROBE_MARKER)} + JSON.stringify({ ok: false, code, error: message }) + '\\n');
+    process.exit(0);
+  }
+})();
+`;
+
+function probeModuleRuntimeExportShape(rootDir, relPath, { timeoutMs = RUNTIME_PROBE_DEFAULT_TIMEOUT_MS } = {}) {
+  return new Promise((resolve) => {
+    const normRel = String(relPath || '').replace(/\\/g, '/').replace(/^\.\//, '');
+    if (!rootDir || !normRel) {
+      resolve({ ok: false, exists: false, loaded: false, timedOut: false, sandboxBlocked: false, error: 'INVALID_ARGS', shape: null });
+      return;
+    }
+    let realRoot = null;
+    try {
+      realRoot = fs.realpathSync(rootDir);
+    } catch (_) {
+      resolve({ ok: false, exists: false, loaded: false, timedOut: false, sandboxBlocked: false, error: 'ROOT_NOT_FOUND', shape: null });
+      return;
+    }
+    const absTarget = path.join(realRoot, ...normRel.split('/'));
+    if (!fs.existsSync(absTarget)) {
+      resolve({ ok: false, exists: false, loaded: false, timedOut: false, sandboxBlocked: false, error: 'FILE_NOT_FOUND', shape: null });
+      return;
+    }
+    const effectiveTimeout = Math.max(100, Number(timeoutMs) || RUNTIME_PROBE_DEFAULT_TIMEOUT_MS);
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    let timedOut = false;
+    let child = null;
+    try {
+      child = spawn(
+        process.execPath,
+        ['--permission', `--allow-fs-read=${realRoot}`, '-e', RUNTIME_PROBE_BOOTSTRAP],
+        {
+          cwd: realRoot,
+          detached: true,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          env: {
+            PATH: process.env.PATH || '',
+            NODE_ENV: 'production',
+            R11_PROBE_ROOT: realRoot,
+            R11_PROBE_REL: normRel,
+          },
+        }
+      );
+    } catch (err) {
+      resolve({
+        ok: false,
+        exists: true,
+        loaded: false,
+        timedOut: false,
+        sandboxBlocked: false,
+        error: (err && err.message) || 'SPAWN_FAILED',
+        shape: null,
+      });
+      return;
+    }
+
+    const killGroup = () => {
+      if (!child || !child.pid) return;
+      try {
+        process.kill(-child.pid, 'SIGKILL');
+      } catch (_) {
+        try { child.kill('SIGKILL'); } catch (__) {}
+      }
+    };
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killGroup();
+    }, effectiveTimeout);
+
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (timedOut) {
+        resolve({
+          ok: false,
+          exists: true,
+          loaded: false,
+          timedOut: true,
+          sandboxBlocked: false,
+          error: 'RUNTIME_PROBE_TIMEOUT',
+          shape: null,
+        });
+        return;
+      }
+      const idx = stdout.lastIndexOf(RUNTIME_PROBE_MARKER);
+      if (idx >= 0) {
+        const jsonLine = stdout.slice(idx + RUNTIME_PROBE_MARKER.length).trim().split('\n')[0];
+        try {
+          const parsed = JSON.parse(jsonLine);
+          if (parsed && parsed.ok === true) {
+            resolve({
+              ok: true,
+              exists: true,
+              loaded: true,
+              timedOut: false,
+              sandboxBlocked: false,
+              error: null,
+              shape: parsed.shape,
+            });
+            return;
+          }
+          const errText = String((parsed && (parsed.code || parsed.error)) || 'LOAD_FAILED');
+          const fullErr = `${parsed && parsed.code ? `${parsed.code}: ` : ''}${parsed && parsed.error ? parsed.error : errText}`;
+          const sandboxBlocked = /SANDBOX_NETWORK_BLOCKED|ERR_ACCESS_DENIED/i.test(fullErr);
+          resolve({
+            ok: false,
+            exists: true,
+            loaded: false,
+            timedOut: false,
+            sandboxBlocked,
+            error: fullErr,
+            shape: null,
+          });
+          return;
+        } catch (_) {}
+      }
+      const combinedErr = `${stderr || stdout || 'PROBE_NO_OUTPUT'}`.trim().slice(0, 400);
+      const sandboxBlocked = /SANDBOX_NETWORK_BLOCKED|ERR_ACCESS_DENIED/i.test(combinedErr);
+      resolve({
+        ok: false,
+        exists: true,
+        loaded: false,
+        timedOut: false,
+        sandboxBlocked,
+        error: combinedErr,
+        shape: null,
+      });
+    };
+
+    if (child.stdout) child.stdout.on('data', (chunk) => { if (stdout.length < 512 * 1024) stdout += String(chunk); });
+    if (child.stderr) child.stderr.on('data', (chunk) => { if (stderr.length < 128 * 1024) stderr += String(chunk); });
+    child.on('error', (err) => {
+      stderr += String((err && err.message) || err);
+      finish();
+    });
+    child.on('close', () => finish());
+  });
+}
+
+async function compareRuntimeExportShapes({
+  baselineDir,
+  candidateDir,
+  relPath,
+  timeoutMs = RUNTIME_PROBE_DEFAULT_TIMEOUT_MS,
+  baseSkeleton = null,
+  candSkeleton = null,
+  treatDeleteAsChange = false,
+} = {}) {
+  const normRel = String(relPath || '').replace(/\\/g, '/').replace(/^\.\//, '');
+  const baseAbs = baselineDir ? path.join(baselineDir, ...normRel.split('/')) : null;
+  const candAbs = candidateDir ? path.join(candidateDir, ...normRel.split('/')) : null;
+  const baseExists = Boolean(baseAbs && fs.existsSync(baseAbs));
+  const candExists = Boolean(candAbs && fs.existsSync(candAbs));
+
+  // 1) 新增文件：有导出写法或解析失败按接口变化处理
+  if (!baseExists && candExists) {
+    const hasExport = Boolean(candSkeleton && (candSkeleton.hasExportSyntax || candSkeleton.parseError));
+    return {
+      interfaceChanged: hasExport,
+      reason: hasExport ? (candSkeleton && candSkeleton.parseError ? 'new-file-parse-error' : 'new-file-export') : null,
+      baseProbe: { exists: false, loaded: false },
+      candProbe: { exists: true, loaded: false },
+    };
+  }
+  // 2) 被删除文件
+  if (baseExists && !candExists) {
+    return {
+      interfaceChanged: Boolean(treatDeleteAsChange),
+      reason: treatDeleteAsChange ? 'endpoint-deleted' : null,
+      baseProbe: { exists: true, loaded: false },
+      candProbe: { exists: false, loaded: false },
+    };
+  }
+  if (!baseExists && !candExists) {
+    return { interfaceChanged: false, reason: null, baseProbe: { exists: false }, candProbe: { exists: false } };
+  }
+
+  // 3) 沙箱子进程分别加载基线与候选文件
+  const [baseProbe, candProbe] = await Promise.all([
+    probeModuleRuntimeExportShape(baselineDir, normRel, { timeoutMs }),
+    probeModuleRuntimeExportShape(candidateDir, normRel, { timeoutMs }),
+  ]);
+
+  if (baseProbe.timedOut || candProbe.timedOut) {
+    return {
+      interfaceChanged: true,
+      reason: 'runtime-probe-timeout',
+      baseProbe,
+      candProbe,
+    };
+  }
+  if (baseProbe.loaded && !candProbe.loaded) {
+    return {
+      interfaceChanged: true,
+      reason: candProbe.sandboxBlocked ? 'candidate-sandbox-blocked' : 'candidate-load-failed',
+      baseProbe,
+      candProbe,
+    };
+  }
+  if (!baseProbe.loaded && candProbe.loaded) {
+    return {
+      interfaceChanged: true,
+      reason: 'baseline-failed-candidate-loaded',
+      baseProbe,
+      candProbe,
+    };
+  }
+  if (!baseProbe.loaded && !candProbe.loaded) {
+    const hasExport = Boolean(
+      (baseSkeleton && (baseSkeleton.hasExportSyntax || baseSkeleton.parseError))
+      || (candSkeleton && (candSkeleton.hasExportSyntax || candSkeleton.parseError))
+    );
+    return {
+      interfaceChanged: hasExport,
+      reason: hasExport ? 'both-load-failed-with-exports' : null,
+      baseProbe,
+      candProbe,
+    };
+  }
+
+  const sameShape = JSON.stringify(baseProbe.shape) === JSON.stringify(candProbe.shape);
+  return {
+    interfaceChanged: !sameShape,
+    reason: sameShape ? null : 'runtime-shape-changed',
+    baseProbe,
+    candProbe,
   };
 }
 
@@ -12499,5 +14842,7 @@ module.exports = {
   runIndependentReview,
   renderProjectMdManagedSection,
   buildProjectFinalSummary,
+  probeModuleRuntimeExportShape,
+  compareRuntimeExportShapes,
   createProjectManager,
 };

@@ -381,6 +381,21 @@ function getDshAvailability({
   });
 }
 
+// R11-HV2F2 ④：headless 预设把本地凭据插件（dsh-credentials-local）和账号插件都禁用了，
+// 只从环境变量 DEEPSEEK_API_KEY 取模型凭据（见 `dsh --profile headless --dump-config`）。
+// 拿不到就如实拒绝登记——不许先把工位派出去再失败。
+function dshCredentialStatus({ env = process.env } = {}) {
+  const key = env && typeof env.DEEPSEEK_API_KEY === 'string' ? env.DEEPSEEK_API_KEY.trim() : '';
+  if (key) return { ok: true, source: 'DEEPSEEK_API_KEY' };
+  return {
+    ok: false,
+    code: 'DSH_CREDENTIAL_MISSING',
+    reason: 'MISSING_CREDENTIAL',
+    detail: 'dsh headless 只认环境变量 DEEPSEEK_API_KEY（该预设禁用了本地凭据与账号插件），当前没有，'
+      + '模型调用会以 MISSING_CREDENTIAL 退出。老板要做的：启动应用前设置 DEEPSEEK_API_KEY（或改用桌面端登录的 profile），再重启应用。',
+  };
+}
+
 module.exports = {
   ID,
   LABEL,
@@ -394,4 +409,5 @@ module.exports = {
   inspectBinaryCandidate,
   findDshBinary,
   getDshAvailability,
+  dshCredentialStatus,
 };

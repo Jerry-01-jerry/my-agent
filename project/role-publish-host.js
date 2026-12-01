@@ -471,7 +471,11 @@ async function executeProductionPublish({
             detail: '发布后真实目录整树扫描不完整，保持 applying 等待对账。',
           };
         }
-        const actualFinalTreeHash = candidateGate.computeCandidateTreeHash(postWalk);
+        // R11-HV2F2 ⑤：PROJECT.md 由负责人/宿主自己维护，发布既不写它也不该把它算进最终树；
+        // 合并卡、闸门、快照三处都已经排除它，这里同样排除，否则每次都会误报整树不符。
+        const postFiles = new Map(postWalk.files);
+        postFiles.delete('PROJECT.md');
+        const actualFinalTreeHash = candidateGate.computeCandidateTreeHash({ ...postWalk, files: postFiles });
         if (actualFinalTreeHash !== mergeCard.finalTreeHash) {
           return {
             ok: false,

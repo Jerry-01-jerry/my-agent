@@ -245,7 +245,7 @@ function createExecutionEchoInvoker({ registry, invoke, adapterId = null, requir
     const meta = isPlainRecord(raw.meta) ? raw.meta : null;
     if (!meta) {
       // 没有传输元数据就没有回显凭证：严格模式下这条调用不算证据。
-      return fail('UNKNOWN_VENDOR', '适配器没有返回宿主可读的传输元数据，拿不到回显凭证。', {
+      return fail('UNKNOWN_VENDOR', '适配器没有返回宿主可读的传输元数据，拿不到回显凭证。[' + JSON.stringify(Object.keys(raw || {})) + ']', {
         reason: 'ECHO_TRANSPORT_MISSING',
         callId: call.callId,
       });
@@ -267,6 +267,9 @@ function createExecutionEchoInvoker({ registry, invoke, adapterId = null, requir
       ok: true,
       callId: call.callId,
       response: raw.response === undefined ? null : raw.response,
+      // R11-HV2F2 ③：宿主自己读到的传输元数据要跟着结果回去，否则「请求值、未经回显」
+      // 这类标记一出适配器就丢，分工状态与合并卡上永远看不到。
+      meta: { ...meta },
       transport: recorded.transport,
       transportFingerprint: recorded.transportFingerprint,
       callsUsed,
@@ -319,12 +322,16 @@ async function executeRoleSplitRun({
   freeze = null,
   release = null,
   onEvent = () => {},
+  // R11-I5A8 ③：每波启动写手前检查剩余工作额度，为零或不够本波任务数即停在补额卡、本波写手零调用。
+  beforeWave = null,
   // R11-I5A ③：每波结束（含单任务波）宿主用写后真实树复算 C1 新边的钩子。
   afterWave = null,
   // R11-I5A ④：冻结复算 C2 之后的 D 私有盲测。
   blindTest = null,
   // R11-I5A ③：检出新边时把差额卡暂存下来（返回 deltaCardId），再停下等老板。
   stageConflict = null,
+  // R11-I5B2 ⑤：由批准契约推出来的任务依赖（只用于排波，不改任务对象本身）。
+  taskDependencies = null,
 } = {}) {
   const events = [];
   const emit = (event) => {
@@ -356,8 +363,18 @@ async function executeRoleSplitRun({
   // 2) 排波：互斥任务不进同一波，同波只跑互不冲突的任务。
   let plannedWaves = waves;
   if (!plannedWaves) {
+    // R11-I5B2 ⑤：依赖顺序只用于「排波」，不改任务本身；回填时换回原对象，
+    // 好让后面的复算/差额判定仍按原任务的写集与验收口算（红线期望不动）。
+    const depMap = new Map();
+    for (const item of (Array.isArray(taskDependencies) ? taskDependencies : [])) {
+      if (item && item.taskId && Array.isArray(item.dependsOn)) depMap.set(item.taskId, item.dependsOn);
+    }
+    const planTasks = tasks.map((t) => (t && t.taskId && depMap.has(t.taskId)
+      ? { ...t, dependsOn: [...new Set([...(Array.isArray(t.dependsOn) ? t.dependsOn : []), ...depMap.get(t.taskId)])] }
+      : t));
+    const taskById = new Map(tasks.filter((t) => t && t.taskId).map((t) => [t.taskId, t]));
     const planned = planExecutionWaves({
-      tasks,
+      tasks: planTasks,
       dependencyGraph,
       candidateGraph,
       beforeContracts,
@@ -365,7 +382,9 @@ async function executeRoleSplitRun({
       maxConcurrent,
     });
     if (!planned.ok) return { ...planned, stage: 'plan', started: true, events };
-    plannedWaves = planned.waves;
+    plannedWaves = planned.waves.map((wave) => (Array.isArray(wave)
+      ? wave.map((t) => (t && t.taskId && taskById.has(t.taskId) ? taskById.get(t.taskId) : t))
+      : wave));
   }
   if (!Array.isArray(plannedWaves) || plannedWaves.length === 0) {
     return fail('EMPTY_TASKS', '没有可执行的波次。', { stage: 'plan', started: true, events });
@@ -378,6 +397,44 @@ async function executeRoleSplitRun({
     const wave = plannedWaves[waveIndex];
     const waveTasks = wave.filter((task) => task && task.taskId);
     if (waveTasks.length === 0) continue;
+    // R11-I5A8 ③：每波启动写手前先查剩余工作额度，为零或不够本波任务数就停在补额卡、本波写手零调用。
+    if (typeof beforeWave === 'function') {
+      const preCheck = await beforeWave({
+        waveIndex,
+        stage: 'pre-wave',
+        tasks: waveTasks,
+      });
+      if (preCheck && preCheck.ok === false) {
+        let deltaCard = preCheck.deltaCard || null;
+        if (!deltaCard && preCheck.needsDeltaApproval && typeof stageConflict === 'function') {
+          try {
+            deltaCard = await stageConflict({
+              waveIndex,
+              conflicts: preCheck.conflicts || [],
+              serialOrder: preCheck.serialOrder || waveTasks.map((t) => ({ taskId: t.taskId })),
+              delta: preCheck.delta || null,
+              actualPaths: [],
+            });
+          } catch (err) {
+            deltaCard = { ok: false, detail: (err && err.message) || String(err) };
+          }
+        }
+        emit({ type: 'pre-wave-blocked', waveIndex, code: preCheck.code || 'DELTA_APPROVAL_REQUIRED' });
+        return {
+          ok: false,
+          code: preCheck.code || (preCheck.needsDeltaApproval ? 'DELTA_APPROVAL_REQUIRED' : 'BUDGET_EXHAUSTED'),
+          error: preCheck.code || (preCheck.needsDeltaApproval ? 'DELTA_APPROVAL_REQUIRED' : 'BUDGET_EXHAUSTED'),
+          detail: preCheck.detail || '波前剩余工作额度不足，本波写手零调用并停在补额卡。',
+          stage: 'pre-wave',
+          started: true,
+          waveIndex,
+          delta: preCheck.delta || null,
+          deltaCard: deltaCard || null,
+          writerResults,
+          events,
+        };
+      }
+    }
     emit({ type: 'wave-start', waveIndex, taskIds: waveTasks.map((t) => t.taskId) });
 
     const settled = await Promise.all(waveTasks.map(async (task) => {
@@ -405,7 +462,12 @@ async function executeRoleSplitRun({
     }));
 
     const failed = settled.filter((item) => item.ok !== true);
-    writerResults.push(...settled);
+    // R11-I5A12：若某任务被自动重做，用最新一轮结果覆盖同 taskId 的旧记录，确保下游冻结与盲测看到最新产物。
+    for (const item of settled) {
+      const prevIdx = writerResults.findIndex((r) => r && r.taskId === item.taskId);
+      if (prevIdx >= 0) writerResults[prevIdx] = item;
+      else writerResults.push(item);
+    }
     if (failed.length > 0) {
       emit({ type: 'wave-failed', waveIndex, failed: failed.map((f) => f.taskId) });
       // 写手失败的具体码（WRITE_NOT_APPROVED / TESTER_CHANNEL_MISSING / SCOPE_VIOLATION …）必须
@@ -427,8 +489,10 @@ async function executeRoleSplitRun({
       };
     }
 
-    // 4) R11-I5A ③：每一波（**含单任务波**）都按写手写后的真实文件复算新边。
-    //    过去这里只对多任务波做，单任务波直接跳过，等于单任务波从不复算。
+    // 4) R11-I5A ③ + R11-I5A12：每一波（含单任务波）都按写手写后的真实文件复算。
+    //    协调类差额（接口变化 / 新增内部依赖边）由宿主 afterWave 决定：无下游引用则放行，
+    //    有下游引用则把受影响任务作为串行重做波插入后续队列（每任务最多 1 次，重做前必过 beforeWave 预算闸门）；
+    //    红线或再次对不齐/超预算则停下弹差额卡。
     const waveActualPaths = settled.flatMap((item) => {
       const actual = item && item.result && item.result.actualPaths;
       return Array.isArray(actual) ? actual : [];
@@ -447,7 +511,10 @@ async function executeRoleSplitRun({
         candidateActualPaths: waveActualPaths.length > 0 ? waveActualPaths : candidateActualPaths,
         candidateExtraCalls,
       });
-      if (edges.ok && typeof afterWave === 'function') {
+      // R11-I5B ③：协调类差额（接口变化 / 新增内部依赖边）不在这里拍板，交给宿主 afterWave
+      // 决定「放行 / 串行重做 / 差额卡」；红线类差额（批准外路径、外部依赖、预算）still 直接停。
+      const coordinationClass = edges.ok !== true && edges.needsDeltaCard === true && edges.needsDeltaApproval !== true;
+      if ((edges.ok || coordinationClass) && typeof afterWave === 'function') {
         const hostCheck = await afterWave({
           waveIndex,
           stage: 'freeze-conflict',
@@ -455,7 +522,22 @@ async function executeRoleSplitRun({
           results: settled,
           actualPaths: waveActualPaths,
         });
-        if (!hostCheck || hostCheck.ok !== true) {
+        if (hostCheck && hostCheck.ok === true && Array.isArray(hostCheck.autoRedoTasks) && hostCheck.autoRedoTasks.length > 0) {
+          const redoIds = new Set(hostCheck.autoRedoTasks.map((t) => t && t.taskId).filter(Boolean));
+          for (let futureIdx = waveIndex + 1; futureIdx < plannedWaves.length; futureIdx += 1) {
+            plannedWaves[futureIdx] = (plannedWaves[futureIdx] || []).filter((t) => t && !redoIds.has(t.taskId));
+          }
+          const serialRedoWaves = hostCheck.autoRedoTasks
+            .filter((t) => t && t.taskId)
+            .map((t) => [t]);
+          plannedWaves.splice(waveIndex + 1, 0, ...serialRedoWaves);
+          emit({
+            type: 'auto-redo-scheduled',
+            waveIndex,
+            taskIds: hostCheck.autoRedoTasks.map((t) => t.taskId),
+            reason: hostCheck.reason || 'coordination-redo',
+          });
+        } else if (!hostCheck || hostCheck.ok !== true) {
           const failedWave = hostCheck || {};
           let deltaCard = null;
           if (failedWave.needsDeltaApproval && typeof stageConflict === 'function') {
@@ -466,6 +548,7 @@ async function executeRoleSplitRun({
                 serialOrder: failedWave.serialOrder || [],
                 delta: failedWave.delta || null,
                 actualPaths: waveActualPaths,
+                reason: failedWave.reason || null,
               });
             } catch (err) {
               deltaCard = { ok: false, detail: (err && err.message) || String(err) };
@@ -491,7 +574,7 @@ async function executeRoleSplitRun({
           };
         }
       }
-      if (!edges.ok) {
+      if (!edges.ok && !(coordinationClass && typeof afterWave === 'function')) {
         let deltaCard = null;
         if (edges.needsDeltaApproval && typeof stageConflict === 'function') {
           try {
@@ -641,10 +724,201 @@ async function executeRoleSplitRun({
   };
 }
 
+
+/**
+ * R11-I5B ①：合成冻结树的扫描/散列/操作清单。口径与发布侧完全一致——
+ * 树散列用「rel\\0size\\0sha\\n」排序后 sha256（launcher.verifyFrozenStaging 与
+ * candidateGate.computeCandidateTreeHashFromEntries 都是这一套），否则合并卡上的
+ * finalTreeHash 到锁内复验必然对不上。
+ */
+function scanTreeFiles(root, { ignoreDirs = DEFAULT_DIFF_IGNORE_DIRS, skipHostMeta = true } = {}) {
+  if (typeof root !== 'string' || !root) return fail('TREE_SCAN_INVALID', '扫描需要目录绝对路径。');
+  const ignore = new Set(ignoreDirs || []);
+  const files = [];
+  const walk = (absolute, rel) => {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(absolute, { withFileTypes: true });
+    } catch (err) {
+      throw Object.assign(new Error(`目录不可读：${(err && err.message) || String(err)}`), { code: 'TREE_DIFF_UNREADABLE' });
+    }
+    for (const entry of entries) {
+      if (ignore.has(entry.name)) continue;
+      const childAbs = path.join(absolute, entry.name);
+      const childRel = rel ? `${rel}/${entry.name}` : entry.name;
+      if (entry.isSymbolicLink()) {
+        throw Object.assign(new Error(`目录里出现符号链接：${childRel}`), { code: 'TREE_DIFF_INVALID' });
+      }
+      if (entry.isDirectory()) {
+        walk(childAbs, childRel);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      if (skipHostMeta && (entry.name === '.DS_Store' || entry.name === 'project.md')) continue;
+      const buf = fs.readFileSync(childAbs);
+      files.push({ relPath: childRel, size: buf.length, sha256: crypto.createHash('sha256').update(buf).digest('hex') });
+    }
+  };
+  try {
+    walk(root, '');
+  } catch (err) {
+    return fail(err.code || 'TREE_SCAN_FAILED', (err && err.message) || String(err));
+  }
+  files.sort((a, b) => (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0));
+  return { ok: true, files };
+}
+
+function treeHashFromFiles(files = []) {
+  return crypto.createHash('sha256')
+    .update(files.map((f) => `${f.relPath}\0${Number(f.size) || 0}\0${f.sha256}\n`).join(''))
+    .digest('hex');
+}
+
+function entriesFromFiles(files = []) {
+  const entries = {};
+  for (const f of files) entries[f.relPath] = { size: Number(f.size) || 0, sha256: f.sha256 };
+  return entries;
+}
+
+/**
+ * 发布操作清单：只按「基线文件 → 合成树文件」的真实差异算，写手自报的 ops 不参与。
+ */
+function planPublishOps(baselineEntries = {}, finalFiles = []) {
+  const base = baselineEntries instanceof Map ? baselineEntries : new Map(Object.entries(baselineEntries || {}));
+  const finalMap = new Map((Array.isArray(finalFiles) ? finalFiles : []).map((f) => [f.relPath, f]));
+  const ops = [];
+  for (const [rel, meta] of finalMap) {
+    const before = base.get(rel);
+    if (!before) {
+      ops.push({ type: 'write', path: rel, operation: 'add', sha256: meta.sha256, size: meta.size });
+      continue;
+    }
+    const beforeHash = before.sha256 || before.hash || null;
+    if (beforeHash !== meta.sha256) {
+      ops.push({ type: 'write', path: rel, operation: 'modify', sha256: meta.sha256, size: meta.size, previousSha256: beforeHash });
+    }
+  }
+  for (const [rel] of base) {
+    if (!finalMap.has(rel)) ops.push({ type: 'delete', path: rel, operation: 'delete' });
+  }
+  ops.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  return { ok: true, ops };
+}
+
+/**
+ * 合成冻结树：基线（真实项目目录的只读拷贝）叠加每个写手的真实差异。
+ * 只复制差异文件，不整树覆盖——写手沙盒里的旧文件不能把别人已落地的改动盖回去。
+ */
+function composeMergeTree({ baselineDir, sources = [], targetDir, ignoreDirs = DEFAULT_DIFF_IGNORE_DIRS } = {}) {
+  if (typeof baselineDir !== 'string' || !baselineDir || typeof targetDir !== 'string' || !targetDir) {
+    return fail('MERGE_TREE_INVALID', '合成冻结树需要基线目录与目标目录。');
+  }
+  const copied = [];
+  const removed = [];
+  try {
+    fs.rmSync(targetDir, { recursive: true, force: true });
+    fs.mkdirSync(targetDir, { recursive: true, mode: 0o700 });
+    fs.cpSync(baselineDir, targetDir, {
+      recursive: true,
+      dereference: false,
+      filter: (src) => {
+        const base = path.basename(src);
+        return !ignoreDirs.includes(base);
+      },
+    });
+  } catch (err) {
+    return fail('MERGE_TREE_FAILED', `复制基线失败：${(err && err.message) || String(err)}`);
+  }
+  for (const source of Array.isArray(sources) ? sources : []) {
+    const dir = source && source.dir;
+    if (typeof dir !== 'string' || !dir) continue;
+    const changed = []
+      .concat(Array.isArray(source.added) ? source.added : [])
+      .concat(Array.isArray(source.modified) ? source.modified : []);
+    const deleted = Array.isArray(source.deleted) ? source.deleted : [];
+    for (const raw of changed) {
+      const rel = String(raw).replace(/\\/g, '/').replace(/^\.\//, '');
+      const from = path.join(dir, ...rel.split('/'));
+      const to = path.join(targetDir, ...rel.split('/'));
+      try {
+        fs.mkdirSync(path.dirname(to), { recursive: true, mode: 0o700 });
+        fs.copyFileSync(from, to);
+        copied.push(rel);
+      } catch (err) {
+        return fail('MERGE_TREE_FAILED', `复制候选文件失败：${rel}（${(err && err.message) || String(err)}）`, { path: rel });
+      }
+    }
+    for (const raw of deleted) {
+      const rel = String(raw).replace(/\\/g, '/').replace(/^\.\//, '');
+      const to = path.join(targetDir, ...rel.split('/'));
+      try {
+        fs.rmSync(to, { force: true });
+        removed.push(rel);
+      } catch (err) {
+        return fail('MERGE_TREE_FAILED', `删除候选文件失败：${rel}（${(err && err.message) || String(err)}）`, { path: rel });
+      }
+    }
+  }
+  return { ok: true, copied: copied.sort(), removed: removed.sort() };
+}
+
+/** 冻结暂存：文件 0400、目录 0500（发布侧 verifyFrozenStaging 的硬要求）。 */
+function sealFrozenTree(root) {
+  const chmodFiles = (absolute, rel) => {
+    const entries = fs.readdirSync(absolute, { withFileTypes: true });
+    for (const entry of entries) {
+      const childAbs = path.join(absolute, entry.name);
+      const childRel = rel ? `${rel}/${entry.name}` : entry.name;
+      if (entry.isSymbolicLink()) throw Object.assign(new Error(`冻结树里出现符号链接：${childRel}`), { code: 'TREE_DIFF_INVALID' });
+      if (entry.isDirectory()) {
+        // 目录也封成 0500：宿主发布前的 verifyFrozenStaging 认这个口径（否则 STAGING_ROOT_TAMPERED）。
+        // 清理前用 unsealTree 放开即可，不能为了好清理把冻结语义放松。
+        chmodFiles(childAbs, childRel);
+        fs.chmodSync(childAbs, 0o500);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      fs.chmodSync(childAbs, 0o400);
+    }
+  };
+  try {
+    chmodFiles(root, '');
+    fs.chmodSync(root, 0o500);
+  } catch (err) {
+    return fail(err.code || 'FREEZE_SEAL_FAILED', (err && err.message) || String(err));
+  }
+  return { ok: true };
+}
+
+/** 解封（拷贝到执行副本前必须能读；0500/0400 目录自身可读但不可写）。 */
+function unsealTree(root) {
+  const walk = (absolute) => {
+    fs.chmodSync(absolute, 0o700);
+    for (const entry of fs.readdirSync(absolute, { withFileTypes: true })) {
+      const childAbs = path.join(absolute, entry.name);
+      if (entry.isDirectory()) walk(childAbs);
+      else if (entry.isFile()) fs.chmodSync(childAbs, 0o600);
+    }
+  };
+  try {
+    walk(root);
+  } catch (err) {
+    return fail('FREEZE_UNSEAL_FAILED', (err && err.message) || String(err));
+  }
+  return { ok: true };
+}
+
 module.exports = {
   ROLE_EXECUTION_VERSION,
   diffTrees,
   assertWriterScope,
+  scanTreeFiles,
+  treeHashFromFiles,
+  entriesFromFiles,
+  planPublishOps,
+  composeMergeTree,
+  sealFrozenTree,
+  unsealTree,
   hostExpectedSteps,
   createExecutionEchoInvoker,
   runRoleSplitExecution,

@@ -565,7 +565,7 @@ function runSingleStep({
       settled = true;
       clearTimeout(timer);
       if (signal) signal.removeEventListener('abort', onAbort);
-      resolve({
+      const stepResult = {
         command: step.raw,
         executable: resolvedBin,
         argv: step.argv,
@@ -573,7 +573,12 @@ function runSingleStep({
         stdout: truncateAndSanitizeOutput(stdout),
         stderr: truncateAndSanitizeOutput(stderr),
         ...payload,
-      });
+      };
+      // R11-I5BF2：脱敏前的 TAP 原文只放在不可枚举属性里，只在内存里给宿主核对用例名；
+      // 不进日志/卡面（JSON.stringify 看不到不可枚举属性），也不落盘。
+      Object.defineProperty(stepResult, 'rawStdout', { value: stdout, enumerable: false, configurable: true });
+      Object.defineProperty(stepResult, 'rawStderr', { value: stderr, enumerable: false, configurable: true });
+      resolve(stepResult);
     };
 
     const timer = setTimeout(async () => {
@@ -728,18 +733,26 @@ async function runProjectTests(
       }
     }
 
-    // 复核原项目清单哈希：确认测试期间真实项目未被外部修改
-    const postListed = enumerateProjectFiles(binding, { includeProjectMd: false });
-    let postTreeHash = copy.treeHash;
-    if (postListed.ok) {
+    // R11-I5B ①：后置树哈希取自执行副本——测试真正跑在 copyDir 上，
+    // 发布树散列必须以这份副本为准，不能拿来源绑定重算（来源绑定可能被外部改动，
+    // 那属于「测试期间真实项目被改」，要单独判，不能顶替执行副本的后置树）。
+    const execPost = enumerateExecutionCopy(copy.copyDir);
+    const postTreeHash = execPost.ok ? execPost.treeHash : copy.treeHash;
+    const execTreeChanged = !execPost.ok || postTreeHash !== copy.treeHash;
+
+    // 同时证明测试没改真实项目：来源绑定哈希必须仍等于执行副本的起始树。
+    const sourceListed = enumerateProjectFiles(binding, { includeProjectMd: false });
+    let sourceTreeHash = copy.treeHash;
+    if (sourceListed.ok) {
       const postEntries = {};
-      for (const f of postListed.files) {
+      for (const f of sourceListed.files) {
         const r = readSafeFile(binding, f.relPath, { maxBytes: 10 * 1024 * 1024, allowProjectMd: false, encoding: null });
         if (r.ok) postEntries[f.relPath] = { mode: r.mode, sha256: r.sha256 };
       }
-      postTreeHash = computeTreeHash(postEntries);
+      sourceTreeHash = computeTreeHash(postEntries);
     }
-    const treeChangedDuringTest = postTreeHash !== copy.treeHash;
+    const sourceChangedDuringTest = sourceTreeHash !== copy.treeHash;
+    const treeChangedDuringTest = execTreeChanged || sourceChangedDuringTest;
     if (treeChangedDuringTest) allPassed = false;
 
     const lastStep = stepResults[stepResults.length - 1] || null;
@@ -757,12 +770,58 @@ async function runProjectTests(
       missingDepsWarning: copy.missingDepsWarning,
       treeHash: copy.treeHash,
       postTreeHash,
+      sourceTreeHash,
+      execTreeChanged,
+      sourceChangedDuringTest,
       treeChangedDuringTest,
       steps: stepResults,
     };
   } finally {
     try { fs.rmSync(copy.tempRootReal, { recursive: true, force: true }); } catch (_) {}
   }
+}
+
+
+/**
+ * R11-I5B ①：执行副本（copyDir）的树散列。忽略宿主元数据与忽略目录，
+ * 与 computeTreeHash/快照口径一致；副本里出现符号链接直接判不通过。
+ */
+const EXEC_COPY_IGNORED_DIRS = new Set(['.git', 'node_modules', '.my-agent']);
+
+function enumerateExecutionCopy(dir) {
+  const entries = {};
+  let bad = null;
+  const walk = (absolute, rel) => {
+    if (bad) return;
+    let list = [];
+    try {
+      list = fs.readdirSync(absolute, { withFileTypes: true });
+    } catch (err) {
+      bad = `EXEC_COPY_UNREADABLE:${(err && err.message) || String(err)}`;
+      return;
+    }
+    list.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const ent of list) {
+      const name = ent.name;
+      const childRel = rel ? `${rel}/${name}` : name;
+      if (EXEC_COPY_IGNORED_DIRS.has(name)) continue;
+      const abs = path.join(absolute, name);
+      if (ent.isSymbolicLink()) { bad = `EXEC_COPY_SYMLINK:${childRel}`; return; }
+      if (ent.isDirectory()) { walk(abs, childRel); continue; }
+      if (!ent.isFile()) continue;
+      try {
+        const buf = fs.readFileSync(abs);
+        const st = fs.statSync(abs);
+        entries[childRel] = { mode: st.mode & 0o777, sha256: crypto.createHash('sha256').update(buf).digest('hex') };
+      } catch (err) {
+        bad = `EXEC_COPY_UNREADABLE:${childRel}`;
+        return;
+      }
+    }
+  };
+  walk(dir, '');
+  if (bad) return { ok: false, error: bad };
+  return { ok: true, treeHash: computeTreeHash(entries) };
 }
 
 // ---------------------------------------------------------------- 测试证据判定
