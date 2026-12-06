@@ -27,7 +27,34 @@ const {
   DEFAULT_MODEL: ZHIPU_DEFAULT_MODEL,
   DEFAULT_FAMILY: ZHIPU_DEFAULT_FAMILY,
 } = require('../providers/zhipu');
+const { DEFAULT_MODEL: DEEPSEEK_DEFAULT_MODEL } = require('../providers/deepseek');
+const { DEFAULT_MODEL: KIMI_DEFAULT_MODEL } = require('../providers/kimi');
 const { DEFAULT_MODEL: DOUBAO_DEFAULT_MODEL } = require('../providers/doubao');
+const { DEFAULT_MODEL: GEMINI_DEFAULT_MODEL } = require('../providers/gemini');
+const {
+  resolveDefaultMcpConfigPath,
+  loadMcpConfig,
+  listMcpServers,
+  addMcpServer,
+  removeMcpServer,
+  toggleMcpServer,
+  createMcpToolSession,
+  testMcpServer,
+} = require('./mcp-client');
+let toolboxIndex = null;
+try { toolboxIndex = require('../toolbox'); } catch (_) { toolboxIndex = null; }
+const TOOLBOX_TOOL_DEFS = (toolboxIndex && toolboxIndex.TOOLBOX_TOOL_DEFS) || Object.freeze([]);
+const TOOLBOX_TASK_CAPABILITIES = (toolboxIndex && toolboxIndex.TOOLBOX_TASK_CAPABILITIES) || Object.freeze([]);
+const {
+  createApiRoleSplitAdapter,
+  createApiWriterExecutor,
+  checkApiWriterEligibility,
+  parseApiTestSubmission,
+  createWebTools,
+  WEB_TOOL_DEFS,
+  selectEditStyleForModel,
+  compactConversationMessages,
+} = require('./api-writer');
 const { inferVendorFromModel } = require('./cli-review-common');
 const { createKiroReviewer, DEFAULT_MODEL: KIRO_DEFAULT_MODEL } = require('./kiro');
 const { createAutoClawReviewer, DEFAULT_MODEL: AUTOCLAW_DEFAULT_MODEL } = require('./autoclaw');
@@ -126,37 +153,41 @@ const WORKER_CATALOG = {
     id: 'deepseek',
     label: 'DeepSeek',
     family: 'deepseek',
-    kind: 'text',
+    kind: 'builtin_api_writer',
     model: 'deepseek-v4-pro',
     quotaSource: 'DeepSeek API 按量',
-    capabilities: ['text', 'review'],
+    capabilities: ['projectRead', 'projectWrite', 'text', 'review'],
+    writerEngine: 'builtin-api',
   },
   kimi: {
     id: 'kimi',
     label: 'Kimi',
     family: 'kimi',
-    kind: 'text',
+    kind: 'builtin_api_writer',
     model: 'kimi-k3.1-pro',
     quotaSource: 'Kimi API 按量',
-    capabilities: ['text', 'review', 'longDocument'],
+    capabilities: ['projectRead', 'projectWrite', 'text', 'review', 'longDocument'],
+    writerEngine: 'builtin-api',
   },
   gemini: {
     id: 'gemini',
     label: 'Gemini',
     family: 'gemini',
-    kind: 'text',
-    model: 'gemini',
+    kind: 'builtin_api_writer',
+    model: GEMINI_DEFAULT_MODEL,
     quotaSource: 'Gemini API',
-    capabilities: ['text', 'publicWeb'],
+    capabilities: ['projectRead', 'projectWrite', 'text', 'publicWeb'],
+    writerEngine: 'builtin-api',
   },
   doubao: {
     id: 'doubao',
     label: '豆包',
     family: 'doubao',
-    kind: 'text',
-    model: 'doubao',
+    kind: 'builtin_api_writer',
+    model: DOUBAO_DEFAULT_MODEL,
     quotaSource: '豆包 API',
-    capabilities: ['text'],
+    capabilities: ['projectRead', 'projectWrite', 'text', 'review'],
+    writerEngine: 'builtin-api',
   },
 };
 
@@ -316,7 +347,7 @@ function listMemberModelDescriptors({ includeMultiModels = false, experimentalQo
       memberId: 'doubao',
       label: WORKER_CATALOG.doubao.label,
       model: DOUBAO_DEFAULT_MODEL,
-      capabilities: ['text', 'review'],
+      capabilities: WORKER_CATALOG.doubao.capabilities,
       supportedStrengths: ['default'],
       defaultStrength: 'default',
       billingMode: 'per_token',
@@ -380,7 +411,7 @@ function listMemberModelDescriptors({ includeMultiModels = false, experimentalQo
         memberId: 'deepseek',
         label: 'DeepSeek Flash',
         model: 'deepseek-flash',
-        capabilities: ['text', 'review'],
+        capabilities: ['projectRead', 'projectWrite', 'text', 'review'],
         supportedStrengths: ['low', 'medium', 'high'],
         defaultStrength: 'low',
         billingMode: 'per_token',
@@ -450,6 +481,30 @@ function listMemberModelDescriptors({ includeMultiModels = false, experimentalQo
         quotaSource: CLI_REVIEWER_CATALOG.zhipu.quotaSource,
       })
     );
+  }
+
+  for (const custom of CUSTOM_API_WRITERS.values()) {
+    if (!custom || !custom.id) continue;
+    const baseDesc = makeDescriptor({
+      memberId: custom.id,
+      label: custom.label || custom.id,
+      model: custom.model || custom.id,
+      capabilities: Array.isArray(custom.capabilities) && custom.capabilities.length
+        ? custom.capabilities
+        : ['projectRead', 'projectWrite', 'text'],
+      supportedStrengths: ['default'],
+      defaultStrength: 'default',
+      billingMode: 'per_token',
+      paid: true,
+      nativeUnit: 'cny_fen',
+      quotaSource: custom.quotaSource || `${custom.label || custom.id} API`,
+    });
+    if (custom.provider && custom.provider.countsAsCrossVendor === false) {
+      baseDesc.reviewEligible = false;
+      baseDesc.reviewPolicy = 'writable_not_reviewable';
+      baseDesc.reviewPolicyLabel = REVIEW_POLICY_LABEL_UNELIGIBLE;
+    }
+    items.push(baseDesc);
   }
 
   return items;
@@ -646,6 +701,7 @@ function createCliRoleSplitAdapter({
   env = {},
   timeoutMs = 10 * 60 * 1000,
   spawnFn = null,
+  getDshKey = null,
   // 官方 CLI 强制了提供方（如 codex 二进制 + 参数锁死 openai）时，可以按登记模型记「请求值、未经回显」，
   // 由宿主在卡上标明；普通第三方 CLI 保持缺回显即拒（ECHO_MISSING）。
   allowModelBackfill = false,
@@ -676,9 +732,14 @@ function createCliRoleSplitAdapter({
       const cwd = (request && (request.sandboxDir || request.baselineDir)) || process.cwd();
       const argv = buildArgv({ call, request, cwd, toolId });
       const spawnImpl = spawnFn || require('node:child_process').spawn;
+      const childEnv = { ...process.env, ...env };
+      delete childEnv.DEEPSEEK_API_KEY;
+      const key = getDshKey ? getDshKey()?.trim() : '';
+      if (getDshKey && !key) return require('./dsh').dshCredentialStatus({ env: {} });
+      if (key) childEnv.DEEPSEEK_API_KEY = key;
       const child = spawnImpl(bin, argv, {
         cwd,
-        env: { ...process.env, ...env },
+        env: childEnv,
         stdio: ['pipe', 'pipe', 'pipe'],
       });
       let stdout = '';
@@ -715,6 +776,10 @@ function createCliRoleSplitAdapter({
         }
         try { child.stdin.end(); } catch (_) {}
       });
+      // Drop a diagnostic or submission that accidentally echoes the private credential.
+      if (key && [stdout, stderr, done.spawnError].some(value => value && value.includes(key))) {
+        return { ok: false, code: 'ROLE_ADAPTER_FAILED', detail: 'DSH 输出包含凭据，已丢弃。' };
+      }
       if (done.spawnError) {
         return { ok: false, code: 'ROLE_ADAPTER_SPAWN_FAILED', detail: `${toolId} 启动失败：${done.spawnError}` };
       }
@@ -791,7 +856,9 @@ function createCliRoleSplitAdapter({
 }
 
 // 生产默认目录：注册 ≠ 准入（是否真的派发仍由准入清单决定，默认空）。
-function registerDefaultCliRoleSplitAdapters({ env = process.env, credentialProbe = null } = {}) {
+function registerDefaultCliRoleSplitAdapters({
+  env = process.env, credentialProbe = null, getDshKey = () => env.DEEPSEEK_API_KEY,
+} = {}) {
   const results = [];
   // R11-HV2F ②：findCodexBinary 由 providers/openai 导出，codex.js 只在本模块内部用，不能再从它解构。
   const { findCodexBinary } = require('../providers/openai');
@@ -822,8 +889,11 @@ function registerDefaultCliRoleSplitAdapters({ env = process.env, credentialProb
     buildArgv: ({ cwd }) => buildCodexProjectArgv(cwd, 'workspace-write'),
   }));
   // R11-HV2F2 ④：DSH 拿不到凭据就不登记这两个工位，出卡前如实说明原因，绝不派出去再失败。
-  const dshCred = typeof credentialProbe === 'function' ? credentialProbe({ env }) : dsh.dshCredentialStatus({ env });
+  const credentialEnv = { DEEPSEEK_API_KEY: getDshKey() };
+  const dshCred = (credentialProbe || dsh.dshCredentialStatus)({ env: credentialEnv });
   if (!dshCred || dshCred.ok !== true) {
+    unregisterRoleSplitAdapter('cli-writer:dsh');
+    unregisterRoleSplitAdapter('cli-tester:dsh');
     results.push({
       ok: false,
       code: (dshCred && dshCred.code) || 'DSH_CREDENTIAL_MISSING',
@@ -841,6 +911,7 @@ function registerDefaultCliRoleSplitAdapters({ env = process.env, credentialProb
     declaredModel: 'deepseek-v4',
     allowModelBackfill: true,
     binPath: dshBin,
+    getDshKey,
     // preset 服务的默认值由环境决定：不传 DSH_PERMISSION_MODE 时组合默认值匹配不到任何 preset，
     // 插件激活即失败（headless --permission-mode requires the permissionPresets service）。
     env: { DSH_PERMISSION_MODE: 'workspace-write' },
@@ -855,9 +926,178 @@ function registerDefaultCliRoleSplitAdapters({ env = process.env, credentialProb
     capabilities: ['tester_text_channel'],
     allowModelBackfill: true,
     binPath: dshBin,
+    getDshKey,
     env: { DSH_PERMISSION_MODE: 'read-only' },
     buildArgv: () => dsh.buildDshWriterDraftArgv({ permissionMode: 'read-only' }),
   }));
+  return results;
+}
+
+// ── K-AW：内置 API 写手与盲测员登记（默认写手；无需安装 Codex / DSH 等外部 CLI）──
+// 覆盖 providers/ 全部 API 模型（deepseek、kimi、doubao、gemini、zhipu）及自定义 OpenAI 兼容接入；
+// 不支持工具调用的模型拒绝登记为写手（TOOLS_UNSUPPORTED），绝不静默降级。
+const BUILTIN_API_WRITER_SPECS = Object.freeze([
+  Object.freeze({
+    providerId: 'deepseek',
+    label: 'DeepSeek',
+    family: 'deepseek',
+    defaultModel: DEEPSEEK_DEFAULT_MODEL,
+    quotaSource: 'DeepSeek API 按量',
+    capabilities: ['projectRead', 'projectWrite', 'text', 'review'],
+  }),
+  Object.freeze({
+    providerId: 'kimi',
+    label: 'Kimi',
+    family: 'kimi',
+    defaultModel: KIMI_DEFAULT_MODEL,
+    quotaSource: 'Kimi API 按量',
+    capabilities: ['projectRead', 'projectWrite', 'text', 'review', 'longDocument'],
+  }),
+  Object.freeze({
+    providerId: 'doubao',
+    label: '豆包',
+    family: 'doubao',
+    defaultModel: DOUBAO_DEFAULT_MODEL,
+    quotaSource: '豆包 API',
+    capabilities: ['projectRead', 'projectWrite', 'text', 'review'],
+  }),
+  Object.freeze({
+    providerId: 'gemini',
+    label: 'Gemini',
+    family: 'gemini',
+    defaultModel: GEMINI_DEFAULT_MODEL,
+    quotaSource: 'Gemini API',
+    capabilities: ['projectRead', 'projectWrite', 'text', 'publicWeb'],
+  }),
+  Object.freeze({
+    providerId: 'zhipu',
+    label: '智谱 GLM',
+    family: ZHIPU_DEFAULT_FAMILY,
+    defaultModel: ZHIPU_DEFAULT_MODEL,
+    quotaSource: '智谱 API',
+    capabilities: ['projectRead', 'projectWrite', 'text', 'review'],
+  }),
+]);
+
+// 自定义 OpenAI 兼容写手运行期登记表（同时服务于 ROLE_SPLIT_ADAPTERS 与 createWorkerRegistry）
+const CUSTOM_API_WRITERS = new Map();
+
+function registerCustomApiWriter(spec, options = {}) {
+  const providersIndex = require('../providers');
+  const regProv = providersIndex.registerCustomOpenAICompatibleProvider(spec);
+  if (!regProv.ok) return regProv;
+  const prov = regProv.provider;
+  const elig = checkApiWriterEligibility(prov);
+  if (!elig.eligible) {
+    providersIndex.unregisterCustomOpenAICompatibleProvider(prov.id);
+    return {
+      ok: false,
+      code: elig.code,
+      error: elig.code,
+      writerEligible: false,
+      detail: elig.reason,
+    };
+  }
+  const family = prov.family || prov.id;
+  const model = prov.DEFAULT_MODEL || (spec && spec.model) || prov.id;
+  const quotaSource = (spec && spec.quotaSource) || `${prov.label} API`;
+  const writerAdapter = createApiRoleSplitAdapter({
+    toolId: `api-writer:${prov.id}`,
+    kind: 'writer',
+    providerId: prov.id,
+    provider: prov,
+    label: `${prov.label} 内置 API 写手`,
+    declaredFamily: family,
+    declaredModel: model,
+    ...options,
+  });
+  const testerAdapter = createApiRoleSplitAdapter({
+    toolId: `api-tester:${prov.id}`,
+    kind: 'tester',
+    providerId: prov.id,
+    provider: prov,
+    label: `${prov.label} 内置 API 盲测员`,
+    declaredFamily: family,
+    declaredModel: model,
+    ...options,
+  });
+  const wRes = registerRoleSplitAdapter(writerAdapter);
+  const tRes = registerRoleSplitAdapter(testerAdapter);
+  const executor = createApiWriterExecutor({
+    providerId: prov.id,
+    provider: prov,
+    label: `${prov.label} 内置 API 写手`,
+    family,
+    quotaSource,
+    capabilities: ['projectRead', 'projectWrite', 'text'],
+    ...options,
+  });
+  CUSTOM_API_WRITERS.set(prov.id, {
+    id: prov.id,
+    label: prov.label,
+    family,
+    kind: 'builtin_api_writer',
+    model,
+    quotaSource,
+    capabilities: ['projectRead', 'projectWrite', 'text'],
+    writerEngine: 'builtin-api',
+    provider: prov,
+    executor,
+  });
+  return {
+    ok: Boolean(wRes.ok && tRes.ok),
+    id: prov.id,
+    writerToolId: writerAdapter.toolId,
+    testerToolId: testerAdapter.toolId,
+    writerRegistered: wRes,
+    testerRegistered: tRes,
+  };
+}
+
+function unregisterCustomApiWriter(id) {
+  const key = typeof id === 'string' ? id.trim() : '';
+  if (!key) return { ok: false, removed: false };
+  const removed = CUSTOM_API_WRITERS.delete(key);
+  unregisterRoleSplitAdapter(`api-writer:${key}`);
+  unregisterRoleSplitAdapter(`api-tester:${key}`);
+  try {
+    require('../providers').unregisterCustomOpenAICompatibleProvider(key);
+  } catch (_) {}
+  return { ok: true, removed };
+}
+
+function registerBuiltinApiRoleSplitAdapters({
+  getHostConfig = null,
+  customProviders = [],
+  ...sharedOpts
+} = {}) {
+  const results = [];
+  for (const spec of BUILTIN_API_WRITER_SPECS) {
+    const writerRes = registerRoleSplitAdapter(createApiRoleSplitAdapter({
+      toolId: `api-writer:${spec.providerId}`,
+      kind: 'writer',
+      providerId: spec.providerId,
+      label: `${spec.label} 内置 API 写手`,
+      declaredFamily: spec.family,
+      declaredModel: spec.defaultModel,
+      getHostConfig,
+      ...sharedOpts,
+    }));
+    const testerRes = registerRoleSplitAdapter(createApiRoleSplitAdapter({
+      toolId: `api-tester:${spec.providerId}`,
+      kind: 'tester',
+      providerId: spec.providerId,
+      label: `${spec.label} 内置 API 盲测员`,
+      declaredFamily: spec.family,
+      declaredModel: spec.defaultModel,
+      getHostConfig,
+      ...sharedOpts,
+    }));
+    results.push(writerRes, testerRes);
+  }
+  for (const customSpec of Array.isArray(customProviders) ? customProviders : []) {
+    results.push(registerCustomApiWriter(customSpec, { getHostConfig, ...sharedOpts }));
+  }
   return results;
 }
 
@@ -997,6 +1237,7 @@ function getRoleSplitAdapter(toolId) {
 
 function createWorkerRegistry({
   codexOptions = {},
+  apiWriterOptions = {},
   qoderOptions = {},
   qoderWriterOptions = {},
   enableExperimentalQoderWriter = false,
@@ -1049,8 +1290,28 @@ function createWorkerRegistry({
       }
     }
   }
+  const builtinApiWriters = {};
+  for (const spec of BUILTIN_API_WRITER_SPECS) {
+    const perProviderOpts =
+      apiWriterOptions && apiWriterOptions[spec.providerId] && typeof apiWriterOptions[spec.providerId] === 'object'
+        ? apiWriterOptions[spec.providerId]
+        : {};
+    builtinApiWriters[spec.providerId] = createApiWriterExecutor({
+      providerId: spec.providerId,
+      label: `${spec.label} 内置 API 写手`,
+      family: spec.family,
+      quotaSource: spec.quotaSource,
+      capabilities: spec.capabilities,
+      ...apiWriterOptions,
+      ...perProviderOpts,
+    });
+  }
   const executors = {
     openai: codexWorker,
+    deepseek: builtinApiWriters.deepseek,
+    kimi: builtinApiWriters.kimi,
+    doubao: builtinApiWriters.doubao,
+    gemini: builtinApiWriters.gemini,
   };
   const cliReviewers = {
     qoder: createQoderReviewer(qoderOptions),
@@ -1061,13 +1322,77 @@ function createWorkerRegistry({
     copilot: createCopilotReviewer(copilotOptions),
   };
 
+  function hasApiWriterCredential(id) {
+    if (apiWriterOptions && apiWriterOptions.requireCredential === false) return true;
+    if (apiWriterOptions && typeof apiWriterOptions.fetchFn === 'function') return true;
+    const perOpts =
+      apiWriterOptions && apiWriterOptions[id] && typeof apiWriterOptions[id] === 'object'
+        ? apiWriterOptions[id]
+        : null;
+    if (perOpts && (typeof perOpts.fetchFn === 'function' || perOpts.provider || perOpts.hostConfig)) return true;
+    if (apiWriterOptions && typeof apiWriterOptions.getHostConfig === 'function') {
+      try {
+        const hc = apiWriterOptions.getHostConfig(id);
+        if (hc && typeof hc.apiKey === 'string' && hc.apiKey.trim()) return true;
+      } catch (_) {}
+    }
+    try {
+      const providersIndex = require('../providers');
+      const hcMap = typeof providersIndex.loadHostReviewerConfig === 'function'
+        ? providersIndex.loadHostReviewerConfig()
+        : null;
+      if (hcMap && hcMap[id] && typeof hcMap[id].apiKey === 'string' && hcMap[id].apiKey.trim()) {
+        return true;
+      }
+      const prov = typeof providersIndex.getApiWriterProvider === 'function'
+        ? providersIndex.getApiWriterProvider(id)
+        : null;
+      if (prov && typeof prov.getProjectConfig === 'function') {
+        const cfg = prov.getProjectConfig(null);
+        if (cfg && typeof cfg.key === 'string' && cfg.key.trim()) return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
   function getExecutor(id) {
     if (typeof id !== 'string') return null;
     if (id.toLowerCase() === 'qoder') {
       return experimentalQoderEnabled ? qoderSandboxWriter : null;
     }
     if (UNINTEGRATED_WORKERS.has(id.toLowerCase())) return null;
-    return executors[id] || null;
+    if (id === 'openai') return executors.openai || null;
+    if (executors[id]) {
+      return hasApiWriterCredential(id) ? executors[id] : null;
+    }
+    const custom = CUSTOM_API_WRITERS.get(id);
+    if (custom && custom.executor) return custom.executor;
+    return null;
+  }
+
+  // 内置 API 写手查询：覆盖 deepseek、kimi、doubao、gemini、zhipu 及所有自定义 OpenAI 兼容接入。
+  // 不支持工具调用的模型返回 null（不静默降级）。
+  function getBuiltinApiWriter(id) {
+    if (typeof id !== 'string') return null;
+    const key = id.trim();
+    if (!key) return null;
+    if (builtinApiWriters[key]) return builtinApiWriters[key];
+    const custom = CUSTOM_API_WRITERS.get(key);
+    if (custom && custom.executor) return custom.executor;
+    return null;
+  }
+
+  function isBuiltinApiWriterEligible(id) {
+    if (typeof id !== 'string') return { eligible: false, code: 'TOOLS_UNSUPPORTED', reason: '无效的模型 ID。' };
+    const key = id.trim();
+    const custom = CUSTOM_API_WRITERS.get(key);
+    if (custom && custom.provider) return checkApiWriterEligibility(custom.provider);
+    try {
+      const prov = require('../providers').getApiWriterProvider(key);
+      return checkApiWriterEligibility(prov);
+    } catch (_) {
+      return { eligible: false, code: 'TOOLS_UNSUPPORTED', reason: '无法解析模型提供方。' };
+    }
   }
 
   function getSandboxWriter(id) {
@@ -1115,7 +1440,21 @@ function createWorkerRegistry({
       return getSandboxWriterMeta('qoder');
     }
     if (UNINTEGRATED_WORKERS.has(id.toLowerCase())) return null;
-    return WORKER_CATALOG[id] ? { ...WORKER_CATALOG[id], capabilities: WORKER_CATALOG[id].capabilities.slice() } : null;
+    if (WORKER_CATALOG[id]) return { ...WORKER_CATALOG[id], capabilities: WORKER_CATALOG[id].capabilities.slice() };
+    const custom = CUSTOM_API_WRITERS.get(id);
+    if (custom) {
+      return {
+        id: custom.id,
+        label: custom.label,
+        family: custom.family,
+        kind: custom.kind,
+        model: custom.model,
+        quotaSource: custom.quotaSource,
+        capabilities: custom.capabilities.slice(),
+        writerEngine: custom.writerEngine,
+      };
+    }
+    return null;
   }
 
   function supportsCapability(id, capability) {
@@ -1127,16 +1466,20 @@ function createWorkerRegistry({
   function filterReadyWorkers(readyIds = [], capability = null) {
     const readySet = new Set(Array.isArray(readyIds) ? readyIds : []);
     const out = [];
-    for (const id of Object.keys(WORKER_CATALOG)) {
+    for (const id of [...Object.keys(WORKER_CATALOG), ...CUSTOM_API_WRITERS.keys()]) {
       if (!readySet.has(id)) continue;
-      if (capability && !WORKER_CATALOG[id].capabilities.includes(capability)) continue;
-      out.push(getWorkerMeta(id));
+      const meta = getWorkerMeta(id);
+      if (!meta) continue;
+      if (capability && !meta.capabilities.includes(capability)) continue;
+      out.push(meta);
     }
     return out;
   }
 
   return {
     getExecutor,
+    getBuiltinApiWriter,
+    isBuiltinApiWriterEligible,
     getSandboxWriter,
     getSandboxWriterMeta,
     getQoderDispatchCapability,
@@ -1148,7 +1491,7 @@ function createWorkerRegistry({
     getWorkerMeta,
     supportsCapability,
     filterReadyWorkers,
-    listRegisteredIds: () => Object.keys(WORKER_CATALOG),
+    listRegisteredIds: () => [...Object.keys(WORKER_CATALOG), ...CUSTOM_API_WRITERS.keys()],
     resolveModelVendorPolicy,
     listMemberModelDescriptors: (opts = {}) =>
       listMemberModelDescriptors({ experimentalQoderEnabled, ...opts }),
@@ -1195,9 +1538,18 @@ try {
   // 注册失败不影响其它适配器；派发时按 toolId 查不到会如实报 ROLE_ADAPTER_UNAVAILABLE。
 }
 
+// K-AW：生产默认目录登记内置 API 写手与盲测员（deepseek、kimi、doubao、gemini、zhipu），
+// 无需安装任何外部 CLI，贴 key 即可当默认写手/测试员。
+try {
+  registerBuiltinApiRoleSplitAdapters();
+} catch (_) {
+  // 注册失败不影响其它适配器。
+}
+
 module.exports = {
   UNINTEGRATED_WORKERS,
   WORKER_CATALOG,
+  BUILTIN_API_WRITER_SPECS,
   EXPERIMENTAL_WRITER_CATALOG,
   CLI_REVIEWER_IDS,
   CLI_REVIEWER_CATALOG,
@@ -1210,9 +1562,30 @@ module.exports = {
   listRoleSplitAdapters,
   getRoleSplitAdapter,
   createCliRoleSplitAdapter,
+  createApiRoleSplitAdapter,
+  createApiWriterExecutor,
+  checkApiWriterEligibility,
+  createWebTools,
+  WEB_TOOL_DEFS,
+  TOOLBOX_TOOL_DEFS,
+  TOOLBOX_TASK_CAPABILITIES,
+  selectEditStyleForModel,
+  compactConversationMessages,
+  resolveDefaultMcpConfigPath,
+  loadMcpConfig,
+  listMcpServers,
+  addMcpServer,
+  removeMcpServer,
+  toggleMcpServer,
+  createMcpToolSession,
+  testMcpServer,
   parseCliModelEcho,
   registerDefaultCliRoleSplitAdapters,
+  registerBuiltinApiRoleSplitAdapters,
+  registerCustomApiWriter,
+  unregisterCustomApiWriter,
   parseCliTestSubmission,
+  parseApiTestSubmission,
   collectRoleSplitCatalogEntries,
   listMemberModelDescriptors,
   createWorkerRegistry,

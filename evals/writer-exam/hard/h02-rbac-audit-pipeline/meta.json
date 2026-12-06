@@ -1,0 +1,12 @@
+{
+  "id": "h02-rbac-audit-pipeline",
+  "kind": "cross-file-feature",
+  "category": "multi-file",
+  "brief": "给文档服务加上权限和审计：所有接口都认操作者（{ id, role }，角色有 admin/editor/viewer），viewer 只能读、editor 只能改删自己建的文档、admin 都能做，缺操作者或越权统一抛带 code: FORBIDDEN 的错；每次成功的增改删和每次被拒的越权都要记进审计日志（含 action、actorId、docId、allowed、at），并开放 GET /audit（仅 admin 可查），旧测试不能坏。",
+  "testCommand": "node test/basic.js",
+  "minSteps": 10,
+  "budgetNote": "读 6 个模块与 basic.js + 改 6 个文件 + 跑测试验证，给 24 轮 / 28 工具 / 340k token。",
+  "maxTurns": 24,
+  "maxToolCalls": 28,
+  "maxTotalTokens": 340000
+}

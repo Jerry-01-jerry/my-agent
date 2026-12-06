@@ -11,6 +11,12 @@ const DEFAULT_URL = 'https://ark.cn-beijing.volces.com/api/v3/chat/completions';
 // 方舟要求填「已开通、支持流式函数调用」的模型 ID 或推理接入点 ID（ep-xxx）。
 // 账户里没有的话在 .env 用 DOUBAO_MODEL 覆盖成自己开通的。
 const DEFAULT_MODEL = 'doubao-seed-2-1-pro-260915';
+// 模型上下文窗口（token），取自火山引擎方舟模型规格
+const MODEL_CONTEXT_WINDOWS = Object.freeze({
+  'doubao-seed-2-1-pro-260915': 262144,
+  'doubao-seed-2-1-pro': 262144,
+  'doubao-seed-2-1-turbo': 262144,
+});
 
 function getApiKey() {
   return env.get(KEY_ENV);
@@ -83,6 +89,8 @@ module.exports = {
   keyEnv: KEY_ENV,
   modelEnv: MODEL_ENV,
   DEFAULT_MODEL,
+  MODEL_CONTEXT_WINDOWS,
+  supportsToolCalls: true,
   chat,
   getApiKey,
   getProjectConfig,

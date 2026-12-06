@@ -10,6 +10,10 @@ const os = require('os');
 
 const ROOT = path.join(__dirname, '..');
 const envFixtureDir = fs.mkdtempSync(path.join(os.tmpdir(), 'my-agent-unit-env-'));
+// S5F-B：成功调用会把 usage 记进本机账本，单元测试指向临时文件，避免污染真实数据。
+if (!process.env.MY_AGENT_BALANCE_PATH) {
+  process.env.MY_AGENT_BALANCE_PATH = path.join(envFixtureDir, 'balance-estimates.json');
+}
 process.once('exit', () => fs.rmSync(envFixtureDir, { recursive: true, force: true }));
 const fixtureProviders = path.join(envFixtureDir, 'providers');
 fs.mkdirSync(fixtureProviders);
@@ -1067,6 +1071,33 @@ async function main() {
   await require('./r11-role-integration').runRoleIntegrationTests(test);
   await require('./r11-role-run').runRoleRunTests(test);
   await require('./r11-lnet').runR11LnetTests(test);
+  await require('./a3f').runTests(test);
+  await require('./a2').runTests(test);
+  await require('./s5f-b').runS5fbTests(test);
+  // S6F-B：终端 CLI 验收门控（只认退出码）+ 临时自检脚本隔离 + 外部软件检测落日志
+  await require('./s6f-b').runS6fbTests(test);
+  // S3F：开思考负责人（DeepSeek 思考 / Kimi 常开）max_tokens 被思考吃光 → 上限按厂商给足 + 截断重试
+  await require('./s3f').runS3fTests(test);
+  await require('./s3f2').runS3f2Tests(test);
+  // W1：写手验收点清单 + 每轮剩余预算播报（70% 转交付）+ 整份重读去重
+  await require('./w1-writer-acceptance').runW1Tests(test);
+  // X3：结构化交接单压缩 + 窗口占比触发 + 考卷按钱封顶
+  await require('./x3-handover-budget').runX3Tests(test);
+  // X4：写手稳健（限频重试与备用模型切换 / 写后轻量语法检查 / 任务与读文件图片输入）
+  await require('./x4-writer-resilience').runX4Tests(test);
+  await require('./x2-writer-resume').runTests(test);
+  // X5（纯 Node 部分）、X6（零碎扫除）、X7（MiniMax 定价 / 确认卡调用次数 / 负责人 MCP）
+  await require('./x5-restart-images').runX5NodeTests(test);
+  await require('./x6-cleanup').runX6Tests(test);
+  await require('./x7-backend-cleanup').runX7Tests(test);
+  await require('./x17-unit').runX17Tests(test);
+  // X9–X13 专项测试并入 npm test 统一回归
+  for (const xFile of ['./x9-leader-picker', './x10-ui-polish', './x11-roundtable-view', './x12-leader-roster', './x13-hud-v5']) {
+    await test(`专项套：${xFile}`, async () => {
+      const { execFileSync } = require('child_process');
+      execFileSync(process.execPath, [path.join(__dirname, xFile + '.js')], { stdio: 'pipe', env: process.env });
+    });
+  }
 
   // 还原环境变量
   for (const [k, v] of Object.entries(savedEnv)) {

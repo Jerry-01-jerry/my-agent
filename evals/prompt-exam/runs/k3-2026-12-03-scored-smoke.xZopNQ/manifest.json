@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "promptfooVersion": "0.126.0",
+  "nodeVersion": "v24.22.1",
+  "mode": "single",
+  "vendor": "codex",
+  "selectedLabels": [
+    "codex"
+  ],
+  "filterRegex": "^codex$",
+  "repeat": 1,
+  "programOnly": false,
+  "diagnosticOnly": true,
+  "dryRun": false,
+  "hashes": {
+    "configSha256": "bb32169ae1a736ec298ca82bded0382988149c7a051f7de35af4c670c2f1da6d",
+    "candidatesSha256": "77c4593e07398030aef8ce41d4fe1b65041ea43eb0a5179ef824f26ab0cc84a0",
+    "casesSha256": "ab3d728dd6cba98b0b08d2b39a7951ef5ebced9f5571278b96b37d3b7a53d790",
+    "evalOutputSha256": "9358a1dce87f34cdafb06a4dc76382f6f2de27431d3c8899c30022a82d00aafa"
+  },
+  "evalArgv": [
+    "eval",
+    "-c",
+    "/private/var/folders/rr/2qpzttyx1wx40qq10f3kf_1w0000gn/T/prompt-exam-run-lUCmlG/work/promptfooconfig.yaml",
+    "--safe-mode",
+    "--no-cache",
+    "--no-write",
+    "-j",
+    "1",
+    "--repeat",
+    "1",
+    "-o",
+    "/Users/a1/Desktop/my-agent/evals/prompt-exam/runs/k3-2026-12-03-scored-smoke.xZopNQ/eval.json",
+    "--filter-providers",
+    "^codex$"
+  ],
+  "evalExitCode": 0,
+  "sidecarSummary": {
+    "total": 1,
+    "eligible": 1,
+    "disqualified": 0,
+    "failures": []
+  },
+  "networkIsolation": {
+    "envHardeningEnforced": true,
+    "osNetworkFirewallEnforced": false,
+    "residualRisk": "Environment variables disable Promptfoo telemetry/update/sharing/remote generation, but OS-level outbound endpoint filtering is not enforced by run.cjs."
+  },
+  "timestamp": "2026-12-02T23:02:09.308Z"
+}

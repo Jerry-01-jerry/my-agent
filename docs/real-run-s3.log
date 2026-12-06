@@ -1,0 +1,646 @@
+{
+  "goal": "为校园迎新服务设计离线登记、恢复联网后合并和人工纠错三个环节。重复姓名能否用于合并？多人同时修改时以谁为准？请负责人召集圆桌比较两种拆法，独立核对一项结论，最后出可执行的任务单。只出计划。",
+  "folder": "/private/var/folders/rr/2qpzttyx1wx40qq10f3kf_1w0000gn/T/collaboration-TrUQWJ/demo",
+  "events": [
+    {
+      "type": "roundtable:start",
+      "roundtableId": "229fb40c-cb97-4ce9-a716-06465d762137",
+      "topic": "重复姓名能否作为离线登记合并键，以及多人同时修改时以谁为准；这决定三个环节按业务边界拆还是按数据生命周期拆",
+      "participants": [
+        "deepseek",
+        "kimi",
+        "gemini"
+      ],
+      "spaceId": "spc-collaboration-demo"
+    },
+    {
+      "type": "roundtable:phase",
+      "roundtableId": "229fb40c-cb97-4ce9-a716-06465d762137",
+      "phase": "blind_draft",
+      "spaceId": "spc-collaboration-demo"
+    },
+    {
+      "type": "roundtable:speak",
+      "roundtableId": "229fb40c-cb97-4ce9-a716-06465d762137",
+      "speakerId": "kimi",
+      "summary": "## 计划\n\n### 一、负责人召集圆桌，确定拆法\n\n**参与人**：离线登记、联网合并、人工纠错三个环节的代表，以及一名独立核对人。\n\n| 拆法 | 优点 | 风险 |\n|---|---|---|\n| 按业务环节拆 | 各环节可独立推进，启动较快 | 身份与冲突规则重复建设，容易不一致；最后写入自动覆盖可能静默丢失他人修改 |\n| 按数据生命周期拆 | 三环节共用身份与版本规则，合并和纠错口径一致 | 需先完成统一规则，存在前置依赖 |\n\n**采用按数据生命周期拆**：先建",
+      "spaceId": "spc-collaboration-demo"
+    },
+    {
+      "type": "roundtable:speak",
+      "roundtableId": "229fb40c-cb97-4ce9-a716-06465d762137",
+      "speakerId": "gemini",
+      "summary": "根据给定资料，针对迎新服务的三环节设计进行独立比较、结论核查并提出可执行任务单。\n\n---\n\n### 一、 核心问题回答\n\n1. **重复姓名能否用于合并？**\n   * **结论：不能作为自动合并的主键。**\n   * **依据：** 两种拆法均明确重复姓名不得用于自动合并。合并必须依赖学号/证件号等唯一键；重复姓名仅用于系统提示或人工确认。\n2. **多人同时修改时以谁为准？**\n   * **结论：取决于所选拆法的裁决规则，冲突均需进入人工纠错。**\n   * **依据",
+      "spaceId": "spc-collaboration-demo"
+    },
+    {
+      "type": "roundtable:phase",
+      "roundtableId": "229fb40c-cb97-4ce9-a716-06465d762137",
+      "phase": "cross_critique",
+      "spaceId": "spc-collaboration-demo"
+    },
+    {
+      "type": "roundtable:speak",
+      "roundtableId": "229fb40c-cb97-4ce9-a716-06465d762137",
+      "speakerId": "kimi",
+      "summary": "### 对方案的修订计划\n\n1. **补足方案比较依据**\n   - 现有“推荐按数据生命周期拆”的理由只是原则性判断，尚不足以证明其一定更优。\n   - 按业务环节拆的成立条件应写明：能够接受“最后写入”造成的旧值覆盖，或已明确哪些情况不构成冲突。\n   - 按数据生命周期拆的成立条件应写明：离线编辑序号、设备时间及人工确认之间存在可执行、统一的判定顺序，不能只罗列三个要素。\n\n2. **消除冲突规则矛盾**\n   - 资料中的生命周期方案要求“冲突必进人工纠错”，任务单却",
+      "spaceId": "spc-collaboration-demo"
+    },
+    {
+      "type": "roundtable:speak",
+      "roundtableId": "229fb40c-cb97-4ce9-a716-06465d762137",
+      "speakerId": "gemini",
+      "summary": "针对当前讨论的两种方案，分析其关键缺陷、成立条件与反例：\n\n### 一、“按业务环节拆”（含最后写入覆盖规则）\n\n1. **关键缺陷**：\n   - **规则分散与漂移**：各环节各自定义身份与冲突规则，易导致离线校验、联网合并与人工纠错的判重/冲突口径不一致。\n   - **数据静默丢失**：离线场景下各终端时钟难以保持绝对同步。“最后写入时间覆盖”在设备存在时钟偏差时，会导致真实的最新修改被旧设备时间的记录覆盖，且全过程无提示、不可逆。\n2. **成立条件**：\n   -",
+      "spaceId": "spc-collaboration-demo"
+    },
+    {
+      "type": "roundtable:phase",
+      "roundtableId": "229fb40c-cb97-4ce9-a716-06465d762137",
+      "phase": "leader_decide",
+      "spaceId": "spc-collaboration-demo"
+    },
+    {
+      "type": "roundtable:speak",
+      "roundtableId": "229fb40c-cb97-4ce9-a716-06465d762137",
+      "speakerId": "deepseek",
+      "summary": "采用按数据生命周期拆：先建统一身份与版本规则，再实施离线登记、联网合并、人工纠错三环节；同时按批评修订，避免“最后写入时间”作为自动覆盖总规则。重复姓名绝不作为自动合并键，只用于提示和人工确认；自动合并仅采用学号、证件号等唯一键，唯一键缺失、录入错误或格式不一致时转人工。多人同时修改时，同一字段存在不同值即视为冲突，必须进入人工纠错；跨设备离线编辑序号不直接比较先后，设备时间仅作提示依据，不能单独决定覆盖。不同字段的非冲突更新可自动合并；人工裁决只约束本次处理所依据的版本，处理期间出现新修改须重新形成冲突。",
+      "spaceId": "spc-collaboration-demo"
+    },
+    {
+      "type": "roundtable:phase",
+      "roundtableId": "229fb40c-cb97-4ce9-a716-06465d762137",
+      "phase": "reproduce",
+      "spaceId": "spc-collaboration-demo"
+    },
+    {
+      "type": "roundtable:speak",
+      "roundtableId": "229fb40c-cb97-4ce9-a716-06465d762137",
+      "speakerId": "kimi",
+      "summary": "{\"answer\":\"B. 同名不同学号的记录保持两条、不自动合并；学号相同且同字段冲突必须进入人工纠错，不能仅凭跨设备编辑序号或设备时间直接定先后。\",\"reason\":\"姓名可能重复，不能作为唯一合并键；两条记录学号不同，应保持独立，不因同名自动合并。学号相同但联系电话被两台设备改成不同值，属于同字段并发冲突。跨设备编辑序号不能统一排序，设备时间也可能不一致，因此均不足以可靠判定最终值，必须转入人工纠错，而不能自动覆盖。\"}",
+      "spaceId": "spc-collaboration-demo"
+    },
+    {
+      "type": "roundtable:end",
+      "roundtableId": "229fb40c-cb97-4ce9-a716-06465d762137",
+      "status": "verified",
+      "spaceId": "spc-collaboration-demo"
+    }
+  ],
+  "calls": [
+    {
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "usage": {
+        "inputTokens": 3979,
+        "outputTokens": 2386,
+        "totalTokens": 6365
+      },
+      "error": null
+    },
+    {
+      "provider": "kimi",
+      "model": "kimi-k3.1-pro",
+      "usage": {
+        "inputTokens": 334,
+        "outputTokens": 1455,
+        "totalTokens": 1789
+      },
+      "error": null
+    },
+    {
+      "provider": "gemini",
+      "model": "gemini-3.6-flash",
+      "usage": {
+        "inputTokens": 261,
+        "outputTokens": 906,
+        "totalTokens": 2336
+      },
+      "error": null
+    },
+    {
+      "provider": "kimi",
+      "model": "kimi-k3.1-pro",
+      "usage": {
+        "inputTokens": 1219,
+        "outputTokens": 1161,
+        "totalTokens": 2380
+      },
+      "error": null
+    },
+    {
+      "provider": "gemini",
+      "model": "gemini-3.6-flash",
+      "usage": {
+        "inputTokens": 933,
+        "outputTokens": 563,
+        "totalTokens": 2817
+      },
+      "error": null
+    },
+    {
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "usage": {
+        "inputTokens": 5960,
+        "outputTokens": 4017,
+        "totalTokens": 9977
+      },
+      "error": null
+    },
+    {
+      "provider": "kimi",
+      "model": "kimi-k3.1-pro",
+      "usage": {
+        "inputTokens": 398,
+        "outputTokens": 191,
+        "totalTokens": 589
+      },
+      "error": null
+    },
+    {
+      "provider": "deepseek",
+      "model": "deepseek-v4-pro",
+      "usage": {
+        "inputTokens": 4500,
+        "outputTokens": 18448,
+        "totalTokens": 22948
+      },
+      "error": null
+    }
+  ],
+  "approvals": [
+    {
+      "members": "deepseek 按量 API 余额",
+      "budget": {
+        "acceptanceReserve": {
+          "calls": 0,
+          "spend": []
+        },
+        "draftingUsed": {
+          "calls": 0,
+          "spend": []
+        },
+        "estimateRevision": 2,
+        "estimatedCalls": 5,
+        "estimatedSpend": [
+          {
+            "amount": 176,
+            "unit": "cny_fen"
+          }
+        ],
+        "maxCalls": 5,
+        "maxSpend": [
+          {
+            "amount": 176,
+            "unit": "cny_fen"
+          }
+        ]
+      }
+    },
+    {
+      "members": "deepseek 按量 API 余额，参与成员：kimi/kimi-k3.1-pro、gemini/gemini-3.6-flash",
+      "budget": {
+        "acceptanceReserve": {
+          "calls": 0,
+          "spend": []
+        },
+        "draftingUsed": {
+          "calls": 0,
+          "spend": []
+        },
+        "estimateRevision": 2,
+        "estimatedCalls": 11,
+        "estimatedSpend": [
+          {
+            "amount": 248,
+            "unit": "cny_fen"
+          },
+          {
+            "amount": 8,
+            "unit": "usd_cent"
+          }
+        ],
+        "maxCalls": 11,
+        "maxSpend": [
+          {
+            "amount": 248,
+            "unit": "cny_fen"
+          },
+          {
+            "amount": 8,
+            "unit": "usd_cent"
+          }
+        ]
+      }
+    }
+  ],
+  "notices": [
+    "负责人指定的复核员 kimi 无效（kimi:kimi-k3.1-pro 不符合资格：PAID_MODEL_UNAUTHORIZED），已回退默认顺序。"
+  ],
+  "executionRounds": 0,
+  "testExitCode": 0,
+  "draft": {
+    "planId": "pplan-3-mx9t7n4a-3cd726",
+    "revision": 1,
+    "folderId": "fld-1-af7689066b6c",
+    "displayPath": "/private/var/folders/rr/2qpzttyx1wx40qq10f3kf_1w0000gn/T/collaboration-TrUQWJ/demo",
+    "isGitRepo": false,
+    "goal": "为校园迎新服务设计可执行的离线登记、联网合并与人工纠错三环节，统一身份与冲突规则：唯一键合并、重名只提示、同字段冲突转人工、裁决不静默覆盖。",
+    "statusSummary": "项目当前仅有 smoke.test.js，无业务代码；未发现现成测试命令或 package.json，需新建核心规则与三环节 Node 模块及自动发现测试。\n1 条线，同时最多 3 名写手\nL1 deepseek、doubao 负责 T1 → T2 → T3 → T4\n统一身份与冲突规则 在 T1 完成后审一次\n离线登记 在 T2 完成后审一次\n联网合并 在 T3 完成后审一次\n人工纠错 在 T4 完成后审一次",
+    "acceptance": [
+      {
+        "id": "A1",
+        "text": "同名不同学号的记录保持独立且不被自动合并；自动合并仅以学号或证件号等唯一键作为匹配依据；重名记录仅生成人工提示。"
+      },
+      {
+        "id": "A2",
+        "text": "同一记录同一字段被多人改成不同值时，该字段进入人工纠错；跨设备离线编辑序号和设备时间仅作提示、不自动决定覆盖；不同字段的非冲突更新可自动合并。"
+      },
+      {
+        "id": "A3",
+        "text": "人工裁决只约束本次处理所依据的版本；处理期间出现新修改必须重新形成冲突并再次裁决；裁决结果可被记录并查询。"
+      },
+      {
+        "id": "A4",
+        "text": "项目新增离线登记、联网合并、人工纠错三个模块和不少于 3 个可自动发现的测试用例；运行 node --test 退出码为 0；现有 smoke.test.js 未被修改且通过。"
+      }
+    ],
+    "testCommand": "node --test",
+    "testCandidates": [],
+    "maxRounds": 8,
+    "kimiSummaryEnabled": false,
+    "experimentalQoderSandbox": false,
+    "qoderSandbox": {
+      "enabled": false,
+      "cliAvailable": null,
+      "sandboxSummary": null,
+      "networkSummary": null,
+      "proxyConstraint": "建立前 FIN 视为放弃，只读半关闭客户端不支持",
+      "tun": null,
+      "tunTrustScopeNotice": "信任的是一台机器此刻的 Fake-IP 环境，换网/改 DNS 会自动失效，信任不跨重启",
+      "baselineTestPlan": null,
+      "residualRisk": "发布后你自己运行项目代码，这一步不在沙盒里。"
+    },
+    "isolation": {
+      "available": true,
+      "mode": "sandbox-exec",
+      "warning": null
+    },
+    "writerSandbox": {
+      "supported": true,
+      "restrictedRead": true,
+      "mode": "permissions_profile",
+      "profileName": "project_only",
+      "reason": null,
+      "webSearchEnabled": true,
+      "webSearchReason": null,
+      "selfTestEnabled": true,
+      "selfTestReason": null,
+      "packageInstallEnabled": false,
+      "packageInstallReason": "Codex network_proxy 访问 registry.npmjs.org 被拦截（本机 DNS/TUN 代理将其解析为非公网/Fake-IP 地址，安全策略禁止放开 allow_local_binding=true），写手装包已退回命令行断网",
+      "allowedDomains": [],
+      "ignoreScriptsEnforced": false,
+      "shellNetworkDisabled": true
+    },
+    "writeInterceptionMode": "post_snapshot",
+    "writeInterceptionNotice": "写入为事后拦截（permissions profile 仅项目目录 + 轮前快照对比，删/移/.git/敏感路径自动还原并暂停问用户）",
+    "writerReadScopeNotice": "写手读取范围：仅项目目录",
+    "writerReadRiskNotice": "",
+    "writerReadRiskReason": null,
+    "writerWebSearchNotice": "写手可联网搜索（命令行仍断网）",
+    "writerWebSearchReason": null,
+    "writerPackageInstallNotice": "写手装包：已退回命令行断网",
+    "writerPackageInstallReason": "Codex network_proxy 访问 registry.npmjs.org 被拦截（本机 DNS/TUN 代理将其解析为非公网/Fake-IP 地址，安全策略禁止放开 allow_local_binding=true），写手装包已退回命令行断网",
+    "writerSelfTestNotice": "写手可自跑确认测试（最终结果以主程序沙箱测试退出码为准）",
+    "writerSelfTestReason": null,
+    "rollbackScopeNotice": "回滚仅覆盖项目目录内的文件，不覆盖项目树外、临时目录及 .git 内部状态",
+    "featurePlan": {
+      "tier": "default",
+      "limit": 3,
+      "lines": [
+        {
+          "id": "L1",
+          "taskIds": [
+            "T1",
+            "T2",
+            "T3",
+            "T4"
+          ],
+          "members": [
+            "deepseek",
+            "doubao"
+          ]
+        }
+      ],
+      "features": [
+        {
+          "name": "统一身份与冲突规则",
+          "taskIds": [
+            "T1"
+          ]
+        },
+        {
+          "name": "离线登记",
+          "taskIds": [
+            "T2"
+          ]
+        },
+        {
+          "name": "联网合并",
+          "taskIds": [
+            "T3"
+          ]
+        },
+        {
+          "name": "人工纠错",
+          "taskIds": [
+            "T4"
+          ]
+        }
+      ]
+    },
+    "estimatedReviewCallsText": "按功能复核，共 4 次",
+    "omittedTasks": [],
+    "omittedTasksNotice": "",
+    "reviewerStatus": {
+      "available": true,
+      "conditionalOnly": false,
+      "activeReviewer": "kimi",
+      "deepseek": {
+        "ready": true,
+        "model": "deepseek-v4-pro"
+      },
+      "kimi": {
+        "ready": true,
+        "model": "kimi-k3.1-pro"
+      },
+      "doubao": {
+        "ready": true,
+        "model": "doubao-seed-2-1-pro-260915"
+      },
+      "qoder": {
+        "ready": false,
+        "model": "Qwen4-Max"
+      },
+      "codebuddy": {
+        "ready": false,
+        "model": "hy4std",
+        "vendor": "tencent"
+      },
+      "zhipu": {
+        "ready": false,
+        "model": "glm-4.7-flash",
+        "vendor": "zhipu"
+      },
+      "kiro": {
+        "ready": false,
+        "model": "claude-sonnet-4.5",
+        "vendor": "anthropic"
+      },
+      "autoclaw": {
+        "ready": false,
+        "disabled": true,
+        "model": "openclaw/default",
+        "vendor": "zhipu",
+        "statusText": "未启用（网关无法关工具）"
+      },
+      "copilot": {
+        "ready": false,
+        "model": "auto",
+        "vendorUncertain": true
+      },
+      "preference": null,
+      "notice": "独立复核：Kimi → 豆包 → DeepSeek Pro (deepseek-v4-pro)（均已就绪，仅提交脱敏 diff 与测试结果，不与 GPT 同家）"
+    },
+    "reviewerNotice": "独立复核：Kimi → 豆包 → DeepSeek Pro (deepseek-v4-pro)（均已就绪，仅提交脱敏 diff 与测试结果，不与 GPT 同家）；负责人指定 kimi 无效（kimi:kimi-k3.1-pro 不符合资格：PAID_MODEL_UNAUTHORIZED），已回退默认顺序",
+    "reviewAuthNotice": "复核调用在确认派发时一并授权，将按 Kimi → Qoder → 豆包 → DeepSeek Pro → CodeBuddy → 智谱 → Kiro → Copilot 顺序按量调用。",
+    "quotaWarnings": [],
+    "roundPlan": {
+      "title": "第 1 轮执行计划",
+      "tasks": [
+        {
+          "id": "T1",
+          "title": "统一身份与冲突规则模块",
+          "providerId": "deepseek",
+          "model": "deepseek-v4-pro",
+          "selectionReason": "核心规则复杂度高，需要深度设计与同字段冲突判定；deepseek 档位 high，且具备 projectWrite 和 review 能力。",
+          "quotaSource": "DeepSeek API 按量",
+          "capability": "projectWrite",
+          "writeScope": [
+            "src/identityRules.js",
+            "docs/identity-and-conflict.md",
+            "test/identityRules.test.cjs"
+          ],
+          "acceptanceIds": [
+            "A1",
+            "A2",
+            "A4"
+          ],
+          "feature": "统一身份与冲突规则",
+          "instruction": "目标：实现统一身份与冲突规则模块，输出唯一键匹配、重名提示、同字段冲突转人工、跨设备序号仅提示的规则，并新增自动发现测试；保留已确认结论“重复姓名绝不自动合并、设备时间仅提示”。\n输出格式：src/identityRules.js（CommonJS 导出可测函数）、docs/identity-and-conflict.md、test/identityRules.test.cjs；测试由 node --test 自动发现。\n工具资料：仅项目内读写与 Node 内置 assert；不得联网；对应验收 A1、A2、A4；测试至少覆盖“同名不同学号不合并”“同字段不同值进人工”。\n边界：本任务只做核心规则，不实现三环节具体流程；依赖无；预算 DeepSeek API 按量；修改测试命令或 smoke.test.js 需宿主确认。\n不准碰的文件：smoke.test.js",
+          "dependsOn": [],
+          "requiresPaidApproval": true,
+          "strength": "high",
+          "deviationReason": "无",
+          "acceptanceText": "同名不同学号的记录保持独立且不被自动合并；自动合并仅以学号或证件号等唯一键作为匹配依据；重名记录仅生成人工提示。；同一记录同一字段被多人改成不同值时，该字段进入人工纠错；跨设备离线编辑序号和设备时间仅作提示、不自动决定覆盖；不同字段的非冲突更新可自动合并。；项目新增离线登记、联网合并、人工纠错三个模块和不少于 3 个可自动发现的测试用例；运行 node --test 退出码为 0；现有 smoke.test.js 未被修改且通过。",
+          "styleChoice": ""
+        },
+        {
+          "id": "T2",
+          "title": "离线登记模块",
+          "providerId": "doubao",
+          "model": "doubao-seed-2-1-pro-260915",
+          "selectionReason": "离线登记模块独立，可并行；doubao 具备 projectWrite 和 text 能力，档位 default，可承接流程模块。",
+          "quotaSource": "豆包 API",
+          "capability": "projectWrite",
+          "writeScope": [
+            "src/offlineRegistration.js",
+            "test/offlineRegistration.test.cjs"
+          ],
+          "acceptanceIds": [
+            "A1",
+            "A4"
+          ],
+          "feature": "离线登记",
+          "instruction": "目标：实现离线登记模块，调用 T1 身份规则，支持离线暂存、重名仅提示不自动合并、唯一键缺失转人工；新增测试。\n输出格式：src/offlineRegistration.js、test/offlineRegistration.test.cjs；测试自动发现于 node --test。\n工具资料：仅项目内读写与 Node 内置 assert；可读取 src/identityRules.js；对应验收 A1、A4。\n边界：本任务只做离线登记，不实现联网合并与人工纠错；依赖 T1；预算豆包 API；不得修改测试命令。\n不准碰的文件：smoke.test.js",
+          "dependsOn": [
+            "T1"
+          ],
+          "requiresPaidApproval": true,
+          "strength": "default",
+          "deviationReason": "无",
+          "acceptanceText": "同名不同学号的记录保持独立且不被自动合并；自动合并仅以学号或证件号等唯一键作为匹配依据；重名记录仅生成人工提示。；项目新增离线登记、联网合并、人工纠错三个模块和不少于 3 个可自动发现的测试用例；运行 node --test 退出码为 0；现有 smoke.test.js 未被修改且通过。",
+          "styleChoice": ""
+        },
+        {
+          "id": "T3",
+          "title": "联网合并模块",
+          "providerId": "deepseek",
+          "model": "deepseek-v4-pro",
+          "selectionReason": "联网合并依赖核心规则的同一调用链，由 deepseek 继续承接，避免规则理解偏差。",
+          "quotaSource": "DeepSeek API 按量",
+          "capability": "projectWrite",
+          "writeScope": [
+            "src/mergeEngine.js",
+            "test/mergeEngine.test.cjs"
+          ],
+          "acceptanceIds": [
+            "A2",
+            "A4"
+          ],
+          "feature": "联网合并",
+          "instruction": "目标：实现联网合并模块，基于 T1 规则执行字段级合并：唯一键匹配、同字段冲突进人工、不同字段自动合并，跨设备编辑序号与设备时间仅提示。\n输出格式：src/mergeEngine.js、test/mergeEngine.test.cjs；测试自动发现于 node --test。\n工具资料：仅项目内读写与 Node 内置 assert；可读取 src/identityRules.js；对应验收 A2、A4。\n边界：本任务只做联网合并，不实现人工纠错界面；依赖 T1；预算 DeepSeek API 按量；不得修改测试命令。\n不准碰的文件：smoke.test.js",
+          "dependsOn": [
+            "T1"
+          ],
+          "requiresPaidApproval": true,
+          "strength": "high",
+          "deviationReason": "无",
+          "acceptanceText": "同一记录同一字段被多人改成不同值时，该字段进入人工纠错；跨设备离线编辑序号和设备时间仅作提示、不自动决定覆盖；不同字段的非冲突更新可自动合并。；项目新增离线登记、联网合并、人工纠错三个模块和不少于 3 个可自动发现的测试用例；运行 node --test 退出码为 0；现有 smoke.test.js 未被修改且通过。",
+          "styleChoice": ""
+        },
+        {
+          "id": "T4",
+          "title": "人工纠错模块",
+          "providerId": "doubao",
+          "model": "doubao-seed-2-1-pro-260915",
+          "selectionReason": "人工纠错为闭环流程，由 doubao 承接，与 T2 同线减少交接成本。",
+          "quotaSource": "豆包 API",
+          "capability": "projectWrite",
+          "writeScope": [
+            "src/manualReview.js",
+            "docs/manual-review-flow.md",
+            "test/manualReview.test.cjs"
+          ],
+          "acceptanceIds": [
+            "A3",
+            "A4"
+          ],
+          "feature": "人工纠错",
+          "instruction": "目标：实现人工纠错模块，提供裁决记录与冲突状态；裁决仅约束当前处理版本，处理期间出现新修改须重新形成冲突；新增测试与流程文档。\n输出格式：src/manualReview.js、docs/manual-review-flow.md、test/manualReview.test.cjs；测试自动发现于 node --test。\n工具资料：仅项目内读写与 Node 内置 assert；可读取 T1/T2/T3 的输出；对应验收 A3、A4。\n边界：本任务只做人工纠错闭环，不修改核心规则；依赖 T1、T2、T3；预算豆包 API；不得修改测试命令。\n不准碰的文件：smoke.test.js",
+          "dependsOn": [
+            "T1",
+            "T2",
+            "T3"
+          ],
+          "requiresPaidApproval": true,
+          "strength": "default",
+          "deviationReason": "无",
+          "acceptanceText": "人工裁决只约束本次处理所依据的版本；处理期间出现新修改必须重新形成冲突并再次裁决；裁决结果可被记录并查询。；项目新增离线登记、联网合并、人工纠错三个模块和不少于 3 个可自动发现的测试用例；运行 node --test 退出码为 0；现有 smoke.test.js 未被修改且通过。",
+          "styleChoice": ""
+        }
+      ],
+      "reviewerPreference": null,
+      "reviewerPreferenceRejected": {
+        "providerId": "kimi",
+        "reason": "kimi:kimi-k3.1-pro 不符合资格：PAID_MODEL_UNAUTHORIZED"
+      }
+    },
+    "topoOrder": [
+      "T1",
+      "T2",
+      "T3",
+      "T4"
+    ],
+    "draftingUsed": {
+      "calls": 7,
+      "spend": [
+        {
+          "unit": "cny_fen",
+          "amount": 28
+        },
+        {
+          "unit": "usd_cent",
+          "amount": 2
+        }
+      ]
+    },
+    "projectNotesTruncated": false,
+    "projectNotesNotice": null,
+    "collaborationMode": "auto",
+    "modeRevision": 0,
+    "modeSource": "default",
+    "collapsibleDetails": {
+      "defaultCollapsed": true,
+      "roundtable": {
+        "topic": "重复姓名能否作为离线登记合并键，以及多人同时修改时以谁为准；这决定三个环节按业务边界拆还是按数据生命周期拆",
+        "alternatives": [
+          "按业务环节拆：离线登记、联网合并、人工纠错各自成任务，每任务内自带身份与冲突规则。合并只采用学号/证件号等唯一键，重复姓名仅提示不自动合并；多人修改按最后写入时间自动覆盖，冲突进人工纠错。",
+          "按数据生命周期拆：先建统一数据身份与版本规则任务，再让三环节共用。重复姓名不作为合并主键、只用于人工确认；多人修改按离线编辑序号+设备时间+人工确认裁决，冲突必进人工纠错。"
+        ],
+        "conclusion": "采用按数据生命周期拆：先建统一身份与版本规则，再实施离线登记、联网合并、人工纠错三环节；同时按批评修订，避免“最后写入时间”作为自动覆盖总规则。重复姓名绝不作为自动合并键，只用于提示和人工确认；自动合并仅采用学号、证件号等唯一键，唯一键缺失、录入错误或格式不一致时转人工。多人同时修改时，同一字段存在不同值即视为冲突，必须进入人工纠错；跨设备离线编辑序号不直接比较先后，设备时间仅作提示依据，不能单独决定覆盖。不同字段的非冲突更新可自动合并；人工裁决只约束本次处理所依据的版本，处理期间出现新修改须重新形成冲突。",
+        "reason": "不按方案数量投票。按迎新离线合并的原始需求，必须同时防止“同名误合并”和“旧值静默覆盖新值”。按业务环节拆会把身份与冲突规则分散到三个任务，且“最后写入时间自动覆盖”在多设备时钟不同步时不可逆地丢失正确修改；按数据生命周期拆能统一唯一键和裁决口径，但原始生命周期方案必须吸收批评：前置规则只制定最小可行集、冲突按字段处理而非全部涌入人工、唯一键异常必须转人工、人工裁决边界要封闭。因此选择生命周期拆法并附加修订，是因为它符合需求且修订后可执行，不是简单跟随两份提案的多数倾向。",
+        "check": {
+          "answer": "B. 同名不同学号的记录保持两条、不自动合并；学号相同且同字段冲突必须进入人工纠错，不能仅凭跨设备编辑序号或设备时间直接定先后。",
+          "reason": "姓名可能重复，不能作为唯一合并键；两条记录学号不同，应保持独立，不因同名自动合并。学号相同但联系电话被两台设备改成不同值，属于同字段并发冲突。跨设备编辑序号不能统一排序，设备时间也可能不一致，因此均不足以可靠判定最终值，必须转入人工纠错，而不能自动覆盖。"
+        },
+        "checker": "kimi",
+        "rounds": 1
+      },
+      "webSearch": {
+        "performed": false,
+        "note": "负责人未启用联网搜索",
+        "pages": []
+      },
+      "existingSolutions": [],
+      "assumptions": [
+        "项目为可运行 Node.js 的环境，node --test 可自动发现 test/*.test.cjs 和根目录 smoke.test.js。",
+        "本轮设计以可执行的 Node 模块、文档和测试作为交付物，不修改受保护文件 smoke.test.js。",
+        "调用 DeepSeek/Doubao/Kimi API 的额度以宿主卡面为准，按量产生费用。",
+        "圆桌结论作为已确认需求：重复姓名绝不自动合并，跨设备序号和设备时间仅提示。"
+      ],
+      "decompositionReason": "采用圆桌结论的按数据生命周期拆法：先建统一身份与冲突规则（T1），再让离线登记、联网合并、人工纠错复用该规则。收益是唯一键与裁决口径一致，避免同名误合并和旧值静默覆盖；代价是增加 T1 前置任务及跨任务依赖。写手按两条调用链分派：deepseek 负责核心规则与联网合并，doubao 负责离线登记与人工纠错，kimi 作为异厂独立复核，减少交接并保证复核异厂。",
+      "clarificationSummary": [],
+      "qualityTier": "balanced"
+    },
+    "dispatched": false,
+    "dispatchable": true
+  },
+  "roleCards": {
+    "deepseek": {
+      "leader": {
+        "role": "leader",
+        "roleLabel": "负责人",
+        "duty": "听懂需求、发任务单、判断交付是否满足需求。",
+        "canSee": "用户原话、决定记录、交付物和测试、复核、花费结论。",
+        "canUse": "只读规划和交付判定。",
+        "mustDeliver": "目标与验收标准明确的任务单，或交付判定。",
+        "outOfScope": "写文件、替成员设计修法或批准红线。",
+        "taskBlock": "为校园迎新服务设计可执行的离线登记、联网合并与人工纠错三环节，统一身份与冲突规则：唯一键合并、重名只提示、同字段冲突转人工、裁决不静默覆盖。",
+        "acceptance": "以本次任务单的验收标准为准",
+        "styleNote": "沿用用户已定风格"
+      },
+      "writer": {
+        "role": "writer",
+        "roleLabel": "写手",
+        "duty": "完成分给你的那一块。",
+        "canSee": "任务单、获准的私有副本与相关验收反馈。",
+        "canUse": "本次获准的副本工具。",
+        "mustDeliver": "任务单指定的产物、验证结果与待确认项。",
+        "outOfScope": "操作其他成员的文件，替用户发布或扩大授权。",
+        "taskBlock": "统一身份与冲突规则模块、联网合并模块",
+        "acceptance": "同名不同学号的记录保持独立且不被自动合并；自动合并仅以学号或证件号等唯一键作为匹配依据；重名记录仅生成人工提示。；同一记录同一字段被多人改成不同值时，该字段进入人工纠错；跨设备离线编辑序号和设备时间仅作提示、不自动决定覆盖；不同字段的非冲突更新可自动合并。；项目新增离线登记、联网合并、人工纠错三个模块和不少于 3 个可自动发现的测试用例；运行 node --test 退出码为 0；现有 smoke.test.js 未被修改且通过。；同一记录同一字段被多人改成不同值时，该字段进入人工纠错；跨设备离线编辑序号和设备时间仅作提示、不自动决定覆盖；不同字段的非冲突更新可自动合并。；项目新增离线登记、联网合并、人工纠错三个模块和不少于 3 个可自动发现的测试用例；运行 node --test 退出码为 0；现有 smoke.test.js 未被修改且通过。",
+        "styleNote": "沿用用户已定风格"
+      }
+    },
+    "doubao": {
+      "writer": {
+        "role": "writer",
+        "roleLabel": "写手",
+        "duty": "完成分给你的那一块。",
+        "canSee": "任务单、获准的私有副本与相关验收反馈。",
+        "canUse": "本次获准的副本工具。",
+        "mustDeliver": "任务单指定的产物、验证结果与待确认项。",
+        "outOfScope": "操作其他成员的文件，替用户发布或扩大授权。",
+        "taskBlock": "离线登记模块、人工纠错模块",
+        "acceptance": "同名不同学号的记录保持独立且不被自动合并；自动合并仅以学号或证件号等唯一键作为匹配依据；重名记录仅生成人工提示。；项目新增离线登记、联网合并、人工纠错三个模块和不少于 3 个可自动发现的测试用例；运行 node --test 退出码为 0；现有 smoke.test.js 未被修改且通过。；人工裁决只约束本次处理所依据的版本；处理期间出现新修改必须重新形成冲突并再次裁决；裁决结果可被记录并查询。；项目新增离线登记、联网合并、人工纠错三个模块和不少于 3 个可自动发现的测试用例；运行 node --test 退出码为 0；现有 smoke.test.js 未被修改且通过。",
+        "styleNote": "沿用用户已定风格"
+      }
+    }
+  },
+  "status": "completed",
+  "files": [
+    "PROJECT.md",
+    "smoke.test.js"
+  ]
+}

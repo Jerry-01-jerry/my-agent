@@ -1,0 +1,8 @@
+package/skills/leader/SKILL.md
+package/skills/library/README.md
+package/skills/library/code/SKILL.md
+package/skills/library/permission/SKILL.md
+package/skills/library/ppt/SKILL.md
+package/skills/library/report/SKILL.md
+package/skills/library/review/SKILL.md
+package/skills/library/ui-design/SKILL.md

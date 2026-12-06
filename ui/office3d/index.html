@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>办公室</title>
+  <link rel="stylesheet" href="./office3d.css">
+  <link rel="stylesheet" href="../interact.css">
+</head>
+<body>
+  <div id="stage" aria-label="3D 办公室画布"></div>
+  <div id="overlay" aria-hidden="true"></div>
+
+  <div class="title" id="office-title">办公室</div>
+
+  <div class="idle-hint" id="idle-hint" role="status">项目开工后，这里实时显示谁在写、谁在测、谁在审</div>
+
+  <div class="rt-banner" id="rt-banner" hidden>
+    <span class="rt-dot"></span>
+    <span class="rt-phase" id="rt-phase">圆桌会议中</span>
+    <span id="rt-topic">等待议题</span>
+  </div>
+
+  <aside class="hud" aria-label="实时状态栏">
+    <h3>今日额度</h3>
+    <div class="grid2" id="hud-quotas"></div>
+
+    <h3>待确认</h3>
+    <div class="approvals" id="hud-approvals"></div>
+    <div class="none" id="hud-empty">暂无待确认项</div>
+
+    <div class="hud-footer">
+      <div class="toggle-row">
+        <span>3D 办公室</span>
+        <button type="button" class="toggle-btn" id="btn-toggle-3d">关闭</button>
+      </div>
+    </div>
+  </aside>
+
+  <div class="disabled-mask" id="disabled-mask" hidden>
+    <div class="disabled-card">
+      <h2>3D 办公室已关闭</h2>
+      <p>3D 办公室已关闭，随时可以重新打开。</p>
+      <button type="button" class="primary-btn" id="btn-enable-3d">重新开启 3D 办公室</button>
+    </div>
+  </div>
+
+  <script src="../tooltip.js"></script>
+  <script type="module" src="./scene.js"></script>
+</body>
+</html>

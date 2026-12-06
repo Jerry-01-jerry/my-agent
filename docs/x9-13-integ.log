@@ -1,0 +1,87 @@
+
+> my-agent@1.0.0 test:integration
+> electron test/integration.js
+
+(electron) 'safeStorage.isEncryptionAvailable' is deprecated and will be removed. Please use 'safeStorage.isAsyncEncryptionAvailable' instead.
+  ok  R11-LNET2 普通配置的假 key 只进入 DSH 两工位的子进程环境
+  ok  provider 状态：deepseek/kimi 有 key，openai 无
+  ok  自动 + 日常 → 分类后 DeepSeek 回答
+  ok  自动 + 代码 → 选 GPT，缺 key 预检回退 DeepSeek（不发 OpenAI 请求）
+  ok  手动 DeepSeek + 读文件 → 拆包 tool_call 执行并回灌，tool_call_id 对上
+  ok  自动 + 联网词 → GPT CLI 联网，CLI 不可用且 Gemini 缺 key 时回退 DeepSeek 普通对话 + 未联网提示
+  ok  混合任务 → 直接拆分提示，不发模型请求
+  ok  无效手动选择 → INVALID_INPUT
+  ok  GPT 请求失败（500）→ 回退 DeepSeek 完成回答，streamId 不撞号
+  ok  Kimi 连续两轮：第二轮请求回灌了第一轮的 reasoning_content
+  ok  DeepSeek 自身失败 → 直接报错，不死循环
+  ok  一直调工具 → 6 轮封顶
+FAIL  旧单聊 UI：回复完成后临时「正在分给 …」状态行消失，保留 reply-meta
+      waitUntil 超时 @     at async /Users/a1/Desktop/my-agent/test/integration.js:560:5 |     at async test (/Users/a1/Desktop/my-agent/test/integration.js:339:5)
+FAIL  群聊 UI：ready 成员勾选、固定顺序请求、不传 tools、气泡标明成员署名
+      waitUntil 超时 @     at async /Users/a1/Desktop/my-agent/test/integration.js:581:5 |     at async test (/Users/a1/Desktop/my-agent/test/integration.js:339:5)
+FAIL  群聊 UI：切换单聊与群聊模式各自恢复历史
+      Expected values to be strictly equal:
+
+false !== true
+
+FAIL  群聊 UI：重新检查新增 ready 成员、点击「让大家互相回应」、Kimi 滑窗第 4 次本地限流错误行并继续下一位
+      完成一轮后「让大家互相回应」应可用
+
+false !== true
+
+FAIL  群聊 UI：停止按钮一次中止所有在途成员（先答完的保留）
+      waitUntil 超时 @     at async /Users/a1/Desktop/my-agent/test/integration.js:730:5 |     at async test (/Users/a1/Desktop/my-agent/test/integration.js:339:5)
+  ok  负责人入口（C1F 单窗口内嵌）与计划起草：#open-leader / openLeaderWindow 不开第二窗、GPT CLI 不可用回退 DeepSeek Pro、修改草案后旧版本不可派发且确认前零工人调用
+  ok  负责人两窗：确认派发全链路 — 主窗逐项呈现指派与响应、本地/公搜/纯文本按策略启用、两窗汇总一致
+  ok  负责人两窗：主窗口 Stop 取消在途计划任务并中止剩余任务
+  ok  负责人两窗：计划运行中关闭负责人窗口（计划继续）→ 重开恢复状态 → 负责人窗口 Stop 取消在途调用
+  ok  R4-A 左侧成员栏：5 个头像与缩写正确、unavailable 变灰并显示原因、单聊点头像切换
+  ok  R4-A 群聊成员勾选：点头像取消与恢复成员，unavailable 点不动
+  ok  R4-A 正在发言标记：群聊发言时侧栏头像出现“正在说”标记，说完自动消失
+FAIL  R4-A 气泡头像：单聊回复、群聊各 AI 回复及负责人指派/汇总均带正确纯 CSS 头像
+      单聊回复应存在
+  ok  R4-A 窄窗口布局（900px）：侧栏不挤坏输入框且无水平溢出
+  ok  R5-A 联网回退顺序（GPT → Gemini 联网 → DeepSeek + 本次未联网）与单聊回退事件 detail 显示
+  ok  R5-A 单聊 GPT CLI 联网（假 codex）：自动模式派 GPT 联网并在单聊气泡下显示来源
+  ok  R5-A 单聊错误气泡（503 OVERLOADED）与群聊失败说明行：显示灰色小字 detail、不含 key、纯文本渲染无 XSS
+FAIL  R6 集成：项目模式完整两轮闭环（选目录→出草稿→确认派发→第1轮测试失败→复核→第2轮修复通过→两窗摘要一致→一键撤销）
+      waitUntil 超时 @     at async /Users/a1/Desktop/my-agent/test/integration.js:1500:7 |     at async /Users/a1/Desktop/my-agent/test/integration.js:351:11
+FAIL  R6-E 集成：P1 宿主注入无 process.env 完成、P2 确认卡实算明示、P3 改测试不暂停、P4/P5 独立暂停禁批准与时长结算、P6 绑 .env 即时提示
+      waitUntil 超时 @     at async /Users/a1/Desktop/my-agent/test/integration.js:1729:7 |     at async /Users/a1/Desktop/my-agent/test/integration.js:351:11
+  ok  R7-A 集成：多群聊隔离、负责人跟随、P1-4 嵌套拒绑、P1-5 项目群禁联网、P3-2/P3-3、过期 scope 拒绝
+  ok  R7-A 集成：三入口清空上下文（取消/确认/轮换sessionId）+ 额度面板与磁盘零密钥泄漏
+FAIL  R7-E 集成 P1-1：同一进程内先项目群发联网触发词、再闲聊发同句，仍路由 openai/web 且不污染 CATEGORY_MAP
+      项目群内应提示禁用联网模式: [{"eventSeq":70,"spaceId":"spc-mxa8g4k0-c7dda3f8","sessionId":"ssess-mxa8g4k0-f52c51eb","requestId":"req-mxa8g4mc-16d20a96","type":"routing","provider":"openai","reason":"需要联网核实最新信息。"},{"eventSeq":71,"spaceId":"spc-mxa8g4k0-c7dda3f8","sessionId":"ssess-mxa8g4k0-f52c51eb","requestId":"req-mxa8g4mc-16d20a96","type":"fallback","from":"openai","to":"deepseek","error":"CLI_NOT_FOUND","ungrounded":true},{"eventSeq":72,"spaceId":"spc-mxa8g4k0-c7dda3f8","sessionId":"ssess-mxa8g4k0-f52c51eb","requestId":"req-mxa8g4mc-16d20a96","type":"notice","provider":"deepseek","reason":"本次未联网，改由 DeepSeek 普通回答。"},{"eventSeq":73,"spaceId":"spc-mxa8g4k0-c7dda3f8","sessionId":"ssess-mxa8g4k0-f52c51eb","requestId":"req-mxa8g4mc-16d20a96","type":"selected","provider":"deepseek","reason":"需要联网核实最新信息。"},{"eventSeq":74,"spaceId":"spc-mxa8g4k0-c7dda3f8","sessionId":"ssess-mxa8g4k0-f52c51eb","requestId":"req-mxa8g4mc-16d20a96","type":"stream-start","streamId":"req-mxa8g4mc-16d20a96:0","provider":"deepseek"}]
+  ok  R7-E 集成 P1-2 + O1 + O3：真实点击改名弹窗（空名/超长拒绝 + 改名成功）、跨日 tooltip、闲聊徽标
+skip  R7-G 集成（真实 Codex 写手）：permissions profile 拦截家目录与他项目标记、项目内可读写、程序测试 exit=0、确认卡无旧风险行 — 已跳过（设 RUN_REAL_CODEX=1 运行）
+FAIL  R7B 集成：闲聊自动找目录建议卡 + 「换一个」「用这个」走 createSpace 自动出草稿 + Notion 假 fetch 写入与零 key 泄露
+      waitUntil 超时 @     at async /Users/a1/Desktop/my-agent/test/integration.js:2534:7 |     at async /Users/a1/Desktop/my-agent/test/integration.js:351:11
+  ok  R7C-A 集成：左侧栏 CLI 复核状态/倍率下拉/禁用 space-bunny/sender 校验 + O-A 提示与「找文件夹」直达建议卡
+FAIL  R7C-D 集成：左侧栏 Kiro/AutoClaw/DSH 悬空链接文案 + O-1「状态未知」点刷新提示与项目草稿实算同步刷新面板
+      waitUntil 超时 @     at async /Users/a1/Desktop/my-agent/test/integration.js:2784:7 |     at async /Users/a1/Desktop/my-agent/test/integration.js:351:11
+SKIP  R7C-A 集成（真实 CLI 复核：Qoder / CodeBuddy / Copilot 可用性与真实独立复核）（默认跳过；设 RUN_REAL_CLI=1 运行）
+SKIP  R7C-D 集成（真实本机检测：DSH 悬空链接回退应用内路径 + Kiro 未安装跳过）（默认跳过；设 RUN_REAL_CLI=1 运行）
+FAIL  R7C-G 集成（智谱复核面板未配置/就绪 + 模型下拉写 config.json + 确认卡复核链含智谱且零 key 泄露）
+      waitUntil 超时 @     at async /Users/a1/Desktop/my-agent/test/integration.js:3055:7 |     at async /Users/a1/Desktop/my-agent/test/integration.js:351:11
+SKIP  R7C-G 集成（真实智谱 API 复核：glm-4.7-flash）（默认跳过；设 RUN_REAL_ZHIPU=1 运行）
+SKIP  R8-K 集成（真实 Kiro CLI 冒烟：claude-sonnet-4.5 只一发合成 diff，记录 credits）（默认跳过；设 RUN_REAL_KIRO=1 运行）
+  ok  R8-D 集成（UI）：确认卡展示「写手可联网搜索（命令行仍断网）」与自查徽标及自检失败降级原因
+  ok  R8-E2 集成（UI）：确认卡装包文案读 writerPackageInstallNotice/Reason——开启时不再显示「不可装新包」，退回断网时显示原因
+skip  R8-D 集成（真实 Codex 写手）：家目录与他项目标记不可读、命令行 curl 失败、写手可自跑 npm test 改→测→通过、主程序 sandbox-exec 测试 exit=0 — 已跳过（设 RUN_REAL_CODEX=1 运行）
+FAIL  R8-E 集成（默认）：写手装包配置透传 + 自动退回断网原因 + 每轮新增依赖单列并进复核
+      Expected values to be strictly equal:
+
+false !== true
+
+skip  R8-E 集成（真实 Codex 域名放行自检）：验证 codex-cli 0.171.0 代理自检与安全降级（放行或自动退回断网、家目录仍不可读） — 已跳过（设 RUN_REAL_CODEX=1 运行）
+  ok  R9-W4 集成：Qoder 沙盒实验开关默认关 + 确认卡字段/R9-I2/残余风险 + TUN 0600 授权与撤销 IPC + 闸门审批横幅
+  ok  R9-L8 集成：双窗二期项目群聊与协作模式 IPC、纯文本安全渲染、actor 防伪造、切群防串群与 MCP 零泄露
+FAIL  R10-G 集成：项目默认启用、旧版兼容、per-space 负责人/协作模式、两窗确认卡/N倍费用/选型/折叠细节/付费卡安全边界与纯文本防XSS
+      B 的负责人被 A 的写入带走了：before=["casual/闲聊=auto","spc-mxa8fo7b-a4af28cf/demo-calc=deepseek","spc-mxa8fvzw-ec3583cd/env-proj=deepseek","spc-mxa8fw1t-55473b70/clean-proj=deepseek","spc-mxa8g3ua-580702c4/项目Alpha=deepseek","spc-mxa8g3ve-bba54f27/项目Beta=deepseek","spc-mxa8g4k0-c7dda3f8/proj-p11=deepseek","spc-mxa8g4na-52de3b6f/项目A-应用内改名成功=deepseek","spc-mxa8g53t-8feb0327/r7b-calc-proj=deepseek","spc-mxa8ggz9-c0c09969/R7D-O1同步验证=deepseek","spc-mxa8gow6-8991365f/R7CG-智谱复核验证=deepseek","spc-mxa8gx3n-21c6815c/L8集成A=deepseek","spc-mxa8gx4k-48f6a23a/L8集成B=deepseek","spc-mxa8gxgb-6faf1e85/默认项目=deepseek","spc-mxa8gxh5-c19f8f30/G旧版兼容=deepseek","spc-mxa8gxlh-3a44f85a/G集成A=deepseek","spc-mxa8gxmd-ed4da109/G集成B=deepseek"] after=["casual/闲聊=auto","spc-mxa8fo7b-a4af28cf/demo-calc=deepseek","spc-mxa8fvzw-ec3583cd/env-proj=deepseek","spc-mxa8fw1t-55473b70/clean-proj=deepseek","spc-mxa8g3ua-580702c4/项目Alpha=deepseek","spc-mxa8g3ve-bba54f27/项目Beta=deepseek","spc-mxa8g4k0-c7dda3f8/proj-p11=deepseek","spc-mxa8g4na-52de3b6f/项目A-应用内改名成功=deepseek","spc-mxa8g53t-8feb0327/r7b-calc-proj=deepseek","spc-mxa8ggz9-c0c09969/R7D-O1同步验证=deepseek","spc-mxa8gow6-8991365f/R7CG-智谱复核验证=deepseek","spc-mxa8gx3n-21c6815c/L8集成A=deepseek","spc-mxa8gx4k-48f6a23a/L8集成B=deepseek","spc-mxa8gxgb-6faf1e85/默认项目=deepseek","spc-mxa8gxh5-c19f8f30/G旧版兼容=deepseek","spc-mxa8gxlh-3a44f85a/G集成A=deepseek","spc-mxa8gxmd-ed4da109/G集成B=deepseek"] scope={"spaceId":"spc-mxa8gxlh-3a44f85a","selectionRevision":28,"sessionId":"lsess-mxa8gxlh-a3489ff8"}
+
+'deepseek' !== 'auto'
+
+  ok  R11-G2 / G1R P2：同一 selectionRevision 下迟到低 settingsRevision 快照与切群过期快照均不覆盖负责人展示
+  ok  R11-G2：按项目分工双窗端到端接线（默认关闭、IPC防伪造、改模式/切群失效、两窗并发只发布一次、锁定码不重试与指纹变更拒派）
+
+33 passed, 14 failed, 7 skipped

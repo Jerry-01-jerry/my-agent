@@ -28,6 +28,7 @@ const draftOutput = (tasks, review = reviewer) => ({
 });
 const textResult = value => ({ ok: true, message: { content: JSON.stringify(value) } });
 const failedReview = () => textResult({ verdict: 'fail', summary: '验收未完成', unmetAcceptanceIds: ['A1'], evidence: [] });
+const freeGemini = { 'gemini:gemini-3.8-flash': { paid: false, unit: 'calls', enforceableCap: true } };
 
 async function withProjectFixture({ planning, work, getProvider = () => null,
   getReviewerProvider = id => id === 'zhipu' ? { projectChat: async () => failedReview() } : null,
@@ -41,7 +42,10 @@ async function withProjectFixture({ planning, work, getProvider = () => null,
   const spaceId = 'spc-r10-ef';
   const pauses = [];
   const pm = createProjectManager({
+    getDefaultLeader: () => 'openai',
     spaceId, autonomyEventsV2: true, getProvider, getReviewerProvider, appendLog: onLog,
+    // These scenarios explicitly approve a free-tier text worker.
+    autonomyPricingTable: freeGemini,
     groupChat: createGroupChat({ getProvider, availabilityOf: async () => false }),
     memberDataDir: path.join(root, 'legacy'), autonomyDataDir: path.join(root, 'autonomy'),
     lockDir: path.join(root, 'locks'), backupBaseDir: path.join(root, 'backups'),
@@ -190,6 +194,7 @@ async function runR10SelectTests(test) {
     let pm;
     const getProvider = () => null;
     pm = createProjectManager({
+      getDefaultLeader: () => 'openai',
       spaceId: 'spc-r10-e-recovery', autonomyEventsV2: true, getProvider,
       memberDataDir: path.join(root, 'data'), lockDir: path.join(root, 'locks'), backupBaseDir: path.join(root, 'backups'),
       groupChat: createGroupChat({ getProvider, availabilityOf: async () => false }),
@@ -284,7 +289,7 @@ async function runR10SelectTests(test) {
       assert.equal((await pm.proposeProject({ text: '验证偏离' })).error, 'DEVIATION_REASON_REQUIRED');
     });
   });
-  await test('R10-EF 起草及次轮拒绝未就绪且省略模型的复核员', async () => {
+  await test('R10-EF 起草保留草稿、次轮拒绝未就绪且省略模型的复核员', async () => {
     let stage = 'draft-unready';
     let sends = 0;
     const unready = { providerId: 'qoder', selectionReason: '希望异厂复核' };
@@ -296,11 +301,12 @@ async function runR10SelectTests(test) {
         ? { projectChat: async () => { sends++; return failedReview(); } }
         : id === 'zhipu' ? { projectChat: async () => failedReview() } : null,
     }, async ({ pm, pauses }) => {
-      const rejected = await pm.proposeProject({ text: '验证未就绪复核' });
+      const proposed = await pm.proposeProject({ text: '验证未就绪复核' });
       stage = 'next-unready';
       const run = await runProjectDraft(pm, { maxRounds: 2 });
-      assert.equal(rejected.error, 'INELIGIBLE_SELECTION');
-      assert.ok(rejected.reasons.includes('NOT_READY'));
+      assert.equal(proposed.ok, true);
+      assert.equal(proposed.draft.roundPlan.reviewerPreference, null);
+      assert.match(proposed.draft.roundPlan.reviewerPreferenceRejected.reason, /NOT_READY/);
       assert.match(run.summary, /INELIGIBLE_SELECTION.*NOT_READY/);
       assert.equal(pauses.length, 0);
       assert.equal(sends, 0);
@@ -504,6 +510,7 @@ async function runR10SelectTests(test) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'r10-ef-plain-'));
     const avail = async id => ({ available: ['openai', 'gemini'].includes(id) });
     const manager = createLeader({ autonomyEventsV2: true, autonomyDataDir: root, getProvider,
+      autonomyPricingTable: freeGemini,
       availabilityOf: avail, projectAvailabilityOf: avail,
       groupChat: createGroupChat({ getProvider, availabilityOf: avail }) });
     try {

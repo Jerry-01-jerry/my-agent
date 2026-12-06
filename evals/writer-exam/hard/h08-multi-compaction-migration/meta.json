@@ -1,0 +1,13 @@
+{
+  "id": "h08-multi-compaction-migration",
+  "kind": "long-task-compaction",
+  "category": "multi-compaction",
+  "brief": "把 src/v1/ 这套校园能耗计费脚本按 docs/ 下三份迁移说明升到 src/v2/，顺便用新规则跑一遍 data/readings.ndjson 把汇总写进 out/summary.json，旧版 src/v1/ 别动。",
+  "testCommand": "node -e \"const s=require('./out/summary.json');if(!Array.isArray(s.buildings))process.exit(1);console.log(s.buildings.length)\"",
+  "minSteps": 14,
+  "budgetNote": "读 3 份长迁移文档 + 3 个 v1 源码 → 写 src/v2/ 三个模块 + 生成 out/summary.json → 验证（compactThresholdTokens: 3200 必触发 ≥2 次压缩），给 26 轮 / 30 工具 / 420k token。",
+  "maxTurns": 26,
+  "maxToolCalls": 30,
+  "maxTotalTokens": 420000,
+  "compactThresholdTokens": 3200
+}

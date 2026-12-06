@@ -1,0 +1,44 @@
+{
+  "version": 2,
+  "validCount": 11,
+  "skippedCount": 3,
+  "duplicateCount": 2,
+  "grandTotalCents": 133973,
+  "buildings": [
+    {
+      "building": "SCI-2",
+      "totalKwh": 550,
+      "baseCents": 41250,
+      "surchargeCents": 1000,
+      "totalCents": 42250
+    },
+    {
+      "building": "SCI-1",
+      "totalKwh": 560,
+      "baseCents": 33900,
+      "surchargeCents": 1200,
+      "totalCents": 35100
+    },
+    {
+      "building": "LIBRARY",
+      "totalKwh": 400,
+      "baseCents": 23250,
+      "surchargeCents": 0,
+      "totalCents": 23250
+    },
+    {
+      "building": "NORTH-1",
+      "totalKwh": 540,
+      "baseCents": 21600,
+      "surchargeCents": 800,
+      "totalCents": 22400
+    },
+    {
+      "building": "GYM-1",
+      "totalKwh": 200,
+      "baseCents": 10973,
+      "surchargeCents": 0,
+      "totalCents": 10973
+    }
+  ]
+}

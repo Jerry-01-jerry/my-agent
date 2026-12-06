@@ -1,0 +1,63 @@
+{
+  "at": "2026-12-04T03:42:45.011Z",
+  "set": "default",
+  "provider": "deepseek",
+  "model": "deepseek-flash",
+  "passed": 3,
+  "total": 3,
+  "tokens": 235147,
+  "spendYuan": 0.5151,
+  "turns": 23,
+  "toolCalls": 26,
+  "compactions": 0,
+  "rows": [
+    {
+      "id": "t01-slugify",
+      "kind": "add-feature",
+      "pass": true,
+      "detail": "ok",
+      "loopOk": true,
+      "code": null,
+      "loopDetail": "",
+      "turns": 7,
+      "toolCalls": 8,
+      "tokens": 50520,
+      "spendYuan": 0.107256,
+      "compactions": 0,
+      "durationMs": 6331,
+      "workspace": "/var/folders/rr/2qpzttyx1wx40qq10f3kf_1w0000gn/T/writer-exam-51OT7Y/t01-slugify"
+    },
+    {
+      "id": "t02-clamp",
+      "kind": "add-feature",
+      "pass": true,
+      "detail": "ok",
+      "loopOk": true,
+      "code": null,
+      "loopDetail": "",
+      "turns": 4,
+      "toolCalls": 3,
+      "tokens": 25249,
+      "spendYuan": 0.054104,
+      "compactions": 0,
+      "durationMs": 3512,
+      "workspace": "/var/folders/rr/2qpzttyx1wx40qq10f3kf_1w0000gn/T/writer-exam-CIaCYc/t02-clamp"
+    },
+    {
+      "id": "t14-ppt-skill",
+      "kind": "deck",
+      "pass": true,
+      "detail": "ok（8 页，sources 4 条）",
+      "loopOk": true,
+      "code": null,
+      "loopDetail": "",
+      "turns": 12,
+      "toolCalls": 15,
+      "tokens": 159378,
+      "spendYuan": 0.353724,
+      "compactions": 0,
+      "durationMs": 22216,
+      "workspace": "/var/folders/rr/2qpzttyx1wx40qq10f3kf_1w0000gn/T/writer-exam-rrGd1b/t14-ppt-skill"
+    }
+  ]
+}

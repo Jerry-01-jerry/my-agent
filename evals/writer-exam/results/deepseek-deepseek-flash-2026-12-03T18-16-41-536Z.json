@@ -1,0 +1,62 @@
+{
+  "at": "2026-12-03T18:16:41.536Z",
+  "provider": "deepseek",
+  "model": "deepseek-flash",
+  "passed": 1,
+  "total": 3,
+  "tokens": 300782,
+  "spendYuan": 0.6799,
+  "turns": 38,
+  "toolCalls": 48,
+  "compactions": 5,
+  "rows": [
+    {
+      "id": "t11-log-report",
+      "kind": "long-task",
+      "pass": true,
+      "detail": "ok",
+      "loopOk": true,
+      "code": null,
+      "loopDetail": "",
+      "turns": 20,
+      "toolCalls": 20,
+      "tokens": 129333,
+      "spendYuan": 0.285912,
+      "compactions": 5,
+      "durationMs": 19331,
+      "workspace": "/var/folders/rr/2qpzttyx1wx40qq10f3kf_1w0000gn/T/writer-exam-W8CxLw/t11-log-report"
+    },
+    {
+      "id": "t13-ui-skill",
+      "kind": "ui-polish",
+      "pass": false,
+      "detail": "style.css 缺少 --ok",
+      "loopOk": true,
+      "code": null,
+      "loopDetail": "",
+      "turns": 8,
+      "toolCalls": 16,
+      "tokens": 79970,
+      "spendYuan": 0.186136,
+      "compactions": 0,
+      "durationMs": 19463,
+      "workspace": "/var/folders/rr/2qpzttyx1wx40qq10f3kf_1w0000gn/T/writer-exam-3iQAlW/t13-ui-skill"
+    },
+    {
+      "id": "t14-ppt-skill",
+      "kind": "deck",
+      "pass": false,
+      "detail": "封面要点超过 2 条",
+      "loopOk": false,
+      "code": "MAX_TOOL_CALLS_EXCEEDED",
+      "loopDetail": "内置写手工具调用次数超过上限（12 次），已停止。",
+      "turns": 10,
+      "toolCalls": 12,
+      "tokens": 91479,
+      "spendYuan": 0.207804,
+      "compactions": 0,
+      "durationMs": 15359,
+      "workspace": "/var/folders/rr/2qpzttyx1wx40qq10f3kf_1w0000gn/T/writer-exam-EaEz2c/t14-ppt-skill"
+    }
+  ]
+}

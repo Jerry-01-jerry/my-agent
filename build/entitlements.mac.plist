@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  C6：未来拿到 Developer ID 证书、开启 hardenedRuntime 时用的 entitlements 模板。
+
+  Electron 应用必须放开 JIT 与未签名可执行内存，否则 V8 起不来（应用一启动就崩）；
+  若之后引入原生模块（node-pty / keytar 之类），再加 disable-library-validation。
+  用法：package.json 的 build.mac.entitlements 与 build.mac.entitlementsInherit 都指向本文件，
+  同时把 build.mac.hardenedRuntime 改为 true，并把 identity 换成 "Developer ID Application: <你的名字> (TEAMID)"。
+-->
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.cs.allow-jit</key>
+  <true/>
+  <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+  <true/>
+  <key>com.apple.security.cs.allow-dyld-environment-variables</key>
+  <true/>
+</dict>
+</plist>

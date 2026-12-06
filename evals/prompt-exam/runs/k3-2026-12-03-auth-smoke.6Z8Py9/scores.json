@@ -1,0 +1,59 @@
+{
+  "vendor": "codex",
+  "repeat": 1,
+  "judgeAvailable": false,
+  "total": {
+    "expected": 1,
+    "scored": 0,
+    "incomplete": 0,
+    "missing": 0,
+    "excluded": 1,
+    "aggregateScore": null,
+    "maxScore": 5,
+    "programSamples": 0,
+    "programPoints": null,
+    "coveredProgramMax": 0,
+    "programMax": 5,
+    "toolExclusions": 0,
+    "echoExclusions": 1
+  },
+  "groups": {
+    "J": {
+      "expected": 1,
+      "scored": 0,
+      "incomplete": 0,
+      "missing": 0,
+      "excluded": 1,
+      "aggregateScore": null,
+      "maxScore": 5,
+      "programSamples": 0,
+      "programPoints": null,
+      "coveredProgramMax": 0,
+      "programMax": 5,
+      "toolExclusions": 0,
+      "echoExclusions": 1
+    }
+  },
+  "rows": [
+    {
+      "caseId": "J19",
+      "repeatIndex": 0,
+      "programMax": 5,
+      "maxScore": 5,
+      "file": "1796252215332-J19-codex-7e6582fe.json",
+      "durationMs": 12031,
+      "usage": {
+        "inputTokens": 14770,
+        "outputTokens": 138,
+        "cachedInputTokens": 3712
+      },
+      "actualModel": null,
+      "actualVendor": null,
+      "toolCallsCount": 0,
+      "transportError": "MODEL_ECHO_MISSING",
+      "status": "excluded",
+      "reason": "MODEL_ECHO_MISSING"
+    }
+  ],
+  "unmatched": []
+}

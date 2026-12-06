@@ -1,0 +1,51 @@
+{
+  "id": "clean-blog",
+  "kind": "web",
+  "name": "极简博客与项目日志页",
+  "description": "宽屏文章头图、居中易读正文栏与文章目录列表，适合技术博客、更新日志、文档专栏与新闻发布。",
+  "source": {
+    "repo": "StartBootstrap/startbootstrap-clean-blog",
+    "url": "https://github.com/StartBootstrap/startbootstrap-clean-blog",
+    "license": "MIT",
+    "licenseUrl": "https://github.com/StartBootstrap/startbootstrap-clean-blog/blob/master/package.json",
+    "author": "Start Bootstrap LLC (David Miller)",
+    "adaptationNote": "改写自 Start Bootstrap Clean Blog 阅读排版与头图结构，移除外部 CDN 依赖，优化中文行高与段落节奏。"
+  },
+  "slots": [
+    "pageTitle", "brand", "navItems", "heroTitle", "heroSubtitle", "posts", "calloutTitle", "calloutBody", "footerText"
+  ],
+  "sampleData": {
+    "pageTitle": "工程笔记 — 多智能体工具箱技术专栏",
+    "brand": "工程笔记",
+    "navItems": [
+      { "label": "首页", "href": "#top" },
+      { "label": "最新文章", "href": "#posts" },
+      { "label": "专栏说明", "href": "#about" }
+    ],
+    "heroTitle": "工程与设计笔记",
+    "heroSubtitle": "记录零依赖文档生成、沙盒隔离与开源模板工程化的实践思考",
+    "posts": [
+      {
+        "tag": "架构实践",
+        "title": "为什么工具箱要先选模板再填内容？",
+        "subtitle": "把视觉骨架与业务文案解耦，让每次交付稳定达到成品水准",
+        "meta": "发布于 2026 年 12 月 3 日 · 阅读约 4 分钟"
+      },
+      {
+        "tag": "安全工程",
+        "title": "在私有副本里构建零越权的文件守卫",
+        "subtitle": "路径归一化、逐段 lstat 检查与批准写集如何共同守住宿主目录",
+        "meta": "发布于 2026 年 11 月 28 日 · 阅读约 6 分钟"
+      },
+      {
+        "tag": "离线交付",
+        "title": "告别外链 CDN：纯 CSS Design Token 的离线网页规范",
+        "subtitle": "无需联网也能在答辩、内网与审阅环境中保持一致字号与对比度",
+        "meta": "发布于 2026 年 11 月 20 日 · 阅读约 5 分钟"
+      }
+    ],
+    "calloutTitle": "关于本专栏",
+    "calloutBody": "本页面由 clean-blog 模板自动填充内容生成，所有样式离线自包含，支持一键替换为任意技术博客、项目周报或更新日志。",
+    "footerText": "工程笔记 · 模板 clean-blog 改写自 StartBootstrap/startbootstrap-clean-blog (MIT License)"
+  }
+}

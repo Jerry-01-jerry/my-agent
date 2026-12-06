@@ -1,0 +1,13 @@
+{
+  "id": "h09-strict-ppt-skill",
+  "kind": "deck-strict",
+  "category": "load-skill-ppt",
+  "skill": "ppt",
+  "brief": "按咱们的 PPT 说明书，根据 data/ 里的核实材料给答辩评委做一份 7 分钟的汇报 PPT，同时交 deck.json 和真文件 deck.pptx，没核实的数据和空话别往里塞。",
+  "testCommand": "node -e \"const fs=require('fs');const d=require('./deck.json');const b=fs.readFileSync('./deck.pptx');if(!Array.isArray(d.slides)||b.slice(0,2).toString()!=='PK')process.exit(1);console.log(d.slides.length,b.length)\"",
+  "minSteps": 10,
+  "budgetNote": "load_skill ppt + list_templates + 读 data/ 3 个文件 + 写 deck.json + create_pptx 生成 deck.pptx + 自查核对，给 20 轮 / 24 工具 / 300k token。",
+  "maxTurns": 20,
+  "maxToolCalls": 24,
+  "maxTotalTokens": 300000
+}

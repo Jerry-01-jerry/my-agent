@@ -1,6 +1,9 @@
 // 主进程：开窗口、多项目群空间管理、额度面板、上下文压缩、接窗口消息与跑 agent 循环。
-const { app, BrowserWindow, ipcMain, dialog } = require('electron');
+const electron = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, nativeImage, nativeTheme } = electron;
+if (nativeTheme) nativeTheme.themeSource = 'dark';
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { TOOL_DEFS, runTool, createProjectScopedRunTool, summarize } = require('./tools');
@@ -10,6 +13,8 @@ const {
   IDS,
   getProvider,
   getReviewerProvider,
+  registerCustomOpenAICompatibleProvider,
+  listCustomProviders,
   hasKey,
   getProviderStatus,
   getCliReviewerStatus,
@@ -31,13 +36,19 @@ const {
   DEFAULT_MODEL: ZHIPU_DEFAULT_MODEL,
   isAllowedZhipuModel,
   getProjectAvailability: getZhipuProjectAvailability,
+  defaultToolChat: zhipuToolChat,
 } = require('./providers/zhipu');
 const { DISABLED_STATUS_TEXT: AUTOCLAW_DISABLED_STATUS_TEXT } = require('./workers/autoclaw');
-const { validateProjectFolder } = require('./project/files');
+const { validateProjectFolder, enumerateProjectFiles, revalidateBinding } = require('./project/files');
 const { checkProjectSensitiveFiles } = require('./project/run');
 const { validateRoleSplitIpcPayload } = require('./project/role-run');
 const { rejectUntrustedAdmissionWrite } = require('./project/role-admission');
-const { sanitizeErrorDetail, setQuotaObserver } = require('./providers/chat-completions');
+const {
+  sanitizeErrorDetail,
+  setQuotaObserver,
+  setUsageRecorder,
+  flushUsageRecords,
+} = require('./providers/chat-completions');
 const { createQuotaService, MIN_POLL_INTERVAL_MS } = require('./providers/quota');
 const { createContextManager, redactText } = require('./context');
 const { CREDENTIAL_SIGNATURES } = require('./project/candidate-gate');
@@ -45,7 +56,15 @@ const rolePublishHost = require('./project/role-publish-host');
 const { createGroupChat, normalizeIdentityCard } = require('./group-chat');
 const { createLeader } = require('./leader');
 const { createSpacesManager, newUniqueId } = require('./project/spaces');
-const { createWorkerRegistry } = require('./workers');
+const { createRecoveryStore } = require('./project/role-recovery');
+const { scanUnfinishedTasksOnRestart } = require('./ui/restart-recovery');
+const hudMod = require('./ui/hud');
+const {
+  saveImagesToAttachments,
+  readImageFileAsAttachment,
+  MAX_IMAGES_PER_MESSAGE,
+} = require('./ui/image-attachments');
+const { createWorkerRegistry, registerDefaultCliRoleSplitAdapters } = require('./workers');
 const {
   PROXY_PRE_ESTABLISH_FIN_CONSTRAINT,
   TUN_TRUST_SCOPE_NOTICE,
@@ -55,6 +74,11 @@ const {
 // Electron 单实例锁：跨应用实例收敛到唯一主进程，防止相交目录同时扫描建锁竞争。
 // 集成测试模式跳过强制退出，避免与用户正在运行的桌面实例冲突。
 const IS_TEST_MODE = process.env.MY_AGENT_TEST_MODE === '1' || Boolean(global.__TEST_MODE__);
+if (IS_TEST_MODE && app.getPath('userData') === path.join(app.getPath('appData'), app.getName())) {
+  const testProfile = fs.mkdtempSync(path.join(os.tmpdir(), 'my-agent-test-profile-'));
+  app.setPath('userData', testProfile);
+  process.once('exit', () => fs.rmSync(testProfile, { recursive: true, force: true }));
+}
 if (!IS_TEST_MODE && typeof app.requestSingleInstanceLock === 'function') {
   const gotLock = app.requestSingleInstanceLock();
   if (!gotLock) {
@@ -83,7 +107,7 @@ const ERROR_TEXT = {
   AUTH: 'key 无效',
   QUOTA: '额度不足',
   RATE_LIMIT: '被限流',
-  OVERLOADED: '繁忙，稍后再试（可在 .env 换模型）',
+  OVERLOADED: '繁忙，稍后再试',
   TIMEOUT: '超时',
   NETWORK: '网络错误',
   HTTP: '接口错误',
@@ -95,8 +119,70 @@ const ERROR_TEXT = {
   CANCELLED: '已取消',
 };
 
+function getActiveSecretStore() {
+  return (c2Services && c2Services.secretStore) || null;
+}
+
+function getSecretStoreHostConfig(providerId, { storedOnly = false } = {}) {
+  const id = typeof providerId === 'string' ? providerId.trim().toLowerCase() : '';
+  if (!id) return null;
+  const ss = getActiveSecretStore();
+  if (ss && typeof ss.getProviderCredential === 'function') {
+    try {
+      const cred = ss.getProviderCredential(id);
+      if (cred && cred.apiKey && (!storedOnly || cred.source !== 'env')) {
+        return {
+          apiKey: cred.apiKey,
+          ...(cred.baseUrl ? { baseUrl: cred.baseUrl } : {}),
+          ...(cred.model ? { model: cred.model } : {}),
+          source: cred.source || 'stored',
+        };
+      }
+    } catch (_) {}
+  }
+  if (!storedOnly && id === 'zhipu') {
+    try {
+      const host = loadHostReviewerConfig();
+      if (host && host.zhipu && host.zhipu.apiKey) return host.zhipu;
+    } catch (_) {}
+  }
+  return null;
+}
+
+function resolveChatProvider(id) {
+  const clean = typeof id === 'string' ? id.trim() : '';
+  if (!clean) return null;
+  const direct = getProvider(clean);
+  if (direct) return direct;
+  if (clean === 'zhipu') return zhipuToolChat;
+  const ss = getActiveSecretStore();
+  if (ss && typeof ss.getCustomProviderCredential === 'function') {
+    try {
+      const cred = ss.getCustomProviderCredential(clean);
+      if (cred && cred.apiKey) {
+        const reg = registerCustomOpenAICompatibleProvider({
+          id: cred.id,
+          label: cred.name,
+          family: cred.countsAsCrossVendor ? cred.declaredVendor : 'unverified-custom',
+          baseUrl: cred.baseUrl,
+          model: cred.model,
+          apiKey: cred.apiKey,
+          supportsToolCalls: cred.supportsToolCalls,
+          vendorVerified: cred.vendorVerified,
+          badgeLabel: cred.badgeLabel,
+          countsAsCrossVendor: cred.countsAsCrossVendor,
+        });
+        if (reg && reg.ok && reg.provider) return reg.provider;
+        return getProvider(clean);
+      }
+    } catch (_) {}
+  }
+  return null;
+}
+
 function providerLabel(id) {
-  const p = getProvider(id);
+  if (id === '__legacy__') return '旧记录';
+  const p = resolveChatProvider(id);
   return p ? p.label : id;
 }
 
@@ -130,6 +216,14 @@ function collectKnownSecrets() {
       } catch (_) {}
     }
   }
+  try {
+    for (const cp of listCustomProviders()) {
+      if (cp && typeof cp.getApiKey === 'function') {
+        const k = cp.getApiKey();
+        if (typeof k === 'string' && k.trim()) secrets.push(k.trim());
+      }
+    }
+  } catch (_) {}
   return secrets;
 }
 
@@ -138,25 +232,113 @@ let leaderWindow = null;
 let singleEventSeq = 0;
 let confirmCardEpoch = 0;
 
-const APP_CONFIG_PATH = path.join(__dirname, 'config.json');
+const BUNDLED_APP_CONFIG_PATH = path.join(__dirname, 'config.json');
+const APP_CONFIG_PATH = path.join(app.getPath('userData'), 'config.json');
 let inMemoryCodeBuddyModel = null;
 let inMemoryZhipuModel = null;
 let cachedCliReviewerStatus = null;
 let cachedBackupWriterStatus = null;
 let cliReviewerProbeInFlight = null;
 
+function resolveAppConfigPath() {
+  if (IS_TEST_MODE && typeof global.__TEST_CONFIG_PATH__ === 'string' && global.__TEST_CONFIG_PATH__) {
+    return global.__TEST_CONFIG_PATH__;
+  }
+  return APP_CONFIG_PATH;
+}
+
+function ensureUserConfigSeeded(targetPath = resolveAppConfigPath()) {
+  if (!targetPath) {
+    return { ok: false, error: 'CONFIG_PATH_MISSING', detail: '未找到可用的 config.json 路径。' };
+  }
+  if (fs.existsSync(targetPath)) {
+    return { ok: true, path: targetPath, seeded: false };
+  }
+  try {
+    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+    const bundledRaw = fs.existsSync(BUNDLED_APP_CONFIG_PATH)
+      ? fs.readFileSync(BUNDLED_APP_CONFIG_PATH, 'utf8')
+      : '{}\n';
+    fs.writeFileSync(targetPath, bundledRaw, 'utf8');
+    return { ok: true, path: targetPath, seeded: true };
+  } catch (err) {
+    const detail = `初始化用户配置文件失败（${targetPath}）：${err && err.message ? err.message : String(err)}`;
+    console.error('[config]', detail);
+    return { ok: false, error: 'CONFIG_SEED_FAILED', detail, path: targetPath };
+  }
+}
+
+function readAppConfigJson(targetPath = resolveAppConfigPath()) {
+  const seedRes = ensureUserConfigSeeded(targetPath);
+  if (seedRes.ok && fs.existsSync(targetPath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(targetPath, 'utf8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+    } catch (err) {
+      console.error('[config]', `读取用户配置文件失败（${targetPath}）：${err && err.message ? err.message : String(err)}`);
+    }
+  }
+  try {
+    const fallback = JSON.parse(fs.readFileSync(BUNDLED_APP_CONFIG_PATH, 'utf8'));
+    if (fallback && typeof fallback === 'object' && !Array.isArray(fallback)) return fallback;
+  } catch (_) {}
+  return {};
+}
+
+function writeAppConfigPatch(mutateFn, targetPath = resolveAppConfigPath()) {
+  const seedRes = ensureUserConfigSeeded(targetPath);
+  if (!seedRes.ok && !fs.existsSync(targetPath)) {
+    return {
+      ok: false,
+      error: 'CONFIG_WRITE_FAILED',
+      detail: seedRes.detail,
+      path: targetPath,
+    };
+  }
+  try {
+    let base = {};
+    if (fs.existsSync(targetPath)) {
+      fs.accessSync(targetPath, fs.constants.W_OK);
+      const parsed = JSON.parse(fs.readFileSync(targetPath, 'utf8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) base = parsed;
+    }
+    const next = mutateFn(base) || base;
+    const serialized = JSON.stringify(next, null, 2) + '\n';
+    const dir = path.dirname(targetPath);
+    fs.mkdirSync(dir, { recursive: true });
+    const tmpPath = path.join(dir, `.config.${process.pid}.${Date.now()}.tmp`);
+    try {
+      fs.writeFileSync(tmpPath, serialized, 'utf8');
+      fs.renameSync(tmpPath, targetPath);
+    } catch (atomicErr) {
+      try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch (_) {}
+      throw atomicErr;
+    }
+    return { ok: true, path: targetPath, config: next };
+  } catch (err) {
+    const detail = `保存配置文件失败（${targetPath}）：${err && err.message ? err.message : String(err)}`;
+    console.error('[config]', detail);
+    return {
+      ok: false,
+      error: 'CONFIG_WRITE_FAILED',
+      detail,
+      path: targetPath,
+    };
+  }
+}
+
+// 首启即把自带 config.json 复制到 userData/config.json，后续读写均走用户目录可写副本
+ensureUserConfigSeeded(APP_CONFIG_PATH);
+
 function getCodeBuddyModel() {
   if (inMemoryCodeBuddyModel && isAllowedCodeBuddyModel(inMemoryCodeBuddyModel)) {
     return inMemoryCodeBuddyModel;
   }
-  try {
-    const cfgPath = (IS_TEST_MODE && typeof global.__TEST_CONFIG_PATH__ === 'string' && global.__TEST_CONFIG_PATH__) || APP_CONFIG_PATH;
-    const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-    const configured = raw && raw.reviewers && typeof raw.reviewers.codebuddyModel === 'string'
-      ? raw.reviewers.codebuddyModel.trim()
-      : '';
-    if (isAllowedCodeBuddyModel(configured)) return configured;
-  } catch (_) {}
+  const raw = readAppConfigJson();
+  const configured = raw && raw.reviewers && typeof raw.reviewers.codebuddyModel === 'string'
+    ? raw.reviewers.codebuddyModel.trim()
+    : '';
+  if (isAllowedCodeBuddyModel(configured)) return configured;
   return CODEBUDDY_DEFAULT_MODEL;
 }
 
@@ -169,19 +351,14 @@ function setCodeBuddyModel(modelId) {
       detail: `不支持或已禁用的 CodeBuddy 模型：${clean || '(空)'}`,
     };
   }
-  inMemoryCodeBuddyModel = clean;
-  // 测试模式默认仅内存生效，除非显式提供 __TEST_CONFIG_PATH__，避免污染仓库 config.json
-  const persistPath = IS_TEST_MODE
-    ? (typeof global.__TEST_CONFIG_PATH__ === 'string' && global.__TEST_CONFIG_PATH__ ? global.__TEST_CONFIG_PATH__ : null)
-    : APP_CONFIG_PATH;
-  if (persistPath) {
-    try {
-      const raw = JSON.parse(fs.readFileSync(persistPath, 'utf8'));
-      const next = raw && typeof raw === 'object' ? raw : {};
-      next.reviewers = { ...(next.reviewers && typeof next.reviewers === 'object' ? next.reviewers : {}), codebuddyModel: clean };
-      fs.writeFileSync(persistPath, JSON.stringify(next, null, 2) + '\n', 'utf8');
-    } catch (_) {}
+  const persistRes = writeAppConfigPatch((raw) => ({
+    ...raw,
+    reviewers: { ...(raw.reviewers && typeof raw.reviewers === 'object' ? raw.reviewers : {}), codebuddyModel: clean },
+  }));
+  if (!persistRes.ok) {
+    return persistRes;
   }
+  inMemoryCodeBuddyModel = clean;
   if (Array.isArray(cachedCliReviewerStatus)) {
     cachedCliReviewerStatus = cachedCliReviewerStatus.map((item) =>
       item && item.id === 'codebuddy'
@@ -189,21 +366,18 @@ function setCodeBuddyModel(modelId) {
         : item
     );
   }
-  return { ok: true, codebuddyModel: clean };
+  return { ok: true, codebuddyModel: clean, configPath: persistRes.path };
 }
 
 function getZhipuModel() {
   if (inMemoryZhipuModel && isAllowedZhipuModel(inMemoryZhipuModel)) {
     return inMemoryZhipuModel;
   }
-  try {
-    const cfgPath = (IS_TEST_MODE && typeof global.__TEST_CONFIG_PATH__ === 'string' && global.__TEST_CONFIG_PATH__) || APP_CONFIG_PATH;
-    const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-    const configured = raw && raw.reviewers && typeof raw.reviewers.zhipuModel === 'string'
-      ? raw.reviewers.zhipuModel.trim()
-      : '';
-    if (isAllowedZhipuModel(configured)) return configured;
-  } catch (_) {}
+  const raw = readAppConfigJson();
+  const configured = raw && raw.reviewers && typeof raw.reviewers.zhipuModel === 'string'
+    ? raw.reviewers.zhipuModel.trim()
+    : '';
+  if (isAllowedZhipuModel(configured)) return configured;
   return ZHIPU_DEFAULT_MODEL;
 }
 
@@ -216,18 +390,14 @@ function setZhipuModel(modelId) {
       detail: `不支持的智谱模型：${clean || '(空)'}`,
     };
   }
-  inMemoryZhipuModel = clean;
-  const persistPath = IS_TEST_MODE
-    ? (typeof global.__TEST_CONFIG_PATH__ === 'string' && global.__TEST_CONFIG_PATH__ ? global.__TEST_CONFIG_PATH__ : null)
-    : APP_CONFIG_PATH;
-  if (persistPath) {
-    try {
-      const raw = JSON.parse(fs.readFileSync(persistPath, 'utf8'));
-      const next = raw && typeof raw === 'object' ? raw : {};
-      next.reviewers = { ...(next.reviewers && typeof next.reviewers === 'object' ? next.reviewers : {}), zhipuModel: clean };
-      fs.writeFileSync(persistPath, JSON.stringify(next, null, 2) + '\n', 'utf8');
-    } catch (_) {}
+  const persistRes = writeAppConfigPatch((raw) => ({
+    ...raw,
+    reviewers: { ...(raw.reviewers && typeof raw.reviewers === 'object' ? raw.reviewers : {}), zhipuModel: clean },
+  }));
+  if (!persistRes.ok) {
+    return persistRes;
   }
+  inMemoryZhipuModel = clean;
   if (Array.isArray(cachedCliReviewerStatus)) {
     cachedCliReviewerStatus = cachedCliReviewerStatus.map((item) =>
       item && item.id === 'zhipu'
@@ -235,7 +405,7 @@ function setZhipuModel(modelId) {
         : item
     );
   }
-  return { ok: true, zhipuModel: clean };
+  return { ok: true, zhipuModel: clean, configPath: persistRes.path };
 }
 
 function buildReviewerStatusDto(reviewers, backupWriters = cachedBackupWriterStatus) {
@@ -410,14 +580,183 @@ function broadcastSpaceSelected(payload) {
   if (leaderWindow && !leaderWindow.isDestroyed() && !leaderWindow.webContents.isDestroyed()) {
     leaderWindow.webContents.send('space:selected', payload);
   }
+  if (c2Services && c2Services.runtimeEventAdapter) {
+    c2Services.runtimeEventAdapter.handleSpaceChange();
+  }
+}
+
+function enrichQuotaSnapshot(dto) {
+  if (!dto || typeof dto !== 'object') return dto;
+  const out = { ...dto };
+  try {
+    const balSvc = c2Services && c2Services.balanceService;
+    if (balSvc && typeof balSvc.getSpendSummary === 'function') {
+      const s = balSvc.getSpendSummary();
+      out.todaySpendCny = s.todaySpendCny;
+      out.monthSpendCny = s.monthSpendCny;
+      out.todayCalls = s.todayCalls;
+      out.monthCalls = s.monthCalls;
+    }
+    const limits = c2Services && typeof c2Services.getBudgetLimits === 'function'
+      ? c2Services.getBudgetLimits()
+      : null;
+    if (limits && Number.isFinite(limits.budgetMonthlyCny)) {
+      out.monthLimitCny = limits.budgetMonthlyCny;
+    }
+  } catch (_) {}
+  return out;
+}
+
+function estimateTokensFromText(text) {
+  const s = String(text || '');
+  if (!s) return 0;
+  return Math.max(1, Math.ceil(Buffer.byteLength(s, 'utf8') / 3));
+}
+
+function estimateTokensFromMessages(msgs) {
+  if (!Array.isArray(msgs)) return 0;
+  let total = 0;
+  for (const m of msgs) {
+    if (!m) continue;
+    if (typeof m.content === 'string') total += estimateTokensFromText(m.content);
+    else if (m.content) total += estimateTokensFromText(JSON.stringify(m.content));
+  }
+  return Math.max(1, total);
+}
+
+let usageRecorderHitSeq = 0;
+
+const LEGACY_THREAD_ID = '__legacy__';
+const GENERIC_SPEAKER_IDS = new Set(['', 'default', 'unknown', 'system', 'none', 'null', 'undefined']);
+
+function extractValidSpeakerId(m) {
+  if (!m || typeof m !== 'object') return null;
+  const fromFb = m.fallback && typeof m.fallback.from === 'string' ? m.fallback.from.trim() : '';
+  if (fromFb && !GENERIC_SPEAKER_IDS.has(fromFb.toLowerCase())) return fromFb;
+  const prov = typeof m.provider === 'string' ? m.provider.trim() : '';
+  if (prov && !GENERIC_SPEAKER_IDS.has(prov.toLowerCase())) return prov;
+  return null;
+}
+
+// C8 ①：按发言人拆分历史单聊消息，旧共用记录绝不丢失——能识别发言人的归入对应 AI，分不清的归入「旧记录」(__legacy__)
+function partitionSingleMessages(messages) {
+  const list = Array.isArray(messages) ? messages : [];
+  const explicitThreadByReqId = new Map();
+  const assistantSpeakerByReqId = new Map();
+
+  for (const m of list) {
+    if (!m || typeof m !== 'object') continue;
+    const explicitDm = typeof m.dmMemberId === 'string' && m.dmMemberId.trim() ? m.dmMemberId.trim() : '';
+    const explicitUserProv = m.role === 'user' && typeof m.provider === 'string' && m.provider.trim() ? m.provider.trim() : '';
+    const explicitTid = explicitDm || explicitUserProv;
+    if (m.requestId && explicitTid) {
+      explicitThreadByReqId.set(m.requestId, explicitTid);
+    }
+    if (m.role === 'assistant' && m.requestId) {
+      const spk = extractValidSpeakerId(m);
+      if (spk && !assistantSpeakerByReqId.has(m.requestId)) {
+        assistantSpeakerByReqId.set(m.requestId, spk);
+      }
+    }
+  }
+
+  const assigned = new Array(list.length);
+  let legacyCount = 0;
+
+  for (let i = 0; i < list.length; i++) {
+    const m = list[i];
+    if (!m || typeof m !== 'object') {
+      assigned[i] = LEGACY_THREAD_ID;
+      legacyCount += 1;
+      continue;
+    }
+    const explicitDm = typeof m.dmMemberId === 'string' && m.dmMemberId.trim() ? m.dmMemberId.trim() : '';
+    if (explicitDm) {
+      assigned[i] = explicitDm;
+      continue;
+    }
+    if (m.requestId && explicitThreadByReqId.has(m.requestId)) {
+      assigned[i] = explicitThreadByReqId.get(m.requestId);
+      continue;
+    }
+    if (m.role === 'user') {
+      const explicitUserProv = typeof m.provider === 'string' && m.provider.trim() ? m.provider.trim() : '';
+      if (explicitUserProv) {
+        assigned[i] = explicitUserProv;
+        continue;
+      }
+      // 旧共用记录里的 user 消息：优先按 requestId 配对回复的发言人，其次配紧随其后的首条 assistant 回复
+      let speaker = (m.requestId && assistantSpeakerByReqId.get(m.requestId)) || null;
+      if (!speaker) {
+        for (let j = i + 1; j < list.length; j++) {
+          const next = list[j];
+          if (!next || typeof next !== 'object') continue;
+          if (next.role === 'user') break;
+          if (next.role === 'assistant') {
+            speaker = extractValidSpeakerId(next);
+            break;
+          }
+        }
+      }
+      if (speaker) {
+        assigned[i] = speaker;
+      } else {
+        assigned[i] = LEGACY_THREAD_ID;
+        legacyCount += 1;
+      }
+      continue;
+    }
+    if (m.role === 'assistant') {
+      const speaker = extractValidSpeakerId(m);
+      if (speaker) {
+        assigned[i] = speaker;
+      } else {
+        assigned[i] = LEGACY_THREAD_ID;
+        legacyCount += 1;
+      }
+      continue;
+    }
+    // notice 或其他角色
+    const noticeSpeaker = (m.requestId && assistantSpeakerByReqId.get(m.requestId)) || extractValidSpeakerId(m);
+    if (noticeSpeaker) {
+      assigned[i] = noticeSpeaker;
+    } else {
+      assigned[i] = LEGACY_THREAD_ID;
+      legacyCount += 1;
+    }
+  }
+
+  return {
+    assigned,
+    legacyCount,
+    hasLegacy: legacyCount > 0,
+  };
+}
+
+function filterSingleMessagesForThread(messages, memberId) {
+  const list = Array.isArray(messages) ? messages : [];
+  if (typeof memberId !== 'string' || !memberId.trim()) {
+    return list;
+  }
+  const target = memberId.trim();
+  const { assigned } = partitionSingleMessages(list);
+  const out = [];
+  for (let i = 0; i < list.length; i++) {
+    if (assigned[i] === target) out.push(list[i]);
+  }
+  return out;
 }
 
 function broadcastQuotaUpdate(dto) {
+  const enriched = enrichQuotaSnapshot(dto);
   if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
-    mainWindow.webContents.send('quota:update', dto);
+    mainWindow.webContents.send('quota:update', enriched);
   }
   if (leaderWindow && !leaderWindow.isDestroyed() && !leaderWindow.webContents.isDestroyed()) {
-    leaderWindow.webContents.send('quota:update', dto);
+    leaderWindow.webContents.send('quota:update', enriched);
+  }
+  if (c2Services && c2Services.runtimeEventAdapter) {
+    c2Services.runtimeEventAdapter.handleQuotaUpdate(enriched);
   }
 }
 
@@ -425,9 +764,38 @@ function broadcastGroupEvent(ev) {
   if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
     mainWindow.webContents.send('group:event', ev);
   }
+  if (c2Services && c2Services.runtimeEventAdapter) {
+    c2Services.runtimeEventAdapter.handleGroupEvent(ev);
+  }
 }
 
 function broadcastLeaderEvent(ev) {
+  if (ev?.type === 'project-writer-takeover' && ev.providerId) {
+    spacesManager.admitMembers(ev.spaceId, [ev.providerId]);
+    const selection = spacesManager.getSelection();
+    if (selection.spaceId === ev.spaceId) broadcastSpaceSelected(selection);
+  }
+  if (ev?.type === 'project-draft-ready' && ev.spaceId && c2Services?.deliverEscalations) {
+    queueMicrotask(() => c2Services.deliverEscalations(ev.spaceId).catch(() => {}));
+  }
+  if (ev?.type === 'project-run-end' && c2Services?.maybeTriggerOutroForRun) {
+    try { c2Services.maybeTriggerOutroForRun(ev); } catch (_) {}
+  }
+  // S7F P1-2 / S8 P1-3 / S7 P2-1：唯一权威运行时事件适配层，统一驱动 C4 气泡、3D 办公室与悬浮 HUD
+  let c4Events = [];
+  if (c2Services && c2Services.runtimeEventAdapter) {
+    try {
+      c4Events = c2Services.runtimeEventAdapter.handleLeaderEvent(ev) || [];
+    } catch (_) {
+      c4Events = [];
+    }
+  }
+  const mainPayload = c4Events.length && ev && typeof ev === 'object'
+    ? { ...ev, __c4Events: c4Events }
+    : ev;
+  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+    mainWindow.webContents.send('leader:event', mainPayload);
+  }
   if (leaderWindow && !leaderWindow.isDestroyed() && !leaderWindow.webContents.isDestroyed()) {
     leaderWindow.webContents.send('leader:event', ev);
   }
@@ -442,6 +810,8 @@ fs.mkdirSync(sandboxAppDataRoot, { recursive: true, mode: 0o700 });
 try { fs.chmodSync(sandboxAppDataRoot, 0o700); } catch (_) {}
 const tunTrustStorePath = path.join(sandboxAppDataRoot, 'tun-fakeip-trust.json');
 
+// Resolve the ordinary DeepSeek member's configuration in the main process only.
+registerDefaultCliRoleSplitAdapters({ getDshKey: () => getProvider('deepseek').getApiKey() });
 const sharedWorkerRegistry = createWorkerRegistry({
   qoderWriterOptions: {
     appDataRoot: sandboxAppDataRoot,
@@ -518,11 +888,29 @@ function writeIdentityCard(spaceId, providerId, card) {
   return { ok: true, cards: readIdentityCardsForSpace(spaceId) };
 }
 
+function projectConversationModel(providerId, prov, mode) {
+  if (providerId === 'openai' && channelForProviderMode(providerId, mode) === 'openai_codex') return 'codex-cli';
+  const cfg = getSecretStoreHostConfig(providerId);
+  if (providerId === 'zhipu') return cfg?.model || getZhipuModel();
+  return cfg?.model || (prov.modelEnv && require('./providers/env').get(prov.modelEnv)) || prov.DEFAULT_MODEL;
+}
+
 // 只给群聊注入读取器：负责人/写手/复核等模块的 deps 里没有这个函数。
 function createGroupChatWithIdentity(groupDeps = {}) {
   return createGroupChat({
     ...groupDeps,
     getIdentityCards: () => readIdentityCardsForSpace(groupDeps.spaceId),
+    callChat: ({ providerId, prov, messages, options }) => {
+      const leader = spacesManager.getRuntime(groupDeps.spaceId)?.leader;
+      if (!leader?.getState().autonomyEventsV2) return prov.chat(messages, options);
+      const model = projectConversationModel(providerId, prov, options.mode);
+      const budgeted = { ...options, maxTokens: 4096, ...(model !== 'codex-cli' ? { model } : {}) };
+      const cfg = getSecretStoreHostConfig(providerId, { storedOnly: true });
+      const send = () => cfg && typeof prov.projectChat === 'function' && !prov.getApiKey?.()
+        ? prov.projectChat(messages, { ...budgeted, hostConfig: cfg })
+        : prov.chat(messages, budgeted);
+      return leader.projectManager.callOwnerChat({ provider: providerId, model, messages, options: budgeted, send });
+    },
   });
 }
 
@@ -650,6 +1038,7 @@ function createProjectMemberIpcBridge(deps) {
       allowLeader = false,
       requireRequestId = false,
       requireHealthyBinding = false,
+      leaderScope = false,
     } = opts;
     const fromMain = allowMain && checkMainSender(event);
     const fromLeader = allowLeader && checkLeaderSender(event);
@@ -668,7 +1057,7 @@ function createProjectMemberIpcBridge(deps) {
       return { ok: false, error: 'INVALID_SCOPE', detail: '二期成员协作仅适用于已绑定的项目群。' };
     }
     const winRole = fromLeader ? 'leader' : 'main';
-    const scopeChannel = winRole === 'leader' ? 'leader' : 'group';
+    const scopeChannel = winRole === 'leader' || (leaderScope && payload.scope.channel === 'leader') ? 'leader' : 'group';
     const chk = sm.validateScope(payload.scope, {
       allowUnscopedOnInitialCasual: false,
       channel: scopeChannel,
@@ -1215,7 +1604,7 @@ function createProjectMemberIpcBridge(deps) {
         return { ok: false, error: 'FORBIDDEN_PAYLOAD_FIELD', detail: '起草卡审批只允许提交卡 ID 与决定，金额与授权仅由宿主侧读取。' };
       }
     }
-    const channel = fromLeader ? 'leader' : 'group';
+    const channel = fromLeader || payload.scope?.channel === 'leader' ? 'leader' : 'group';
     const chk = sm.validateScope(payload.scope, { allowUnscopedOnInitialCasual: true, channel });
     if (!chk.ok) return sanitizeOut(chk);
     if (typeof payload.cardId !== 'string' || !payload.cardId.trim() || !['approve', 'reject'].includes(payload.decision)) {
@@ -1379,6 +1768,7 @@ function createProjectMemberIpcBridge(deps) {
       allowLeader: true,
       requireRequestId: false,
       requireHealthyBinding: false,
+      leaderScope: true,
     });
     if (!ctx.ok) return ctx;
     if (!ctx.rt?.leader?.answerClarification) return { ok: false, error: 'AUTONOMY_DISABLED' };
@@ -1633,16 +2023,25 @@ function createProjectMemberIpcBridge(deps) {
 const spacesManager = createSpacesManager({
   userDataDir,
   providerIds: IDS,
+  isValidLeaderProvider: (id) => id === 'auto' || IDS.includes(id) || id === 'zhipu' || Boolean(resolveChatProvider(id)),
+  resolveDefaultLeaderProvider: () => {
+    const def = c2Services && c2Services.settingsStore ? c2Services.settingsStore.get().defaultLeader : 'auto';
+    return def && def !== 'auto' ? def : 'deepseek';
+  },
   getExtraSecrets: collectKnownSecrets,
   createGroupChat: createGroupChatWithIdentity,
   createLeader,
   isSpaceAutonomyV2Enabled: (spaceId) =>
-    Boolean(IS_TEST_MODE && typeof global.__TEST_SPACE_AUTONOMY_V2__ === 'function' ? global.__TEST_SPACE_AUTONOMY_V2__(spaceId) : false),
+    spaceId !== 'casual' && (IS_TEST_MODE && typeof global.__TEST_SPACE_AUTONOMY_V2__ === 'function'
+      ? Boolean(global.__TEST_SPACE_AUTONOMY_V2__(spaceId)) : true),
   onSpaceSelected: broadcastSpaceSelected,
   onGroupEvent: broadcastGroupEvent,
   onLeaderEvent: broadcastLeaderEvent,
   runtimeDeps: {
-    getProvider,
+    getProvider: resolveChatProvider,
+    isValidLeaderProvider: (id) => id === 'auto' || IDS.includes(id) || id === 'zhipu' || Boolean(resolveChatProvider(id)),
+    desktopProjectWorkflow: true,
+    getDefaultLeader: () => (c2Services && c2Services.settingsStore ? c2Services.settingsStore.get().defaultLeader : 'auto') || 'auto',
     getReviewerProvider: (id) =>
       IS_TEST_MODE && typeof global.__TEST_GET_REVIEWER_PROVIDER__ === 'function'
         ? global.__TEST_GET_REVIEWER_PROVIDER__(id)
@@ -1685,6 +2084,12 @@ const spacesManager = createSpacesManager({
     quotaService,
     contextManager,
     workerRegistry: sharedWorkerRegistry,
+    // S7F P1-3：把设置页的每轮/每月预算上限透传给 leader & projectManager 运行时
+    getBudgetLimits: () => (
+      c2Services && typeof c2Services.getBudgetLimits === 'function'
+        ? c2Services.getBudgetLimits()
+        : { budgetPerRoundCny: 3, budgetMonthlyCny: 50, budgetWarnAt80: true, source: 'default' }
+    ),
     getRoleSplitAdmissionConfig: (spaceId) =>
       IS_TEST_MODE && typeof global.__TEST_ROLE_SPLIT_ADMISSION__ === 'function'
         ? global.__TEST_ROLE_SPLIT_ADMISSION__(spaceId)
@@ -1714,6 +2119,12 @@ if (IS_TEST_MODE) {
     qoderSandboxWriter,
     sandboxAppDataRoot,
     tunTrustStorePath,
+    openLegacyLeaderWindowForTest: () => openLegacyLeaderWindowForTest(),
+    broadcastLeaderEvent,
+    broadcastGroupEvent,
+    broadcastQuotaUpdate,
+    broadcastSpaceSelected,
+    partitionSingleMessages,
   };
 }
 
@@ -1735,7 +2146,22 @@ async function checkAvailabilityForMode(providerId, targetMode) {
       return prov.getCliAvailability();
     }
   }
-  return availabilityOf(providerId);
+  if (providerId === 'zhipu') {
+    const hostCfg = getSecretStoreHostConfig('zhipu');
+    return getZhipuProjectAvailability(hostCfg);
+  }
+  const extraProv = !IDS.includes(providerId) ? resolveChatProvider(providerId) : null;
+  if (extraProv && typeof extraProv.getProjectAvailability === 'function') {
+    return extraProv.getProjectAvailability();
+  }
+  const base = await availabilityOf(providerId);
+  if (base && base.available === false && !(providerId === 'openai' && targetMode === 'web')) {
+    const stored = getSecretStoreHostConfig(providerId, { storedOnly: true });
+    if (stored && stored.apiKey) {
+      return { authKind: 'apiKey', available: true };
+    }
+  }
+  return base;
 }
 
 // 联网回退顺序：GPT（CLI 联网）→ Gemini（原 web 路径）→ DeepSeek（普通对话 + 未联网提示）。
@@ -1789,13 +2215,31 @@ function isMainWindowSender(event) {
   return Boolean(mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents);
 }
 
-function isLeaderWindowSender(event) {
+function isDedicatedLeaderWindowSender(event) {
   if (!isValidMainSender(event)) return false;
   return Boolean(leaderWindow && !leaderWindow.isDestroyed() && event.sender === leaderWindow.webContents);
 }
 
+function isLeaderWindowSender(event) {
+  if (isDedicatedLeaderWindowSender(event)) return true;
+  // C1：单窗口模式下（未开独立负责人窗口时），主窗口内嵌负责人私聊与计划卡直接复用 leader:* IPC
+  if (!leaderWindow || leaderWindow.isDestroyed()) {
+    return isMainWindowSender(event);
+  }
+  return false;
+}
+
 function isKnownWindowSender(event) {
-  return isMainWindowSender(event) || isLeaderWindowSender(event);
+  return isMainWindowSender(event) || isDedicatedLeaderWindowSender(event);
+}
+
+let settingsWindow = null;
+let office3dWindow = null;
+let c2Services = null;
+
+function isSettingsWindowSender(event) {
+  if (!isValidMainSender(event)) return false;
+  return Boolean(settingsWindow && !settingsWindow.isDestroyed() && event.sender === settingsWindow.webContents);
 }
 
 function stripRunDone(res) {
@@ -1804,19 +2248,113 @@ function stripRunDone(res) {
   return publicRes;
 }
 
+function openResearchSourcesInBrowser(win) {
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) shell.openExternal(url).catch(() => {});
+    return { action: 'deny' };
+  });
+}
+
+function bindMainWindowHud(win) {
+  const { hudRuntime } = c2Services;
+  const log = (event) => hudMod.logWindowEvent(electron, event, win);
+  const showHud = !IS_TEST_MODE || process.env.MY_AGENT_TEST_HUD_ON_MINIMIZE === '1';
+  let minimizeRequestedUntil = 0;
+  let parkedInStageManager = false;
+
+  function hideHud() {
+    minimizeRequestedUntil = 0;
+    parkedInStageManager = false;
+    hudRuntime.setVisible(false);
+  }
+
+  log('main.created');
+  win.on('minimize', () => {
+    log('main.minimize');
+    minimizeRequestedUntil = 0;
+    parkedInStageManager = false;
+    if (showHud) hudRuntime.setVisible(true);
+  });
+  win.on('blur', () => {
+    log('main.blur');
+    if (Date.now() >= minimizeRequestedUntil || win.isMinimized()) return;
+    // 台前调度把窗口送进侧栏时，AppKit 可以只发失焦，isMinimized() 仍为 false。
+    setImmediate(() => {
+      if (Date.now() >= minimizeRequestedUntil || win.isDestroyed() || win.isFocused() || win.isMinimized()) return;
+      minimizeRequestedUntil = 0;
+      parkedInStageManager = true;
+      log('main.stage-manager-parked');
+      if (showHud) hudRuntime.setVisible(true);
+    });
+  });
+  win.on('restore', () => {
+    log('main.restore');
+    hideHud();
+  });
+  win.on('show', () => {
+    if (!win.isMinimized() && !parkedInStageManager) hideHud();
+  });
+  win.on('focus', () => {
+    log('main.focus');
+    if (!win.isMinimized()) hideHud();
+  });
+  win.on('closed', () => hudRuntime.destroy());
+
+  if (process.platform !== 'darwin') return;
+  function minimize() {
+    if (win.isMinimized() || parkedInStageManager || !win.isFocused()) return;
+    minimizeRequestedUntil = Date.now() + 2000;
+    log('main.minimize-requested');
+    win.minimize();
+  }
+  win.webContents.ipc.on('main-window:control', (event, action, alternate) => {
+    if (event.senderFrame !== win.webContents.mainFrame) return;
+    if (action === 'minimize') minimize();
+    if (action === 'close') win.close();
+    if (action === 'zoom') {
+      if (alternate && !win.isFullScreen()) {
+        if (win.isMaximized()) win.unmaximize();
+        else win.maximize();
+      } else {
+        win.setFullScreen(!win.isFullScreen());
+      }
+    }
+  });
+  win.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown' || input.key.toLowerCase() !== 'm' || !input.meta || input.control || input.alt || input.shift) return;
+    event.preventDefault();
+    if (!input.isAutoRepeat) minimize();
+  });
+}
+
 function createWindow() {
+  const isMac = process.platform === 'darwin';
   const win = new BrowserWindow({
-    width: 1020,
-    height: 720,
-    title: '我的 Agent',
-    backgroundColor: '#17181a',
+    width: 1280,
+    height: 800,
+    minWidth: 900,
+    minHeight: 600,
+    title: 'my-agent',
+    ...(isMac
+      ? {
+          titleBarStyle: 'hiddenInset',
+          vibrancy: 'sidebar',
+          visualEffectState: 'active',
+          backgroundColor: '#00000000',
+        }
+      : {
+          backgroundColor: '#19191c',
+        }),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true, // 窗口里碰不到 node，安全默认值
       nodeIntegration: false,
     },
   });
+  if (isMac) win.setWindowButtonVisibility(false);
+  openResearchSourcesInBrowser(win);
   mainWindow = win;
+  bindMainWindowHud(win);
 
   win.on('close', () => {
     spacesManager.stopAll();
@@ -1830,12 +2368,36 @@ function createWindow() {
   return win;
 }
 
-function openLeaderWindow() {
+function focusMainWindowInlineLeader(payload = {}) {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    return { ok: false, error: 'MAIN_WINDOW_UNAVAILABLE' };
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+  if (!mainWindow.webContents.isDestroyed()) {
+    mainWindow.webContents.send('leader:openInline', {
+      source: (payload && payload.source) || 'ipc',
+      spaceId: (payload && payload.spaceId) || null,
+    });
+  }
+  return { ok: true, inline: true, focused: true };
+}
+
+function openLeaderWindow(payload = {}) {
+  // C1F：去掉独立负责人窗口，所有旧调用一律切到主窗口内嵌「负责人」私聊（leader.html 仅保留作参考）
+  return focusMainWindowInlineLeader(payload);
+}
+
+function openLegacyLeaderWindowForTest() {
+  if (!IS_TEST_MODE) {
+    return { ok: false, error: 'LEGACY_LEADER_WINDOW_DISABLED' };
+  }
   if (leaderWindow && !leaderWindow.isDestroyed()) {
     if (leaderWindow.isMinimized()) leaderWindow.restore();
     leaderWindow.show();
     leaderWindow.focus();
-    return { ok: true, focused: true };
+    return { ok: true, focused: true, win: leaderWindow };
   }
 
   const win = new BrowserWindow({
@@ -1849,6 +2411,7 @@ function openLeaderWindow() {
       nodeIntegration: false,
     },
   });
+  openResearchSourcesInBrowser(win);
   leaderWindow = win;
 
   // 关负责人窗口只取消当前空间进行中的计划起草；已获确认的派发由主进程继续，主窗口仍可停止。
@@ -1863,7 +2426,7 @@ function openLeaderWindow() {
   });
 
   win.loadFile(path.join(__dirname, 'leader.html'));
-  return { ok: true, created: true };
+  return { ok: true, created: true, win };
 }
 
 function generateRequestId() {
@@ -1973,25 +2536,41 @@ function triggerConfirmCardQuotaRefresh(spaceId, planId, revision, providerIds) 
 }
 
 // ── 基础状态与额度 IPC ─────────────────────────────────────────────────────
-ipcMain.handle('hasKey', (_event, provider = 'deepseek') => hasKey(provider));
-ipcMain.handle('getProviderStatus', () => getProviderStatus());
+ipcMain.handle('hasKey', async (_event, provider = 'deepseek') => {
+  const a = await checkAvailabilityForMode(provider, 'chat');
+  return Boolean(a && a.available === true);
+});
+ipcMain.handle('getProviderStatus', async () => {
+  const list = await getProviderStatus();
+  return list.map((item) => {
+    if (item && item.availability === 'unavailable') {
+      const stored = getSecretStoreHostConfig(item.id, { storedOnly: true });
+      if (stored && stored.apiKey) {
+        const next = { ...item, availability: 'ready', hasKey: true };
+        delete next.error;
+        return next;
+      }
+    }
+    return item;
+  });
+});
 
 let lastManualQuotaRecheckAt = 0;
 
 ipcMain.handle('quota:get', (event) => {
   if (!isKnownWindowSender(event)) return { ok: false, error: 'INVALID_SENDER' };
-  return quotaService.getPublicSnapshot();
+  return enrichQuotaSnapshot(quotaService.getPublicSnapshot());
 });
 
 // P2-6: 左侧栏「重新检查」手动触发额度核验（余额/rateLimits 可用即立即解除冷却），防刷屏最小间隔 3 秒
 ipcMain.handle('quota:recheck', async (event) => {
   if (!isKnownWindowSender(event)) return { ok: false, error: 'INVALID_SENDER' };
   if (IS_TEST_MODE && !global.__TEST_ENABLE_MANUAL_QUOTA_RECHECK__) {
-    return quotaService.getPublicSnapshot();
+    return enrichQuotaSnapshot(quotaService.getPublicSnapshot());
   }
   const now = Date.now();
   if (now - lastManualQuotaRecheckAt < 3000) {
-    return quotaService.getPublicSnapshot();
+    return enrichQuotaSnapshot(quotaService.getPublicSnapshot());
   }
   lastManualQuotaRecheckAt = now;
   await Promise.all([
@@ -2000,7 +2579,7 @@ ipcMain.handle('quota:recheck', async (event) => {
     ),
     refreshCliReviewerStatus({ force: true }).catch(() => null),
   ]);
-  return quotaService.getPublicSnapshot();
+  return enrichQuotaSnapshot(quotaService.getPublicSnapshot());
 });
 
 ipcMain.handle('reviewer:getStatus', async (event, opts = {}) => {
@@ -2029,7 +2608,7 @@ ipcMain.handle('reviewer:setZhipuModel', (event, modelId) => {
 
 // ── 多项目群（Spaces）IPC ──────────────────────────────────────────────────
 ipcMain.handle('space:list', (event) => {
-  if (!isKnownWindowSender(event)) return { ok: false, error: 'INVALID_SENDER' };
+  if (!isKnownWindowSender(event) && !isSettingsWindowSender(event)) return { ok: false, error: 'INVALID_SENDER' };
   return spacesManager.listSpaces();
 });
 
@@ -2038,6 +2617,10 @@ ipcMain.handle('space:create', async (event, payload = {}) => {
   const beforeRev = spacesManager.getSelection().selectionRevision;
   if (payload && payload.selectionRevision !== undefined && payload.selectionRevision !== beforeRev) {
     return { ok: false, error: 'STALE_CONTEXT', detail: '项目群选择版本已过期。' };
+  }
+  const leaderProviderId = payload?.leaderProviderId || 'deepseek';
+  if (leaderProviderId === 'auto' || !resolveChatProvider(leaderProviderId)) {
+    return { ok: false, error: 'INVALID_LEADER_PROVIDER', detail: '请选择一位项目经理。' };
   }
   const picked = await pickFolderNative(mainWindow);
   if (!picked.ok) return { ok: false, cancelled: true };
@@ -2048,6 +2631,7 @@ ipcMain.handle('space:create', async (event, payload = {}) => {
   const probe = spacesManager.createSpace({
     rawDir: picked.filePath,
     name: payload && typeof payload.name === 'string' ? payload.name : '',
+    leaderProviderId,
     memberIds: payload && Array.isArray(payload.memberIds) ? payload.memberIds : null,
     restoreArchived: false,
   });
@@ -2062,12 +2646,19 @@ ipcMain.handle('space:create', async (event, payload = {}) => {
     if (spacesManager.getSelection().selectionRevision !== beforeRev) {
       return { ok: false, error: 'STALE_CONTEXT', detail: '确认期间项目群已切换，请重试。' };
     }
-    return spacesManager.createSpace({
+    const restored = spacesManager.createSpace({
       rawDir: picked.filePath,
       name: payload && typeof payload.name === 'string' ? payload.name : '',
-      memberIds: payload && Array.isArray(payload.memberIds) ? payload.memberIds : null,
+      leaderProviderId,
       restoreArchived: true,
     });
+    if (restored && restored.ok && c2Services && c2Services.runtimeEventAdapter) {
+      c2Services.runtimeEventAdapter.handleSpaceChange();
+    }
+    return restored;
+  }
+  if (probe && probe.ok && c2Services && c2Services.runtimeEventAdapter) {
+    c2Services.runtimeEventAdapter.handleSpaceChange();
   }
   return probe;
 });
@@ -2082,7 +2673,7 @@ ipcMain.handle('space:confirmBinding', async (event, payload = {}) => {
     title: '确认项目目录身份',
     message: `项目群「${meta.name}」的目录卷设备号发生变化，但路径与 inode 一致。是否确认继续绑定该目录？`,
     detail: meta.bindingWarning || '确认后将恢复正常派发权限。',
-    parentWin: isLeaderWindowSender(event) ? leaderWindow : mainWindow,
+    parentWin: isDedicatedLeaderWindowSender(event) ? leaderWindow : mainWindow,
   });
   if (!confirmed) return { ok: false, cancelled: true };
   return spacesManager.confirmBindingDevChange(spaceId);
@@ -2093,7 +2684,11 @@ ipcMain.handle('space:rename', (event, payload = {}) => {
   if (payload && payload.selectionRevision !== undefined && payload.selectionRevision !== spacesManager.getSelection().selectionRevision) {
     return { ok: false, error: 'STALE_CONTEXT', detail: '项目群选择版本已过期。' };
   }
-  return spacesManager.renameSpace(payload);
+  const res = spacesManager.renameSpace(payload);
+  if (res && res.ok && c2Services && c2Services.runtimeEventAdapter) {
+    c2Services.runtimeEventAdapter.handleSpaceChange();
+  }
+  return res;
 });
 
 ipcMain.handle('space:archive', (event, payload = {}) => {
@@ -2101,12 +2696,20 @@ ipcMain.handle('space:archive', (event, payload = {}) => {
   if (payload && payload.selectionRevision !== undefined && payload.selectionRevision !== spacesManager.getSelection().selectionRevision) {
     return { ok: false, error: 'STALE_CONTEXT', detail: '项目群选择版本已过期。' };
   }
-  return spacesManager.archiveSpace(payload);
+  const res = spacesManager.archiveSpace(payload);
+  if (res && res.ok && c2Services && c2Services.runtimeEventAdapter) {
+    c2Services.runtimeEventAdapter.handleSpaceChange();
+  }
+  return res;
 });
 
 ipcMain.handle('space:unarchive', (event, payload = {}) => {
   if (!isMainWindowSender(event)) return { ok: false, error: 'INVALID_SENDER' };
-  return spacesManager.unarchiveSpace(payload);
+  const res = spacesManager.unarchiveSpace(payload);
+  if (res && res.ok && c2Services && c2Services.runtimeEventAdapter) {
+    c2Services.runtimeEventAdapter.handleSpaceChange();
+  }
+  return res;
 });
 
 ipcMain.handle('space:select', (event, payload = {}) => {
@@ -2121,10 +2724,14 @@ ipcMain.handle('space:setMembers', (event, payload = {}) => {
     const chk = spacesManager.validateScope(payload.scope);
     if (!chk.ok) return chk;
   }
-  return spacesManager.setMembers({
+  const res = spacesManager.setMembers({
     spaceId: (payload && payload.spaceId) || spacesManager.getSelection().spaceId,
     memberIds: payload && payload.memberIds,
   });
+  if (res && res.ok && c2Services && c2Services.runtimeEventAdapter) {
+    c2Services.runtimeEventAdapter.handleSpaceChange();
+  }
+  return res;
 });
 
 ipcMain.handle('space:setLeader', (event, payload = {}) => {
@@ -2144,10 +2751,41 @@ ipcMain.handle('space:setLeader', (event, payload = {}) => {
   return res;
 });
 
+ipcMain.handle('project:openDeliverable', async (event, payload = {}) => {
+  if (!isMainWindowSender(event)) return { ok: false, error: 'INVALID_SENDER' };
+  const scope = spacesManager.validateScope(payload.scope, { channel: 'leader' });
+  if (!scope.ok) return scope;
+  const meta = spacesManager.getSpaceMeta(scope.spaceId);
+  const binding = meta?.binding;
+  if (!binding || meta.bindingStatus !== 'ok' || !revalidateBinding(binding).ok) return { ok: false };
+  if (!['open', 'reveal'].includes(payload.action) || typeof payload.file !== 'string') return { ok: false };
+  const entry = spacesManager.getRuntime(scope.spaceId).leader.getState().log
+    .find(item => item.id === payload.entryId && item.kind === 'delivery');
+  if (!entry?.deliverables?.includes(payload.file)) return { ok: false };
+  const file = enumerateProjectFiles(binding).files?.find(item => item.relPath === payload.file && item.size > 0);
+  if (!file) return { ok: false };
+  if (payload.action === 'reveal') {
+    shell.showItemInFolder(file.absPath);
+    return { ok: true };
+  }
+  return { ok: !(await shell.openPath(file.absPath)) };
+});
+
+ipcMain.handle('space:admitMembers', (event, payload = {}) => {
+  if (!isKnownWindowSender(event)) return { ok: false, error: 'INVALID_SENDER' };
+  const spaceId = (payload && payload.spaceId) || (payload && payload.scope && payload.scope.spaceId) || spacesManager.getSelection().spaceId;
+  const memberIds = Array.isArray(payload && payload.memberIds) ? payload.memberIds : [];
+  const res = spacesManager.admitMembers(spaceId, memberIds);
+  if (res && res.ok) {
+    broadcastSpaceSelected({ spaceId, selectionRevision: spacesManager.getSelection().selectionRevision });
+  }
+  return res;
+});
+
 // ── 清空短期上下文 IPC（各窗口专属通道，主进程二次确认 + 弹窗后重验 scope）───
 ipcMain.handle('session:reset', async (event, payload = {}) => {
   const fromMain = isMainWindowSender(event);
-  const fromLeader = isLeaderWindowSender(event);
+  const fromLeader = isDedicatedLeaderWindowSender(event);
   if (!fromMain && !fromLeader) return { ok: false, error: 'INVALID_SENDER' };
 
   const channel = payload && payload.channel;
@@ -2165,6 +2803,9 @@ ipcMain.handle('session:reset', async (event, payload = {}) => {
   if (!scopeCheck.ok) return scopeCheck;
 
   const { spaceId, selectionRevision } = scopeCheck;
+  if (spaceId !== 'casual') {
+    return { ok: false, error: 'PROJECT_HISTORY_PROTECTED', detail: '项目对话会保留。' };
+  }
   const rt = spacesManager.getRuntime(spaceId);
   if (!rt) return { ok: false, error: 'SPACE_NOT_FOUND' };
 
@@ -2206,28 +2847,46 @@ ipcMain.handle('session:reset', async (event, payload = {}) => {
   );
   if (!postCheck.ok) return postCheck;
 
+  if (channel === 'single') {
+    const rt = spacesManager.getRuntime(spaceId);
+    if (rt && rt.single) rt.single.summariesByThread = {};
+  }
   return spacesManager.resetSession({ spaceId, channel });
 });
 
-// ── 单聊状态读取 IPC ────────────────────────────────────────────────────────
+// ── 单聊状态读取 IPC（C8：支持按 memberId 隔离每个成员的独立私聊对话）──────────
 ipcMain.handle('single:getState', (event, scope) => {
   if (!isMainWindowSender(event)) return { ok: false, error: 'INVALID_SENDER' };
   let spaceId = spacesManager.getSelection().spaceId;
+  let memberId = null;
   if (scope && typeof scope === 'object') {
     const chk = spacesManager.validateScope(scope);
     if (!chk.ok) return chk;
     spaceId = chk.spaceId;
+    if (typeof scope.memberId === 'string' && scope.memberId.trim()) {
+      memberId = scope.memberId.trim();
+    }
   }
   const rt = spacesManager.getRuntime(spaceId);
   if (!rt) return { ok: false, error: 'SPACE_NOT_FOUND' };
   const meta = spacesManager.getSpaceMeta(spaceId);
+  const part = partitionSingleMessages(rt.single.messages);
+  const filteredMsgs = memberId
+    ? rt.single.messages.filter((_m, idx) => part.assigned[idx] === memberId)
+    : rt.single.messages;
+  const threadSummary = memberId && memberId !== 'auto'
+    ? (rt.single.summariesByThread && rt.single.summariesByThread[memberId]) || null
+    : rt.single.summary;
   return {
     ok: true,
     spaceId,
+    ...(memberId ? { memberId } : {}),
     selectionRevision: spacesManager.getSelection().selectionRevision,
     sessionId: rt.single.sessionId,
-    messages: rt.single.messages.map((m) => ({ ...m })),
-    summary: rt.single.summary ? { compressedCount: rt.single.summary.compressedCount || 0, throughSeq: rt.single.summary.throughSeq || 0 } : null,
+    messages: filteredMsgs.map((m) => ({ ...m })),
+    hasLegacyMessages: part.hasLegacy,
+    legacyCount: part.legacyCount,
+    summary: threadSummary ? { compressedCount: threadSummary.compressedCount || 0, throughSeq: threadSummary.throughSeq || 0 } : null,
     busy: Boolean(rt.single.activeRequest),
     bindingWarning: (meta && meta.bindingWarning) || null,
     recoveryNotice: spacesManager.listSpaces().spaces.find((s) => s.spaceId === spaceId)?.recoveryNotice || null,
@@ -2259,7 +2918,20 @@ ipcMain.handle('group:send', async (event, payload = {}) => {
   });
   if (!chk.ok) return chk;
   const rt = spacesManager.getRuntime(chk.spaceId);
-  return stripRunDone(await rt.groupChat.send(payload));
+  const nextPayload = payload && typeof payload === 'object' ? { ...payload } : {};
+  const imagePaths = normalizeImagePathsInput(nextPayload.images);
+  const attachments = sanitizeAttachmentsMeta(nextPayload.attachments);
+  if (imagePaths.length > 0) {
+    nextPayload.images = imagePaths;
+    if (attachments.length > 0) nextPayload.attachments = attachments;
+    const rawText = typeof nextPayload.text === 'string' ? nextPayload.text.trim() : '';
+    nextPayload.displayText = rawText;
+    nextPayload.text = rawText || '请看附图。';
+  } else {
+    delete nextPayload.images;
+    delete nextPayload.attachments;
+  }
+  return stripRunDone(await rt.groupChat.send(nextPayload));
 });
 
 ipcMain.handle('group:continue', async (event, payload = {}) => {
@@ -2271,6 +2943,65 @@ ipcMain.handle('group:continue', async (event, payload = {}) => {
   if (!chk.ok) return chk;
   const rt = spacesManager.getRuntime(chk.spaceId);
   return stripRunDone(await rt.groupChat.continueRound(payload));
+});
+
+const activeRoundtables = new Set();
+ipcMain.handle('roundtable:send', async (event, payload = {}) => {
+  if (!isMainWindowSender(event)) return { ok: false, error: 'INVALID_SENDER' };
+  const scope = spacesManager.validateScope(payload.scope);
+  if (!scope.ok) return scope;
+  const { spaceId } = scope;
+  const meta = spacesManager.getSpaceMeta(spaceId);
+  if (meta.isCasual || meta.archived || c2Services.settingsStore.get().roundtableEnabled === false) {
+    return { ok: false, detail: '当前项目无法发起圆桌。' };
+  }
+  const text = typeof payload.text === 'string' ? payload.text.trim() : '';
+  const roundtableId = payload.roundtableId;
+  if (!text || typeof roundtableId !== 'string' || !/^[a-f0-9-]{36}$/.test(roundtableId)) {
+    return { ok: false, detail: '请输入有效的圆桌议题。' };
+  }
+  if (activeRoundtables.has(spaceId)) return { ok: false, detail: '本项目已有一场圆桌正在进行。' };
+  const configuredLeader = meta.leaderBinding?.providerId;
+  const defaultLeader = c2Services.settingsStore.get().defaultLeader;
+  const leaderId = [configuredLeader, defaultLeader, 'deepseek'].find(id => id && id !== 'auto');
+  const memberIds = [...new Set([leaderId, ...meta.memberIds])];
+  const emit = (type, fields = {}) => {
+    const message = { type: 'roundtable:' + type, spaceId, roundtableId, standalone: true, ...fields };
+    c2Services.runtimeEventAdapter.handleLeaderEvent(message);
+    if (!event.sender.isDestroyed()) event.sender.send('roundtable:event', message);
+  };
+  activeRoundtables.add(spaceId);
+  let status = 'failed';
+  let replies = 0;
+  try {
+    const discussion = createGroupChatWithIdentity({
+      spaceId,
+      providerIds: memberIds,
+      getProvider: resolveChatProvider,
+      availabilityOf,
+      quotaService,
+      onEvent(ev) {
+        const msg = ev.message;
+        if (ev.type === 'message-update' && msg?.kind === 'reply' && msg.status === 'complete') {
+          replies++;
+          emit('speak', { speakerId: msg.authorId, text: redactText(msg.text, collectKnownSecrets()) });
+        } else if (ev.type === 'message-add' && msg?.kind === 'notice' && msg.text) {
+          emit('speak', { speakerId: 'system', text: redactText(msg.text, collectKnownSecrets()) });
+        }
+      },
+    });
+    const res = await discussion.send({ text, memberIds });
+    if (!res.ok) return { ok: false, detail: res.detail };
+    emit('start', { topic: text, participants: res.queue });
+    await res.done;
+    status = replies ? 'done' : 'failed';
+    return { ok: true };
+  } catch {
+    return { ok: false, detail: '圆桌未能完成，请稍后再试。' };
+  } finally {
+    activeRoundtables.delete(spaceId);
+    emit('end', { status });
+  }
 });
 
 ipcMain.handle('group:stop', (event, payload = {}) => {
@@ -2320,10 +3051,15 @@ ipcMain.handle('identity:setCard', (event, payload = {}) => {
   return { ok: true, spaceId: chk.spaceId, providerId, cards: res.cards };
 });
 
-// ── 负责人窗口 IPC（阶段② + R6 + R7-A scope）───────────────────────────────
-ipcMain.handle('leader:openWindow', (event) => {
-  if (!isMainWindowSender(event)) return { ok: false, error: 'INVALID_SENDER' };
-  return openLeaderWindow();
+// ── 负责人窗口 IPC（阶段② + R6 + R7-A scope；C1F 改为单窗口内嵌私聊路由，不再建第二窗）──
+ipcMain.handle('leader:openWindow', (event, payload = {}) => {
+  if (!isMainWindowSender(event) && !isSettingsWindowSender(event)) {
+    return { ok: false, error: 'INVALID_SENDER' };
+  }
+  return focusMainWindowInlineLeader({
+    source: (payload && payload.source) || 'ipc:leader:openWindow',
+    spaceId: (payload && payload.spaceId) || null,
+  });
 });
 
 ipcMain.handle('leader:getState', (event, scope) => {
@@ -2406,6 +3142,39 @@ ipcMain.handle('leader:message', async (event, payload = {}) => {
   return res;
 });
 
+function normalizeImagePathsInput(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const item of raw) {
+    if (out.length >= MAX_IMAGES_PER_MESSAGE) break;
+    if (typeof item === 'string' && item.trim()) {
+      out.push(item.trim());
+    }
+  }
+  return out;
+}
+
+function sanitizeAttachmentsMeta(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const item of raw) {
+    if (out.length >= MAX_IMAGES_PER_MESSAGE) break;
+    if (!item || typeof item !== 'object') continue;
+    const p = typeof item.path === 'string' ? item.path.trim() : '';
+    if (!p) continue;
+    out.push({
+      id: typeof item.id === 'string' ? item.id.slice(0, 80) : '',
+      name: typeof item.name === 'string' ? item.name.slice(0, 120) : path.basename(p),
+      path: p,
+      relPath: typeof item.relPath === 'string' ? item.relPath.slice(0, 200) : '',
+      mimeType: typeof item.mimeType === 'string' ? item.mimeType.slice(0, 40) : '',
+      size: Number(item.size) || 0,
+      ...(typeof item.dataUrl === 'string' && item.dataUrl.startsWith('data:image/') ? { dataUrl: item.dataUrl } : {}),
+    });
+  }
+  return out;
+}
+
 function sanitizeLeaderIpcPayload(payload) {
   const sanitizedPayload = payload && typeof payload === 'object' && !Array.isArray(payload)
     ? { ...payload }
@@ -2419,8 +3188,23 @@ function sanitizeLeaderIpcPayload(payload) {
     'actor',
     'ownerWho',
     'discussionMaxCalls',
+    'ownerWords',
   ]) {
     delete sanitizedPayload[key];
+  }
+  const imagePaths = normalizeImagePathsInput(sanitizedPayload.images);
+  const attachments = sanitizeAttachmentsMeta(sanitizedPayload.attachments);
+  if (imagePaths.length > 0) {
+    sanitizedPayload.images = imagePaths;
+    if (attachments.length > 0) sanitizedPayload.attachments = attachments;
+    const rawText = typeof sanitizedPayload.text === 'string' ? sanitizedPayload.text.trim() : '';
+    sanitizedPayload.displayText = rawText;
+    if (!rawText) {
+      sanitizedPayload.text = `请看我附的 ${imagePaths.length} 张图片。`;
+    }
+  } else {
+    delete sanitizedPayload.images;
+    delete sanitizedPayload.attachments;
   }
   return sanitizedPayload;
 }
@@ -2476,7 +3260,18 @@ ipcMain.handle('leader:dispatch', async (event, payload = {}) => {
       if (!postChk.ok) return postChk;
     }
   }
-  return stripRunDone(await leader.dispatch(payload));
+  const result = await leader.dispatch(payload);
+  if (result?.ok && isProjectDispatch && !meta?.isCasual) {
+    const started = leader.getState().project;
+    const actualPlan = started?.draft?.roundPlan;
+    const admitted = result.admittedMemberIds || [...(actualPlan?.tasks || []).map(task => task.providerId),
+      actualPlan?.reviewerPreference?.providerId].filter(Boolean);
+    if (admitted.length) {
+      spacesManager.admitMembers(spaceId, admitted);
+      if (spacesManager.getSelection().spaceId === spaceId) broadcastSpaceSelected({ spaceId, selectionRevision });
+    }
+  }
+  return stripRunDone(result);
 });
 
 ipcMain.handle('leader:stop', (event, payload = {}) => {
@@ -2511,7 +3306,7 @@ ipcMain.handle('leader:chooseFolder', async (event, payload = {}) => {
       detail: '当前项目计划正在执行中，不可切换项目文件夹；请先停止或等待完成。',
     };
   }
-  const picked = await pickFolderNative(leaderWindow);
+  const picked = await pickFolderNative(isDedicatedLeaderWindowSender(event) ? leaderWindow : mainWindow);
   if (!picked.ok) return { ok: false, cancelled: true };
 
   // 原生弹窗返回后重验选择版本
@@ -2526,7 +3321,7 @@ ipcMain.handle('leader:chooseFolder', async (event, payload = {}) => {
       title: '恢复已归档项目群',
       message: `所选目录对应已归档项目群「${(created.space && created.space.name) || '原项目'}」，是否恢复该群？`,
       detail: '恢复后将保留原聊天记录、成员设置与 PROJECT.md。',
-      parentWin: leaderWindow,
+      parentWin: isDedicatedLeaderWindowSender(event) ? leaderWindow : mainWindow,
     });
     if (!confirmed) return { ok: false, cancelled: true };
     if (spacesManager.getSelection().selectionRevision !== beforeSel.selectionRevision) {
@@ -2605,7 +3400,7 @@ ipcMain.handle('leader:confirmSuggestedFolder', async (event, payload = {}) => {
       title: '恢复已归档项目群',
       message: `所选目录对应已归档项目群「${(created.space && created.space.name) || '原项目'}」，是否恢复该群？`,
       detail: '恢复后将保留原聊天记录、成员设置与 PROJECT.md。',
-      parentWin: leaderWindow,
+      parentWin: isDedicatedLeaderWindowSender(event) ? leaderWindow : mainWindow,
     });
     if (!confirmed) return { ok: false, cancelled: true };
     if (spacesManager.getSelection().selectionRevision !== beforeSel.selectionRevision) {
@@ -2724,7 +3519,7 @@ ipcMain.handle('leader:updateDraft', async (event, payload = {}) => {
           '信任记录仅保存在独立 0600 文件（不写入 config.json），换网或修改 DNS 后会自动失效并清除。',
           `代理约束：${PROXY_PRE_ESTABLISH_FIN_CONSTRAINT}`,
         ].join('\n\n'),
-        parentWin: leaderWindow,
+        parentWin: isDedicatedLeaderWindowSender(event) ? leaderWindow : mainWindow,
       });
       if (!confirmed) {
         return { ok: false, cancelled: true, detail: '已取消授予 Fake-IP 信任。' };
@@ -2780,7 +3575,11 @@ ipcMain.handle('leader:resolveAction', async (event, payload = {}) => {
   if (payload && (payload.decision === 'approve' || payload.decision === 'force_restore')) {
     const pState = rt.leader.getState().project;
     const act = pState && pState.activeRun && pState.activeRun.pendingAction;
-    if (act && act.requestId === payload.requestId && act.type !== 'paused_quota') {
+    const appMergeApproval = pState?.activeRun?.desktopWork && act?.type === 'candidate_gate_approval'
+      && payload.decision === 'approve' && !act.sensitiveOperations?.length && !act.deletedFiles?.length
+      && !act.movedFiles?.length && !act.executableConfigFiles?.length
+      && !Object.values(act.dependencyChanges || {}).some(change => Array.isArray(change) && change.length);
+    if (act && act.requestId === payload.requestId && act.type !== 'paused_quota' && !appMergeApproval) {
       const isForceRestore = payload.decision === 'force_restore';
       const isCandidateGate = act.type === 'candidate_gate_approval';
       const execListText =
@@ -2819,6 +3618,40 @@ ipcMain.handle('leader:resolveAction', async (event, payload = {}) => {
     }
   }
   return rt.leader.resolveAction(payload);
+});
+
+// X1：写手撞上限/打转停后，用户在「可续跑」卡上点「接着做」。带 W1 ④ 的 resume 状态续跑，不重头来；
+// 预算上限 = 本任务原预算（卡上写的 ¥B）。续跑入口（leader.resumeWriterTask）归项目线（线 A）：没接上时
+// 先返回人话，不报堆栈、不动任何文件（已改文件本来就保留在副本里）。
+ipcMain.handle('leader:resumeWriter', async (event, payload = {}) => {
+  if (!isLeaderWindowSender(event)) return { ok: false, error: 'INVALID_SENDER' };
+  const chk = spacesManager.validateScope(payload && payload.scope, {
+    allowUnscopedOnInitialCasual: true,
+    channel: 'leader',
+  });
+  if (!chk.ok) return chk;
+  const { spaceId } = chk;
+  const rt = spacesManager.getRuntime(spaceId);
+  if (!rt || !rt.leader || typeof rt.leader.resumeWriterTask !== 'function') {
+    return { ok: false, error: 'RESUME_NOT_WIRED', detail: '续跑入口还没接上，已改的文件都还在，没有丢。' };
+  }
+  const resume = payload && payload.resume && typeof payload.resume === 'object' ? payload.resume : null;
+  if (!resume) return { ok: false, error: 'RESUME_STATE_MISSING', detail: '没有找到上次的进度，不能接着做。' };
+  const budgetYuan = Number(payload.budgetYuan);
+  try {
+    const res = await rt.leader.resumeWriterTask({
+      runId: typeof payload.runId === 'string' ? payload.runId : undefined,
+      taskId: typeof payload.taskId === 'string' ? payload.taskId : undefined,
+      resume,
+      budgetYuan: Number.isFinite(budgetYuan) && budgetYuan > 0 ? budgetYuan : undefined,
+    });
+    if (res && res.ok && payload && typeof payload.recoveryId === 'string' && payload.recoveryId && c2Services && typeof c2Services.dismissRestartRecovery === 'function') {
+      c2Services.dismissRestartRecovery(spaceId, payload.recoveryId);
+    }
+    return res;
+  } catch (err) {
+    return { ok: false, error: 'RESUME_FAILED', detail: `续跑没有成功：${err && err.message ? err.message : '未知原因'}。已改的文件还在。` };
+  }
 });
 
 ipcMain.handle('leader:previewUndo', (event, payload = {}) => {
@@ -2878,6 +3711,8 @@ ipcMain.handle('chat', async (event, historyOrPayload, selectionArg = 'auto', re
   let selection = selectionArg || 'auto';
   let rid = requestIdArg || generateRequestId();
   let incomingText = '';
+  let incomingImages = [];
+  let incomingAttachments = [];
   let legacyHistory = null;
 
   if (isLegacyCall) {
@@ -2885,6 +3720,8 @@ ipcMain.handle('chat', async (event, historyOrPayload, selectionArg = 'auto', re
   } else if (historyOrPayload && typeof historyOrPayload === 'object') {
     scope = historyOrPayload.scope || null;
     incomingText = typeof historyOrPayload.text === 'string' ? historyOrPayload.text.trim() : '';
+    incomingImages = normalizeImagePathsInput(historyOrPayload.images);
+    incomingAttachments = sanitizeAttachmentsMeta(historyOrPayload.attachments);
     selection = historyOrPayload.selection || 'auto';
     rid = historyOrPayload.requestId || generateRequestId();
   } else {
@@ -2904,15 +3741,32 @@ ipcMain.handle('chat', async (event, historyOrPayload, selectionArg = 'auto', re
   const rt = spacesManager.getRuntime(capturedSpaceId);
   if (!rt) return { ok: false, error: 'SPACE_NOT_FOUND', steps: [], requestId: rid };
 
+  const dmRoles = capturedSpaceId !== 'casual' && selection !== 'auto'
+    ? rt.leader?.getState()?.project?.roleCards?.[selection] : null;
+  const dmCard = dmRoles && (dmRoles.writer || dmRoles.reviewer || dmRoles.tester);
+  const threadKey = (typeof selection === 'string' && selection.trim()) ? selection.trim() : 'auto';
   const capturedSessionId = rt.single.sessionId;
   const spaceMeta = spacesManager.getSpaceMeta(capturedSpaceId);
   const capturedBinding = spaceMeta && spaceMeta.binding && spaceMeta.bindingStatus === 'ok'
     ? { ...spaceMeta.binding }
     : null;
   const dataOrigin = capturedBinding ? 'project_local' : 'public';
+  const isProjectChat = capturedSpaceId !== 'casual' && rt.leader.getState().autonomyEventsV2;
+  const threadMessages = filterSingleMessagesForThread(rt.single.messages, threadKey);
+  const retryId = !isLegacyCall && historyOrPayload.retryId;
+  const retryIndex = retryId ? threadMessages.findIndex(m => m.id === retryId && m.role === 'assistant' && m.provider) : -1;
+  const retryReply = threadMessages[retryIndex];
+  const retryUser = retryReply && threadMessages.slice(0, retryIndex).findLast(m => m.role === 'user' &&
+    (!retryReply.requestId || m.requestId === retryReply.requestId));
+  if (retryId && !retryUser) return { ok: false, error: 'CHAT_REPLY_NOT_FOUND', detail: '这条回复已无法重试。' };
+  if (retryUser) {
+    incomingText = retryUser.content;
+    incomingImages = retryUser.images || [];
+    incomingAttachments = retryUser.attachments || [];
+  }
   const steps = [];
 
-  // 构建待发送历史与当前用户消息
+  // 构建待发送历史与当前用户消息（C8：全部 AI 各成员对话严格按 threadKey 隔离）
   let history;
   let lastUser;
   if (isLegacyCall) {
@@ -2921,12 +3775,12 @@ ipcMain.handle('chat', async (event, historyOrPayload, selectionArg = 'auto', re
     history = legacyHistory;
     lastUser = history[history.length - 1].content;
   } else {
-    if (!incomingText) {
+    if (!incomingText && incomingImages.length === 0) {
       return { ok: false, error: 'EMPTY_TEXT', detail: '请输入要发送的内容。', steps, requestId: rid };
     }
-    lastUser = incomingText;
+    lastUser = incomingText || `请看我附的 ${incomingImages.length} 张图片。`;
     history = [
-      ...rt.single.messages
+      ...(retryUser ? threadMessages.slice(0, threadMessages.indexOf(retryUser)) : threadMessages)
         .filter((m) => (m.role === 'user' || m.role === 'assistant') && m.status === 'complete')
         .map((m) => ({ role: m.role, content: m.content, seq: m.seq, origin: m.origin || dataOrigin })),
       { role: 'user', content: lastUser, seq: rt.single.seq + 1, origin: dataOrigin },
@@ -2960,14 +3814,18 @@ ipcMain.handle('chat', async (event, historyOrPayload, selectionArg = 'auto', re
     emitSingle(event, { spaceId: capturedSpaceId, sessionId: capturedSessionId, requestId: rid, ...payload });
   const isSessionStillCurrent = () => rt.single.sessionId === capturedSessionId;
 
-  // 若是新带 scope 请求，将用户消息记录进主进程单聊历史
+  // 若是新带 scope 请求，将用户消息记录进主进程单聊历史（按 threadKey 归属当前成员独立对话）
   let appendedUserMsg = null;
-  if (!isLegacyCall) {
+  if (!isLegacyCall && !retryReply) {
     appendedUserMsg = {
       id: newUniqueId('smsg'),
       seq: ++rt.single.seq,
       role: 'user',
-      content: lastUser,
+      content: incomingText,
+      ...(incomingImages.length > 0 ? { images: incomingImages } : {}),
+      ...(incomingAttachments.length > 0 ? { attachments: incomingAttachments } : {}),
+      dmMemberId: threadKey,
+      provider: threadKey,
       status: 'complete',
       origin: dataOrigin,
       requestId: rid,
@@ -2986,8 +3844,18 @@ ipcMain.handle('chat', async (event, historyOrPayload, selectionArg = 'auto', re
   };
 
   try {
-    // 第一步：选 provider。手动选择优先于自动分类。
-    const rawRoute = await selectProvider(lastUser, selection, { quotaService, spaceId: capturedSpaceId });
+    // 第一步：选 provider。手动选择优先于自动分类（支持内置、智谱 GLM 及设置里新增的自定义 OpenAI 兼容服务）。
+    let rawRoute;
+    const manualExtraProv = selection && selection !== 'auto' && !IDS.includes(selection)
+      ? resolveChatProvider(selection)
+      : null;
+    if (retryReply) {
+      rawRoute = { provider: retryReply.provider, reason: '手动选择。', mode: 'chat' };
+    } else if (manualExtraProv) {
+      rawRoute = { provider: selection, reason: '手动选择。', mode: 'chat' };
+    } else {
+      rawRoute = await selectProvider(lastUser, selection, { quotaService, spaceId: capturedSpaceId });
+    }
     emitScoped({ type: 'routing', provider: rawRoute.provider, reason: rawRoute.reason });
 
     if (rawRoute.invalid) {
@@ -2995,21 +3863,14 @@ ipcMain.handle('chat', async (event, historyOrPayload, selectionArg = 'auto', re
       return { ok: false, error: 'INVALID_INPUT', detail: rawRoute.reason, steps, requestId: rid };
     }
 
-    // P1-5: 项目群内禁用联网模式（联网只在「闲聊」里用）
+    // X10 #35：移除项目群禁用联网的强制改写，尊重界面「联网」开关
     // 始终构造新对象，绝不原地改写 selectProvider 返回的引用
     let route = { ...rawRoute };
-    const isProjectSpace = capturedSpaceId !== spacesManager.CASUAL_SPACE_ID;
-    if (isProjectSpace && (route.mode === 'web' || route.mode === 'mixed')) {
-      emitScoped({
-        type: 'notice',
-        provider: route.provider,
-        reason: '项目群内已禁用联网模式（联网只在「闲聊」中使用），本次改走普通对话。',
-      });
-      route = {
-        ...route,
-        mode: 'chat',
-        provider: selection === 'auto' && route.provider === 'openai' ? 'deepseek' : route.provider,
-      };
+    const explicitWebSearch = !retryReply && !isLegacyCall && historyOrPayload && typeof historyOrPayload.webSearch === 'boolean'
+      ? historyOrPayload.webSearch
+      : null;
+    if (explicitWebSearch === true) {
+      route = { ...route, mode: 'web' };
     }
 
     // 混合任务在模型回答前直接返回拆分提示，不发模型请求。
@@ -3021,6 +3882,7 @@ ipcMain.handle('chat', async (event, historyOrPayload, selectionArg = 'auto', re
           seq: ++rt.single.seq,
           role: 'assistant',
           content: MIXED_HINT,
+          dmMemberId: threadKey,
           status: 'complete',
           origin: 'public',
           provider: route.provider,
@@ -3050,7 +3912,7 @@ ipcMain.handle('chat', async (event, historyOrPayload, selectionArg = 'auto', re
     const triedProviders = new Set([currentProvider]);
 
     // 预检选中 provider 可用性与额度冷却
-    const selectedProv = getProvider(currentProvider);
+    const selectedProv = resolveChatProvider(currentProvider);
     const avail = await checkAvailabilityForMode(currentProvider, mode);
     const cooledDown = quotaService.isOnCooldown(currentProvider, channelForProviderMode(currentProvider, mode));
     if (avail.available === false || cooledDown) {
@@ -3061,7 +3923,7 @@ ipcMain.handle('chat', async (event, historyOrPayload, selectionArg = 'auto', re
       const why = cooledDown
         ? `额度耗尽（${(cdInfo && cdInfo.recoveryText) || '未知，30 分钟后再试'}）`
         : availUnavailableText(currentProvider, selectedProv, availError);
-      if (currentProvider === 'deepseek' && mode !== 'web') {
+      if (retryReply || (currentProvider === 'deepseek' && mode !== 'web')) {
         rollbackAppendedUser();
         return {
           ok: false,
@@ -3122,7 +3984,7 @@ ipcMain.handle('chat', async (event, historyOrPayload, selectionArg = 'auto', re
       gptProv &&
       gptProv.supportsToolCalls === false &&
       currentProvider !== 'deepseek' &&
-      detectLocal(lastUser)
+      !dmCard && !retryReply && detectLocal(lastUser)
     ) {
       const ds = await availabilityOf('deepseek');
       if (ds.available === true && !quotaService.isOnCooldown('deepseek', 'deepseek')) {
@@ -3154,8 +4016,23 @@ ipcMain.handle('chat', async (event, historyOrPayload, selectionArg = 'auto', re
 
     // 使用统一 prepareContext 组装外发上下文（目的过滤、输入预算、DeepSeek Flash 压缩、显式降级提示）
     const priorHistory = history.slice(0, -1);
-    const curUserMsg = { role: 'user', content: lastUser, origin: mode === 'web' ? 'public' : dataOrigin };
-    const toolsBytes = mode === 'chat' ? Buffer.byteLength(JSON.stringify(TOOL_DEFS), 'utf8') : 0;
+    const VISION_PROVIDERS = new Set(['openai', 'kimi', 'doubao', 'claude', 'gemini']);
+    const targetSupportsVision = VISION_PROVIDERS.has(currentProvider);
+    const outboundUserContent = incomingImages.length > 0
+      ? (targetSupportsVision
+        ? `${lastUser}\n\n[用户附了 ${incomingImages.length} 张图片：${incomingImages.join('、')}]`
+        : `${lastUser}\n\n[系统说明：用户附了 ${incomingImages.length} 张图片（${incomingImages.join('、')}），但当前模型不支持看图。请如实告知用户你无法查看图片（不要说没收到附件），并建议发给支持看图的 Kimi、豆包或 GPT。]`)
+      : lastUser;
+    const curUserMsg = { role: 'user', content: outboundUserContent, origin: mode === 'web' ? 'public' : dataOrigin };
+    const toolsBytes = !dmCard && mode === 'chat' ? Buffer.byteLength(JSON.stringify(TOOL_DEFS), 'utf8') : 0;
+
+    const existingThreadSummary = !dmCard
+      ? (threadKey === 'auto'
+        ? (rt.single.summary && rt.single.summary.sessionId === capturedSessionId ? rt.single.summary : null)
+        : (rt.single.summariesByThread && rt.single.summariesByThread[threadKey] && rt.single.summariesByThread[threadKey].sessionId === capturedSessionId
+          ? rt.single.summariesByThread[threadKey]
+          : null))
+      : null;
 
     const prep = await contextManager.prepareContext({
       spaceId: capturedSpaceId,
@@ -3164,17 +4041,23 @@ ipcMain.handle('chat', async (event, historyOrPayload, selectionArg = 'auto', re
       purpose: mode === 'web' ? 'publicWeb' : 'chat',
       dataOrigin: mode === 'web' ? 'public' : dataOrigin,
       providerId: currentProvider,
-      systemPrompt: SYSTEM_PROMPT,
+      systemPrompt: dmCard ? require('./project/role-cards').roleCardText(dmCard) +
+        '\n当前是成员私聊，只听需求。必要时围绕自己的任务追问一两句。用户确认后由程序上报。' : SYSTEM_PROMPT,
       toolsBytes,
-      allowSummary: spacesManager.isDeepSeekSummaryAllowed(capturedSpaceId),
+      allowSummary: !dmCard && spacesManager.isDeepSeekSummaryAllowed(capturedSpaceId),
       history: priorHistory,
       currentMessages: [curUserMsg],
-      existingSummary: rt.single.summary && rt.single.summary.sessionId === capturedSessionId ? rt.single.summary : null,
+      existingSummary: existingThreadSummary,
       keepRecentTurns: 1,
       isSessionCurrent: isSessionStillCurrent,
       onSummaryCommit: (nextSum) => {
         if (isSessionStillCurrent()) {
-          rt.single.summary = nextSum;
+          if (threadKey === 'auto') {
+            rt.single.summary = nextSum;
+          } else {
+            if (!rt.single.summariesByThread) rt.single.summariesByThread = {};
+            rt.single.summariesByThread[threadKey] = nextSum;
+          }
           spacesManager.scheduleSpacePersist(capturedSpaceId);
         }
       },
@@ -3197,12 +4080,13 @@ ipcMain.handle('chat', async (event, historyOrPayload, selectionArg = 'auto', re
     const toolResults = [];
     const activeRunTool = capturedBinding ? createProjectScopedRunTool(capturedBinding) : runTool;
 
-    // Kimi 连续段：仅在同一空间、同一 sessionId 且文本前缀完全一致时恢复内存私有回灌
+    // Kimi 连续段：仅在同一空间、同一线程、同一 sessionId 且文本前缀完全一致时恢复内存私有回灌
     let messages;
-    const session = currentProvider === 'kimi' ? rt.single.kimiSession : null;
+    const session = !retryReply && !dmCard && currentProvider === 'kimi' ? rt.single.kimiSession : null;
     if (
       session &&
       session.sessionId === capturedSessionId &&
+      session.threadKey === threadKey &&
       session.prefix.length === prefix.length - 1 &&
       session.prefix.every((s, i) => s === prefix[i])
     ) {
@@ -3217,12 +4101,19 @@ ipcMain.handle('chat', async (event, historyOrPayload, selectionArg = 'auto', re
         rollbackAppendedUser();
         return { ok: false, error: 'CANCELLED', steps, provider: currentProvider, reason: routeReason, requestId: rid };
       }
-      const prov = getProvider(currentProvider);
+      const prov = resolveChatProvider(currentProvider);
       const streamId = rid + ':' + streamSeq++;
       emitScoped({ type: 'stream-start', streamId, provider: currentProvider });
 
       const chatOptions = {
         mode,
+        ...(isProjectChat ? { maxTokens: 4096 } : {}),
+        onReasoning: text => {
+          if (!event.sender.isDestroyed()) event.sender.send('agent-chunk', {
+            spaceId: capturedSpaceId, sessionId: capturedSessionId, requestId: rid, streamId, text, reasoning: true,
+          });
+        },
+        ...(incomingImages.length > 0 ? { images: incomingImages } : {}),
         signal: controller.signal,
         onDelta: (text) => {
           if (!event.sender.isDestroyed()) {
@@ -3237,9 +4128,72 @@ ipcMain.handle('chat', async (event, historyOrPayload, selectionArg = 'auto', re
           }
         },
       };
-      if (mode === 'chat' && prov.supportsToolCalls !== false) chatOptions.tools = TOOL_DEFS;
+      if (!dmCard && mode === 'chat' && prov.supportsToolCalls !== false) chatOptions.tools = TOOL_DEFS;
 
-      const res = await prov.chat(messages, chatOptions);
+      const beforeUsageHits = usageRecorderHitSeq;
+      let res;
+      const send = async () => {
+        if (currentProvider === 'zhipu') {
+          const zhipuCfg = getSecretStoreHostConfig('zhipu') || {};
+          return prov.chat(messages, {
+            ...chatOptions,
+            hostConfig: { ...zhipuCfg, model: zhipuCfg.model || getZhipuModel() },
+          });
+        } else if (
+          IDS.includes(currentProvider) &&
+          typeof prov.projectChat === 'function' &&
+          typeof prov.getApiKey === 'function' &&
+          !prov.getApiKey()
+        ) {
+          const storedCfg = getSecretStoreHostConfig(currentProvider, { storedOnly: true });
+          return storedCfg
+            ? await prov.projectChat(messages, { ...chatOptions, hostConfig: storedCfg })
+            : await prov.chat(messages, chatOptions);
+        } else {
+          return prov.chat(messages, chatOptions);
+        }
+      };
+      if (isProjectChat) {
+        const model = projectConversationModel(currentProvider, prov, mode);
+        if (model && currentProvider !== 'openai') chatOptions.model = model;
+        res = await rt.leader.projectManager.callOwnerChat({
+          provider: currentProvider, model, messages, options: chatOptions, send,
+        });
+      } else {
+        res = await send();
+      }
+
+      if (res && res.ok && c2Services && c2Services.balanceService) {
+        try {
+          await flushUsageRecords();
+          const recordedByChatCompletions = usageRecorderHitSeq > beforeUsageHits;
+          const u = res.usage && typeof res.usage === 'object' ? res.usage : null;
+          const rawIn = Number(u && u.inputTokens);
+          const rawOut = Number(u && u.outputTokens);
+          const hasReportedTokens = Number.isFinite(rawIn) && Number.isFinite(rawOut) && (rawIn > 0 || rawOut > 0);
+          const outText = (res.message && typeof res.message.content === 'string') ? res.message.content : '';
+          if (!recordedByChatCompletions) {
+            const inp = hasReportedTokens ? rawIn : estimateTokensFromMessages(messages);
+            const outp = hasReportedTokens ? rawOut : estimateTokensFromText(outText);
+            c2Services.balanceService.recordUsage({
+              providerId: currentProvider,
+              inputTokens: inp,
+              outputTokens: outp,
+              callsDelta: 1,
+            });
+            broadcastQuotaUpdate(quotaService.getPublicSnapshot());
+          } else if (!hasReportedTokens) {
+            // 兼容端点 SSE 未返回 usage 帧：不重复增加调用次数，仅补记本地保守估算花费
+            c2Services.balanceService.recordUsage({
+              providerId: currentProvider,
+              inputTokens: estimateTokensFromMessages(messages),
+              outputTokens: estimateTokensFromText(outText),
+              callsDelta: 0,
+            });
+            broadcastQuotaUpdate(quotaService.getPublicSnapshot());
+          }
+        } catch (_) {}
+      }
 
       if (!res.ok) {
         if (res.error === 'CANCELLED') {
@@ -3249,7 +4203,8 @@ ipcMain.handle('chat', async (event, historyOrPayload, selectionArg = 'auto', re
         const errStatus = typeof res.status === 'number' && res.status > 0 ? res.status : undefined;
         const cleanDetail = sanitizeErrorDetail(res.detail);
 
-        const next = await findNextFallback(currentProvider, mode, triedProviders);
+        const next = retryReply || ['CALL_BUDGET_EXCEEDED', 'SPEND_BUDGET_EXCEEDED', 'RUN_BUDGET_REQUIRED'].includes(res.error)
+          ? null : await findNextFallback(currentProvider, mode, triedProviders);
         if (next) {
           const webToChat = mode === 'web' && next.mode === 'chat';
           const fb = {
@@ -3299,15 +4254,20 @@ ipcMain.handle('chat', async (event, historyOrPayload, selectionArg = 'auto', re
 
       const calls = res.message.tool_calls || [];
 
+      if (dmCard && calls.length) {
+        rollbackAppendedUser();
+        return { ok: false, error: 'DM_TOOLS_DISABLED', detail: '成员私聊只讨论需求，确认后由负责人派工。', requestId: rid };
+      }
       if (calls.length === 0) {
         const text = res.message.content || '（模型没说话）';
         if (isSessionStillCurrent()) {
-          if (currentProvider === 'kimi') {
+          if (!retryReply && !dmCard && currentProvider === 'kimi') {
             const finalMsg = prov.replayAssistant
               ? prov.replayAssistant({ ...res.message, content: text }, res.meta)
               : { ...res.message, content: text };
             rt.single.kimiSession = {
               sessionId: capturedSessionId,
+              threadKey,
               prefix: prefix.concat(JSON.stringify(['assistant', text])),
               messages: [...messages, finalMsg],
             };
@@ -3315,11 +4275,12 @@ ipcMain.handle('chat', async (event, historyOrPayload, selectionArg = 'auto', re
             rt.single.kimiSession = null;
           }
           if (!isLegacyCall) {
-            rt.single.messages.push({
+            const reply = {
               id: newUniqueId('smsg'),
               seq: ++rt.single.seq,
               role: 'assistant',
               content: redactText(text, collectKnownSecrets()),
+              dmMemberId: threadKey,
               status: 'complete',
               origin: dataOrigin,
               provider: currentProvider,
@@ -3328,7 +4289,14 @@ ipcMain.handle('chat', async (event, historyOrPayload, selectionArg = 'auto', re
               ...(res.meta && res.meta.sources ? { sources: res.meta.sources } : {}),
               requestId: rid,
               createdAt: Date.now(),
-            });
+            };
+            if (retryReply) {
+              Object.assign(retryReply, {
+                content: reply.content, reason: reply.reason, sources: reply.sources, fallback: undefined,
+              });
+            } else {
+              rt.single.messages.push(reply);
+            }
             spacesManager.scheduleSpacePersist(capturedSpaceId);
           }
         }
@@ -3344,6 +4312,7 @@ ipcMain.handle('chat', async (event, historyOrPayload, selectionArg = 'auto', re
           ...(fallback ? { fallback } : {}),
           ...(res.meta && res.meta.sources ? { sources: res.meta.sources } : {}),
           requestId: rid,
+          replyId: retryReply?.id || (!isLegacyCall ? rt.single.messages.at(-1)?.id : undefined),
         };
       }
 
@@ -3382,12 +4351,16 @@ ipcMain.handle('chat', async (event, historyOrPayload, selectionArg = 'auto', re
     }
 
     const maxText = `跑满 ${MAX_ROUNDS} 轮了，还没得出结论，先停一下。（可能是这个任务太大，拆开问）`;
-    if (!isLegacyCall && isSessionStillCurrent()) {
+    if (retryReply && isSessionStillCurrent()) {
+      retryReply.content = maxText;
+      spacesManager.scheduleSpacePersist(capturedSpaceId);
+    } else if (!isLegacyCall && isSessionStillCurrent()) {
       rt.single.messages.push({
         id: newUniqueId('smsg'),
         seq: ++rt.single.seq,
         role: 'assistant',
         content: maxText,
+        dmMemberId: threadKey,
         status: 'complete',
         origin: dataOrigin,
         provider: currentProvider,
@@ -3407,6 +4380,7 @@ ipcMain.handle('chat', async (event, historyOrPayload, selectionArg = 'auto', re
       sessionId: capturedSessionId,
       ...(fallback ? { fallback } : {}),
       requestId: rid,
+      replyId: retryReply?.id || (!isLegacyCall ? rt.single.messages.at(-1)?.id : undefined),
     };
   } finally {
     if (rt.single.activeRequest && rt.single.activeRequest.requestId === rid) {
@@ -3423,7 +4397,7 @@ projectMemberBridge = createProjectMemberIpcBridge({
   ipcMain,
   spacesManager,
   isMainWindowSender,
-  isLeaderWindowSender,
+  isLeaderWindowSender: isDedicatedLeaderWindowSender,
   showNativeConfirm,
   collectKnownSecrets,
   credentialSignatures: CREDENTIAL_SIGNATURES,
@@ -3431,6 +4405,937 @@ projectMemberBridge = createProjectMemberIpcBridge({
   getMainWindow: () => mainWindow,
   getLeaderWindow: () => leaderWindow,
 });
+
+// ── C2 + 跨线统一接线（设置页、HUD、B1 MCP、B2 Keys/Balance、B6 外部软件、C3 引导/结尾、C5 3D 办公室、D1 ChatGPT 登录）──
+function initC2AndCrossLineModules() {
+  const { createSecretStore, defaultSecretStore } = require('./providers/secret-store');
+  const keysIpc = require('./ipc/keys');
+  const balanceIpc = require('./ipc/balance');
+  const mcpIpc = require('./ipc/mcp');
+  const externalIpc = require('./ipc/external');
+  const authMod = require('./auth');
+  const onboardingMod = require('./ui/onboarding');
+  const outroMod = require('./ui/outro');
+  const office3dMod = require('./ui/office3d');
+  const settingsMod = require('./ui/settings');
+  const { createRuntimeEventAdapter } = require('./ui/runtime-event-adapter');
+
+  const isolatedDir = IS_TEST_MODE ? app.getPath('userData') : null;
+  const secretStore = isolatedDir
+    ? createSecretStore({ storePath: path.join(isolatedDir, 'secrets.json') })
+    : defaultSecretStore;
+
+  keysIpc.register(ipcMain, {
+    secretStore,
+    syncCustomOnRegister: !IS_TEST_MODE,
+  });
+
+  const balanceService = balanceIpc.createBalanceService({
+    secretStore,
+    ...(isolatedDir ? { estimateStorePath: path.join(isolatedDir, 'balance-estimates.json') } : {}),
+  });
+  balanceIpc.register(ipcMain, {
+    secretStore,
+    balanceService,
+  });
+  setUsageRecorder((payload) => {
+    usageRecorderHitSeq += 1;
+    balanceService.recordUsage(payload);
+    broadcastQuotaUpdate(quotaService.getPublicSnapshot());
+  });
+
+  mcpIpc.register(ipcMain, {
+    ...(isolatedDir ? { configPath: path.join(isolatedDir, 'mcp-servers.json') } : {}),
+  });
+
+  const externalReg = externalIpc.register(ipcMain, {
+    ...(isolatedDir ? { settingsPath: path.join(isolatedDir, 'external-software.json') } : {}),
+  });
+
+  const authManager = isolatedDir
+    ? authMod.createChatGptAuthManager({ filePath: path.join(isolatedDir, 'chatgpt-siwc.json') })
+    : authMod.defaultManager;
+  const chatGptHandlers = authMod.createChatGptAuthIpcHandlers(authManager);
+  for (const [channel, fn] of Object.entries(chatGptHandlers)) {
+    try { ipcMain.removeHandler(channel); } catch (_) {}
+    ipcMain.handle(channel, fn);
+  }
+
+  const onboardingStore = onboardingMod.createOnboardingStore(
+    isolatedDir ? { statePath: path.join(isolatedDir, 'onboarding.json') } : {}
+  );
+  onboardingMod.register(ipcMain, {
+    store: onboardingStore,
+    onComplete: () => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.focus();
+    },
+  });
+
+  const outroGate = outroMod.createOutroGate(
+    isolatedDir ? { statePath: path.join(isolatedDir, 'outro.json') } : {}
+  );
+  const seenOutroRunIds = new Set();
+  let activeOutroDelivery = null;
+
+  function resolveOutroDeliverablePath(spaceId, relPath) {
+    if (!spaceId || typeof relPath !== 'string' || !relPath.trim()) return null;
+    const meta = spacesManager.getSpaceMeta(spaceId);
+    const binding = meta?.binding;
+    if (!binding || meta.bindingStatus !== 'ok' || !revalidateBinding(binding).ok) return null;
+    const listed = enumerateProjectFiles(binding);
+    const file = listed?.files?.find(item => item.relPath === relPath && item.size > 0);
+    return file ? file.absPath : null;
+  }
+
+  function buildOutroDeliveryPayload(ev) {
+    const run = ev && ev.projectRun;
+    if (!run || run.status !== 'completed' || run.cancelled) return null;
+    const deliverables = Array.isArray(run.deliverables) ? run.deliverables.filter(Boolean) : [];
+    const mergedFiles = Array.isArray(run.featureEvidence?.merges)
+      ? run.featureEvidence.merges.flatMap(m => (Array.isArray(m.files) ? m.files : [])).filter(Boolean)
+      : [];
+    const rounds = Array.isArray(run.rounds) ? run.rounds : [];
+    const hasPublishedMerge = mergedFiles.length > 0 || rounds.some(r => r?.gateResult?.published);
+    const files = deliverables.length ? deliverables : mergedFiles;
+    if (!hasPublishedMerge || !files.length) return null;
+
+    const testsPassed = rounds.length > 0 && rounds.every(r => !r.testResult || r.testResult.passed === true);
+    const reviewPassed = rounds.length > 0 && rounds.every(r => !r.reviewResult || r.reviewResult.verdict === 'pass' || r.reviewResult.ok === true);
+    const spaceMeta = ev.spaceId ? spacesManager.getSpaceMeta(ev.spaceId) : null;
+    const tierMap = { best: '最好档', balanced: '均衡档', budget: '省钱档' };
+    const spendFen = Number(run.featureEvidence?.spend?.cny_fen) || 0;
+    const costText = `¥${(spendFen / 100).toFixed(2)}`;
+    const elapsedMin = Number.isFinite(run.startedAt) ? Math.max(1, Math.round((Date.now() - run.startedAt) / 60000)) : 1;
+    const leaderId = run.roundLeader?.providerId || spaceMeta?.leaderProviderId || 'deepseek';
+    const testsCount = Math.max(1, rounds.reduce((acc, r) => acc + ((r.testResult && Array.isArray(r.testResult.steps) && r.testResult.steps.length) || (r.testResult?.passed ? 1 : 0)), 0));
+    const crewMap = new Map();
+    crewMap.set(`leader:${leaderId}`, [leaderId, providerLabel(leaderId), '项目经理', 0]);
+    for (const r of rounds) {
+      for (const t of (r.tasks || [])) {
+        const wid = t.activeWriterId || t.providerId;
+        if (wid && !crewMap.has(`writer:${wid}`)) {
+          crewMap.set(`writer:${wid}`, [wid, providerLabel(wid), '工程师', 0]);
+        }
+      }
+      const rid = r.reviewResult?.reviewerProviderId;
+      if (rid && !crewMap.has(`reviewer:${rid}`)) {
+        crewMap.set(`reviewer:${rid}`, [rid, providerLabel(rid), '评审通过', 0]);
+      }
+    }
+    const isWebOnly = files.every(f => /\.(html|htm|css|js)$/i.test(f));
+    const primaryFile = files.find(file => /\.pptx$/i.test(file)) || files[0];
+    return {
+      roundDelivered: true,
+      testsPassed,
+      reviewPassed,
+      spaceId: ev.spaceId || null,
+      runId: run.runId || null,
+      kind: isWebOnly ? 'page' : 'files',
+      projectName: spaceMeta?.name || '项目',
+      roundLabel: `R${run.round || 1}`,
+      title: run.goal || files[0],
+      summary: `已生成 ${files.join('、')}，保存在项目文件夹。`,
+      prompt: run.ownerWords ?? '',
+      documentWork: Boolean(run.documentWork),
+      filesCount: files.length,
+      testsCount,
+      costText,
+      durationMinutes: elapsedMin,
+      tierLabel: tierMap[run.qualityTier || settingsStore.get().tier] || '均衡档',
+      leaderProviderId: leaderId,
+      leaderName: providerLabel(leaderId),
+      deliverables: files,
+      primaryFile,
+      crew: Array.from(crewMap.values()),
+    };
+  }
+
+  function maybeTriggerOutroForRun(ev) {
+    const payload = buildOutroDeliveryPayload(ev);
+    if (!payload) return { triggered: false, reason: 'NOT_DELIVERED' };
+    if (payload.runId && seenOutroRunIds.has(payload.runId)) {
+      return { triggered: false, reason: 'ALREADY_TRIGGERED_FOR_RUN' };
+    }
+    const verdict = outroGate.shouldPlay(payload);
+    if (!verdict.shouldPlay) {
+      return { triggered: false, ...verdict };
+    }
+    if (payload.runId) seenOutroRunIds.add(payload.runId);
+    activeOutroDelivery = { ...payload, appVersion: verdict.appVersion };
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+      mainWindow.webContents.send('outro:openInline', activeOutroDelivery);
+      return { triggered: true, inline: true, ...verdict, payload: activeOutroDelivery };
+    }
+    return { triggered: false, reason: 'MAIN_WINDOW_UNAVAILABLE' };
+  }
+
+  outroMod.register(ipcMain, {
+    gate: outroGate,
+    onClose: () => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.focus();
+    },
+    onAction: async (req = {}) => {
+      const action = String(req.action || '');
+      const p = (req.payload && typeof req.payload === 'object') ? req.payload : {};
+      if (action === 'thumbnail') {
+        const delivery = activeOutroDelivery;
+        if (!delivery || p.runId !== delivery.runId || typeof nativeImage?.createThumbnailFromPath !== 'function') {
+          return { ok: false };
+        }
+        const absPath = resolveOutroDeliverablePath(delivery.spaceId, delivery.primaryFile);
+        if (!absPath) return { ok: false };
+        try {
+          const image = await nativeImage.createThumbnailFromPath(absPath, { width: 480, height: 300 });
+          return image.isEmpty() ? { ok: false } : { ok: true, dataUrl: image.toDataURL() };
+        } catch (_) {
+          return { ok: false };
+        }
+      }
+      const spaceId = p.spaceId || activeOutroDelivery?.spaceId || spacesManager.getSelection().spaceId;
+      const relFile = p.file || activeOutroDelivery?.primaryFile || '';
+      const absPath = resolveOutroDeliverablePath(spaceId, relFile);
+      if (action === 'open' || action === 'bopen') {
+        if (!absPath) return { ok: false, error: 'DELIVERABLE_NOT_FOUND' };
+        if (IS_TEST_MODE && typeof global.__TEST_OPEN_DELIVERABLE_HOOK__ === 'function') {
+          return global.__TEST_OPEN_DELIVERABLE_HOOK__({ action: 'open', spaceId, file: relFile, absPath });
+        }
+        if (IS_TEST_MODE) return { ok: true, action: 'open', absPath, testIntercepted: true };
+        const err = await shell.openPath(absPath);
+        return { ok: !err, action: 'open', absPath, error: err || undefined };
+      }
+      if (action === 'reveal' || action === 'breveal' || action === 'bdiff') {
+        if (!absPath) return { ok: false, error: 'DELIVERABLE_NOT_FOUND' };
+        if (IS_TEST_MODE && typeof global.__TEST_OPEN_DELIVERABLE_HOOK__ === 'function') {
+          return global.__TEST_OPEN_DELIVERABLE_HOOK__({ action: 'reveal', spaceId, file: relFile, absPath });
+        }
+        if (IS_TEST_MODE) return { ok: true, action: 'reveal', absPath, testIntercepted: true };
+        shell.showItemInFolder(absPath);
+        return { ok: true, action: 'reveal', absPath };
+      }
+      return { ok: true, action };
+    },
+  });
+
+  // S8 P2-1：唯一权威设置源（settingsStore 先于 3D 办公室初始化，保证 officeEnabled 无双源漂移）
+  let settingsReg = null;
+  let hudReg = null;
+  const settingsStore = settingsMod.createSettingsStore(
+    isolatedDir ? { storePath: path.join(isolatedDir, 'settings.json') } : {}
+  );
+  const initialSettings = settingsStore.get();
+
+  function getBudgetLimits() {
+    const s = settingsStore.get();
+    const perRound = Number(s.budgetPerRoundCny);
+    const monthly = Number(s.budgetMonthlyCny);
+    return {
+      budgetPerRoundCny: Number.isFinite(perRound) && perRound > 0 ? perRound : 3,
+      budgetMonthlyCny: Number.isFinite(monthly) && monthly > 0 ? monthly : 50,
+      budgetWarnAt80: s.budgetWarnAt80 !== undefined ? Boolean(s.budgetWarnAt80) : true,
+      source: 'settings',
+    };
+  }
+
+  function pushBudgetLimitsToAllLeaders() {
+    const limits = getBudgetLimits();
+    try {
+      const listRes = spacesManager.listSpaces();
+      const spaces = (listRes && Array.isArray(listRes.spaces) ? listRes.spaces : []);
+      for (const sp of spaces) {
+        const rt = spacesManager.getRuntime(sp.spaceId);
+        if (rt && rt.leader && typeof rt.leader.setBudgetLimits === 'function') {
+          rt.leader.setBudgetLimits(limits);
+        }
+      }
+    } catch (_) {}
+    return limits;
+  }
+
+  const office3dRuntime = office3dMod.register(ipcMain, {
+    projectScoped: true,
+    ...(isolatedDir ? { prefsPath: path.join(isolatedDir, 'ui-office3d.json') } : {}),
+    getTargets: () => [
+      mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed() ? mainWindow.webContents : null,
+      office3dWindow && !office3dWindow.isDestroyed() && !office3dWindow.webContents.isDestroyed() ? office3dWindow.webContents : null,
+    ].filter(Boolean),
+    // S8 P2-1：从 3D 办公室内部切换开关时，走唯一权威 settingsStore.update({ officeEnabled }) 事务并广播
+    onSetEnabled: (nextEnabled) => {
+      const target = Boolean(nextEnabled);
+      const cur = settingsStore.get();
+      if (cur.officeEnabled !== target) {
+        const updated = settingsStore.update({ officeEnabled: target });
+        if (settingsReg) settingsReg.broadcast(updated);
+        return updated.officeEnabled;
+      }
+      return cur.officeEnabled;
+    },
+    onAction: (payload) => {
+      if (payload && payload.type === 'open-approval') {
+        return focusMainWindowInlineLeader({ source: 'office3d' });
+      }
+      return { ok: true, handled: false, payload };
+    },
+  });
+  office3dRuntime.store.setEnabled(initialSettings.officeEnabled);
+  outroGate.setEnabled(initialSettings.outroEnabled);
+
+  function openOrFocusOffice3dWindow(opts = {}) {
+    // C7（bug #1/#7）：3D 办公室不再单开窗口，一律内嵌在主窗口右侧聊天区打开
+    if (!office3dRuntime.store.isEnabled() && !(opts && opts.force)) {
+      return { ok: false, disabled: true, inline: true };
+    }
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      return { ok: false, error: 'MAIN_WINDOW_UNAVAILABLE' };
+    }
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+    if (!mainWindow.webContents.isDestroyed()) {
+      mainWindow.webContents.send('office3d:openInline', {
+        source: (opts && opts.source) || 'ipc',
+        force: Boolean(opts && opts.force),
+      });
+    }
+    return { ok: true, inline: true, focused: true };
+  }
+
+  try { ipcMain.removeHandler('office3d:openWindow'); } catch (_) {}
+  ipcMain.handle('office3d:openWindow', (_ev, opts = {}) => openOrFocusOffice3dWindow(opts || {}));
+
+  try { ipcMain.removeHandler('onboarding:replay'); } catch (_) {}
+  ipcMain.handle('onboarding:replay', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      return { ok: false, error: 'MAIN_WINDOW_UNAVAILABLE' };
+    }
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+    if (!mainWindow.webContents.isDestroyed()) {
+      mainWindow.webContents.send('onboarding:openInline', { mode: 'intro-only' });
+    }
+    return { ok: true, inline: true, mode: 'intro-only' };
+  });
+
+  // S7F P1-1：私聊成员「交给负责人」待上报持久化积压文件（0o600 原子写入，绝不假装已通知负责人）
+  const escalationBacklogPath = path.join(isolatedDir || userDataDir, 'project-escalations.json');
+
+  function readEscalationBacklogFile() {
+    try {
+      if (!fs.existsSync(escalationBacklogPath)) return { version: 1, items: [] };
+      const raw = JSON.parse(fs.readFileSync(escalationBacklogPath, 'utf8'));
+      const items = raw && Array.isArray(raw.items) ? raw.items : [];
+      return { version: 1, items };
+    } catch (_) {
+      return { version: 1, items: [] };
+    }
+  }
+
+  function writeEscalationBacklogFile(data) {
+    const dir = path.dirname(escalationBacklogPath);
+    fs.mkdirSync(dir, { recursive: true });
+    const tmp = escalationBacklogPath + '.tmp.' + process.pid + '.' + Date.now();
+    fs.writeFileSync(tmp, JSON.stringify({ version: 1, items: data.items || [] }, null, 2), { mode: 0o600 });
+    fs.renameSync(tmp, escalationBacklogPath);
+    try { fs.chmodSync(escalationBacklogPath, 0o600); } catch (_) {}
+  }
+
+  function appendEscalationBacklog(entry) {
+    const data = readEscalationBacklogFile();
+    data.items.push(entry);
+    if (data.items.length > 500) {
+      data.items = data.items.slice(-500);
+    }
+    writeEscalationBacklogFile(data);
+    return entry;
+  }
+
+  function listEscalationBacklog(spaceId = null) {
+    const data = readEscalationBacklogFile();
+    if (!spaceId) return data.items.slice();
+    return data.items.filter((item) => item && item.spaceId === spaceId);
+  }
+
+  async function drainEscalationBacklog(spaceId, handler) {
+    if (typeof handler !== 'function') return { drained: 0, remaining: listEscalationBacklog(spaceId).length };
+    const data = readEscalationBacklogFile();
+    const delivered = new Set();
+    let drained = 0;
+    for (const item of data.items) {
+      if (!item || (spaceId && item.spaceId !== spaceId)) {
+        continue;
+      }
+      try {
+        const res = await handler({
+          spaceId: item.spaceId,
+          memberId: item.memberId,
+          userWords: item.userWords,
+          summary: item.summary,
+          block: item.block || null,
+          queuedAt: item.recordedAt,
+          backlogId: item.id,
+        });
+        if (res && res.ok) {
+          delivered.add(item.id);
+          drained += 1;
+        }
+      } catch (_) { /* Retry on the next delivery. */ }
+    }
+    const keep = readEscalationBacklogFile().items.filter(item => !delivered.has(item.id));
+    if (drained > 0) {
+      writeEscalationBacklogFile({ version: 1, items: keep });
+    }
+    return { drained, remaining: keep.filter((i) => !spaceId || i.spaceId === spaceId).length };
+  }
+
+  const delivering = new Map();
+  function deliverEscalations(spaceId) {
+    if (delivering.has(spaceId)) return delivering.get(spaceId);
+    const leader = spacesManager.getRuntime(spaceId)?.leader;
+    if (!leader?.handleMemberEscalation) return Promise.resolve({ drained: 0 });
+    const pending = drainEscalationBacklog(spaceId, async item => {
+      const receipt = await leader.handleMemberEscalation(item);
+      if (receipt?.ok && mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('projectMember:escalationReceipt', { ...receipt, fromBacklog: true });
+      }
+      return receipt;
+    }).finally(() => delivering.delete(spaceId));
+    delivering.set(spaceId, pending);
+    return pending;
+  }
+
+  try { ipcMain.removeHandler('projectMember:listEscalations'); } catch (_) {}
+  ipcMain.handle('projectMember:listEscalations', (event, payload = {}) => {
+    if (!isMainWindowSender(event)) return { ok: false, error: 'INVALID_SENDER' };
+    const spaceId = payload && payload.spaceId ? String(payload.spaceId) : null;
+    const items = listEscalationBacklog(spaceId);
+    return { ok: true, items, backlogPath: escalationBacklogPath };
+  });
+
+  // C4 + S7F P1-1：私聊成员「交给负责人」结构化上报 IPC（A1 交付 handleMemberEscalation 后自动无缝切换真处理并补交积压）
+  try { ipcMain.removeHandler('projectMember:escalateToLeader'); } catch (_) {}
+  ipcMain.handle('projectMember:escalateToLeader', async (event, payload = {}) => {
+    if (!isMainWindowSender(event)) return { ok: false, error: 'INVALID_SENDER' };
+    const chk = spacesManager.validateScope(payload && payload.scope, {
+      allowUnscopedOnInitialCasual: false,
+      channel: 'single',
+    });
+    if (!chk.ok) return chk;
+    const meta = spacesManager.getSpaceMeta(chk.spaceId);
+    if (!meta || meta.isCasual) {
+      return { ok: false, error: 'CASUAL_NOT_SUPPORTED', detail: '仅项目群内私聊成员支持「交给负责人」上报。' };
+    }
+    const memberId = String((payload && payload.memberId) || '').trim().toLowerCase();
+    const userWords = String((payload && payload.userWords) || '').trim().slice(0, 4000);
+    const summary = String((payload && payload.summary) || userWords).trim().slice(0, 400);
+    if (!memberId || !userWords) {
+      return { ok: false, error: 'INVALID_INPUT', detail: '缺少成员标识或用户原话。' };
+    }
+    const rt = spacesManager.getRuntime(chk.spaceId);
+    // 若 A1 已在 leader 实现 handleMemberEscalation，则先自动补交该项目历史积压，再直走真实裁决逻辑
+    if (rt && rt.leader && typeof rt.leader.handleMemberEscalation === 'function') {
+      const drainRes = await deliverEscalations(chk.spaceId);
+      const a1Res = await rt.leader.handleMemberEscalation({
+        spaceId: chk.spaceId,
+        memberId,
+        userWords,
+        summary,
+        block: payload.block || null, requestId: payload.requestId,
+        resolution: payload.resolution, receiptId: payload.receiptId,
+      });
+      const finalRes = a1Res && typeof a1Res === 'object'
+        ? { ...a1Res, reported: a1Res.reported !== undefined ? a1Res.reported : Boolean(a1Res.ok), drainedBacklog: drainRes.drained }
+        : a1Res;
+      if (finalRes && finalRes.ok && mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+        mainWindow.webContents.send('projectMember:escalationReceipt', finalRes);
+      }
+      if (finalRes?.error !== 'NO_ESCALATION_PLAN' || payload.resolution) return finalRes;
+    }
+    // S7F P1-1：A1 尚未接入时绝不假装「已转达」，诚实落盘到项目待上报列表并返回 reported: false / queued: true
+    const backlogId = 'esc-' + Date.now().toString(36) + '-' + crypto.randomBytes(3).toString('hex');
+    const recordedAt = Date.now();
+    const entry = {
+      id: backlogId,
+      spaceId: chk.spaceId,
+      memberId,
+      memberName: providerLabel(memberId),
+      leaderProviderId: meta.leaderProviderId || 'openai',
+      userWords,
+      summary,
+      block: payload.block || null,
+      status: 'queued_for_leader',
+      recordedAt,
+    };
+    appendEscalationBacklog(entry);
+    const receipt = {
+      ok: true,
+      reported: false,
+      queued: true,
+      status: 'queued_for_leader',
+      backlogId,
+      receiptId: backlogId,
+      spaceId: chk.spaceId,
+      memberId,
+      memberName: entry.memberName,
+      leaderProviderId: entry.leaderProviderId,
+      userWords,
+      summary,
+      message: '负责人还没接上，这条先记下了',
+      recordedAt,
+    };
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+      mainWindow.webContents.send('projectMember:escalationReceipt', receipt);
+    }
+    return receipt;
+  });
+
+  function formatHudPendingActionMeta(act) {
+    if (!act || typeof act !== 'object') return '等你确认';
+    const parts = [];
+    if (Array.isArray(act.deletedFiles) && act.deletedFiles.length) {
+      parts.push(`删除 ${act.deletedFiles.length} 个文件`);
+    }
+    if (Array.isArray(act.movedFiles) && act.movedFiles.length) {
+      parts.push(`移动 ${act.movedFiles.length} 个文件`);
+    }
+    if (Array.isArray(act.executableConfigFiles) && act.executableConfigFiles.length) {
+      parts.push(`可执行配置 ${act.executableConfigFiles.length} 个`);
+    }
+    if (Array.isArray(act.sensitiveOperations) && act.sensitiveOperations.length) {
+      parts.push(`敏感操作 ${act.sensitiveOperations.length} 项`);
+    }
+    if (parts.length) return parts.join(' · ');
+    return act.summary || act.detail || '等你确认';
+  }
+
+  function buildHudProjectsSnapshot() {
+    try {
+      const listRes = spacesManager.listSpaces();
+      const spaces = (listRes && Array.isArray(listRes.spaces) ? listRes.spaces : []).filter((s) => !s.isArchived);
+      const projects = spaces.filter((s) => !s.isCasual);
+      const targetSpaces = projects.length ? projects : spaces.slice(0, 1);
+      const quotaSnap = quotaService.getSnapshot ? quotaService.getSnapshot() : null;
+      const quotaProvs = (quotaSnap && quotaSnap.providers) || {};
+
+      return targetSpaces.map((sp) => {
+        const rt = spacesManager.getRuntime(sp.spaceId);
+        const lState = rt && rt.leader ? rt.leader.getState() : null;
+        const proj = lState && lState.project ? lState.project : null;
+        const activeRun = proj && proj.activeRun ? proj.activeRun : null;
+        const running = Boolean(activeRun);
+        const draft = proj && proj.draft && !proj.draft.dispatched ? proj.draft : null;
+        // S7F P2-2：生产项目运行态 pendingAction 挂在 activeRun.pendingAction（兼容兜底 proj.pendingAction）
+        const rawPendingAction = (activeRun && activeRun.pendingAction) || (proj && proj.pendingAction) || null;
+        const pendingAction = rawPendingAction && !rawPendingAction.resolved ? rawPendingAction : null;
+        const rounds = activeRun && Array.isArray(activeRun.rounds) ? activeRun.rounds : [];
+        const latestRound = rounds.length ? rounds[rounds.length - 1] : null;
+        const latestTasks = latestRound && Array.isArray(latestRound.tasks) ? latestRound.tasks : [];
+
+        const rawLeaderId = sp.leaderProviderId || (sp.leaderBinding && sp.leaderBinding.providerId !== 'auto' ? sp.leaderBinding.providerId : '') || (lState && lState.selectedLeaderProvider && lState.selectedLeaderProvider !== 'auto' ? lState.selectedLeaderProvider : '') || (lState && lState.leaderRuntime && lState.leaderRuntime.providerId) || '';
+        const leaderId = rawLeaderId || 'deepseek';
+        const memberIds = Array.isArray(sp.memberIds) && sp.memberIds.length
+          ? Array.from(new Set([leaderId, ...sp.memberIds]))
+          : [leaderId];
+
+        const members = memberIds.slice(0, 4).map((mid) => {
+          const qp = quotaProvs[mid] || {};
+          const q = typeof qp.fiveHourRemainingPct === 'number' ? qp.fiveHourRemainingPct : 100;
+          const isLeader = mid === leaderId;
+          const activeTask = latestTasks.find((t) => t && (t.activeWriterId || t.providerId) === mid && (t.status === 'running' || t.status === 'in_progress'));
+          const doneTask = latestTasks.find((t) => t && (t.activeWriterId || t.providerId) === mid && (t.status === 'completed' || t.status === 'succeeded' || t.status === 'done'));
+          const isReviewer = Boolean(latestRound && latestRound.reviewResult && latestRound.reviewResult.reviewerProviderId === mid);
+          let st = 'wait';
+          let line = '空闲';
+          let role = isLeader ? '项目经理' : (isReviewer ? '评审专家' : '工程师');
+          if (activeTask) {
+            st = 'work';
+            role = '工程师';
+            line = activeTask.title ? `正在做「${String(activeTask.title).slice(0, 14)}」` : '正在干活…';
+          } else if (running && activeRun.phase === 'testing' && !isLeader) {
+            st = 'work';
+            line = '正在检查交付…';
+          } else if (isReviewer && latestRound.reviewResult) {
+            st = latestRound.reviewResult.verdict === 'pass' || latestRound.reviewResult.ok ? 'pass' : 'wait';
+            line = st === 'pass' ? '评审通过' : '评审发现问题';
+          } else if (doneTask && running) {
+            st = 'pass';
+            line = doneTask.title ? `已完成「${String(doneTask.title).slice(0, 14)}」` : '已完成';
+          } else if (running && isLeader) {
+            st = pendingAction ? 'wait' : 'work';
+            line = pendingAction ? '等你确认' : '协调进度中';
+          } else if (running) {
+            st = 'wait';
+            line = '等待安排';
+          }
+          return {
+            id: mid,
+            name: providerLabel(mid),
+            role,
+            q,
+            st,
+            line,
+          };
+        });
+
+        let card = null;
+        if (pendingAction) {
+          card = {
+            kind: 'action',
+            actionId: pendingAction.id || null,
+            actionType: pendingAction.type || 'pending_action',
+            title: pendingAction.title || (pendingAction.type === 'candidate_gate_approval' ? '合并改动等你批准' : '有待确认操作'),
+            meta: formatHudPendingActionMeta(pendingAction),
+            approveLabel: '去确认',
+          };
+        } else if (draft && draft.plan && Array.isArray(draft.plan.tasks)) {
+          card = {
+            kind: 'plan',
+            actionId: draft.planId || null,
+            title: `计划 R${draft.revision || 1} 等你批准`,
+            meta: `${draft.plan.tasks.length} 个任务 · 点开查看详情`,
+            approveLabel: '打开看看',
+          };
+        }
+
+        let prog = 0;
+        let stepLabel = '空闲';
+        if (running) {
+          const ws = activeRun.workSteps;
+          if (ws && ws.total > 0) {
+            const cur = Math.min(ws.total, (ws.done || 0) + (pendingAction ? 0 : 1));
+            prog = Math.max(15, Math.min(95, Math.round(((ws.done || 0) / ws.total) * 100) || 20));
+            stepLabel = `第 ${cur}/${ws.total} 步`;
+          } else if (latestTasks.length) {
+            const doneCount = latestTasks.filter((t) => t && (t.status === 'completed' || t.status === 'succeeded' || t.status === 'done')).length;
+            prog = Math.max(15, Math.min(95, Math.round((doneCount / latestTasks.length) * 100) || 25));
+            stepLabel = `第 ${Math.min(latestTasks.length, doneCount + 1)}/${latestTasks.length} 步`;
+          } else {
+            prog = pendingAction ? 85 : 50;
+            stepLabel = activeRun.phase === 'testing' ? '检查交付中' : '进行中';
+          }
+        } else if (card) {
+          prog = 25;
+          stepLabel = card.title;
+        }
+
+        const iconChar = String(sp.name || 'P').trim().slice(0, 1) || 'P';
+        return {
+          id: sp.spaceId,
+          icon: iconChar,
+          name: sp.name || '未命名项目',
+          step: pendingAction ? card.title : stepLabel,
+          prog,
+          idle: !running && !card,
+          badge: card ? 1 : 0,
+          members,
+          card,
+        };
+      });
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function openOrFocusSettingsWindow(payload = {}) {
+    // C7（bug #14）：设置不再单开窗口，一律在主窗口内居中浮层打开
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      return { ok: false, error: 'MAIN_WINDOW_UNAVAILABLE' };
+    }
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+    if (!mainWindow.webContents.isDestroyed()) {
+      mainWindow.webContents.send('settings:openInline', {
+        section: (payload && payload.section) || 'acc',
+      });
+    }
+    return { ok: true, inline: true, focused: true };
+  }
+
+  hudReg = hudMod.register(ipcMain, {
+    initialDock: initialSettings.hudDock,
+    initialPosition: initialSettings.hudPosition,
+    initialVisible: false,
+    logWindowEvent: (event, win, details) => hudMod.logWindowEvent(electron, event, win, details),
+    getAnchorBounds: () => mainWindow && !mainWindow.isDestroyed() ? mainWindow.getBounds() : null,
+    getProjects: buildHudProjectsSnapshot,
+    onDockChange: (nextDock, position) => {
+      const updated = settingsStore.update({ hudDock: nextDock, hudPosition: position });
+      if (settingsReg) settingsReg.broadcast(updated);
+    },
+    onFocusProject: (spaceId) => {
+      if (spaceId) spacesManager.selectSpace(spaceId);
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.show();
+        mainWindow.focus();
+      }
+    },
+    onApprovePending: async ({ spaceId }) => {
+      if (spaceId) spacesManager.selectSpace(spaceId);
+      return focusMainWindowInlineLeader({ source: 'hud', spaceId: spaceId || null });
+    },
+  });
+
+  // S7F P1-2 / P2-1 / S8 P1-3：实例化唯一权威事件适配层，统一消费生产事件驱动 C4 气泡、3D 办公室与悬浮 HUD
+  const runtimeEventAdapter = createRuntimeEventAdapter({
+    getOfficeStore: () => office3dRuntime.store,
+    getHudRuntime: () => hudReg && hudReg.runtime,
+    getSettings: () => settingsStore.get(),
+    getSpacesManager: () => spacesManager,
+    getOfficeProject: (spaceId) => {
+      const meta = spacesManager.getSpaceMeta(spaceId);
+      if (!meta || meta.isCasual || meta.archived) return { spaceId, title: '办公室', members: [] };
+      const binding = meta.leaderBinding?.providerId;
+      const leaderId = [binding, settingsStore.get().defaultLeader, 'deepseek'].find(id => id && id !== 'auto');
+      const state = spacesManager.getRuntime(spaceId).leader.getState();
+      const project = state.project;
+      const draft = project?.draft || state.draft;
+      const draftActivity = project?.activeDraft || state.activeDraft ? 'planning'
+        : draft && !draft.dispatched ? 'pending' : null;
+      const ids = [...new Set([leaderId, ...meta.memberIds])];
+      const roles = { leader: '项目经理', writer: '工程师', tester: '测试员', reviewer: '评审专家', member: '成员' };
+      const members = ids.map(id => {
+        const assigned = project?.roleCards?.[id] || {};
+        const role = id === leaderId ? 'leader' : ['writer', 'tester', 'reviewer'].find(key => assigned[key]) || 'member';
+        return { id, provider: id, role, name: `${roles[role]} ${resolveChatProvider(id)?.label || id}` };
+      });
+      return { spaceId, title: meta.name, members, leaderId, draftActivity };
+    },
+    getQuotaSnapshot: () => (quotaService && typeof quotaService.getSnapshot === 'function' ? quotaService.getSnapshot() : null),
+  });
+  runtimeEventAdapter.handleSpaceChange();
+
+  settingsReg = settingsMod.register(ipcMain, {
+    store: settingsStore,
+    getTargets: () => [mainWindow, settingsWindow, leaderWindow]
+      .filter((w) => w && !w.isDestroyed() && !w.webContents.isDestroyed())
+      .map((w) => w.webContents),
+    onOpenWindow: (payload) => openOrFocusSettingsWindow(payload || {}),
+    onOpenDataFolder: () => {
+      const targetDir = path.dirname(settingsStore.storePath);
+      try { fs.mkdirSync(targetDir, { recursive: true }); } catch (_) {}
+      if (!IS_TEST_MODE) shell.openPath(targetDir).catch(() => {});
+      return { ok: true, path: targetDir };
+    },
+    onChange: (next, prev) => {
+      if (!prev || next.officeEnabled !== prev.officeEnabled) {
+        if (office3dRuntime.store.isEnabled() !== Boolean(next.officeEnabled)) {
+          office3dRuntime.store.setEnabled(next.officeEnabled);
+        }
+        if (!next.officeEnabled && office3dWindow && !office3dWindow.isDestroyed()) {
+          office3dWindow.close();
+        }
+      }
+      if (!prev || next.outroEnabled !== prev.outroEnabled) {
+        outroGate.setEnabled(next.outroEnabled);
+      }
+      if (!prev || next.hudDock !== prev.hudDock) {
+        hudReg.runtime.setDock(next.hudDock, 'settings');
+      }
+      if (!prev || next.hudEnabled !== prev.hudEnabled) {
+        const isMinimized = Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isMinimized());
+        hudReg.runtime.setVisible(Boolean(next.hudEnabled && isMinimized));
+      }
+      if (
+        !prev ||
+        next.budgetPerRoundCny !== prev.budgetPerRoundCny ||
+        next.budgetMonthlyCny !== prev.budgetMonthlyCny ||
+        next.budgetWarnAt80 !== prev.budgetWarnAt80
+      ) {
+        pushBudgetLimitsToAllLeaders();
+      }
+      runtimeEventAdapter.pushHudRefresh();
+    },
+  });
+
+  // ── X5 ①：重启恢复扫描（role-recovery.reconcileOnRestart + 副本里的 .my-agent-resume.json）──
+  const restartRecoveryBySpace = new Map();
+  const dismissedRecoveryIds = new Set();
+
+  function serializeRestartRecoveryMap() {
+    const out = {};
+    for (const [sid, list] of restartRecoveryBySpace.entries()) {
+      if (Array.isArray(list) && list.length > 0) out[sid] = list.slice();
+    }
+    return out;
+  }
+
+  function scanRestartRecovery({ push = true, extraSandboxRootsBySpace = null } = {}) {
+    try {
+      const listRes = spacesManager.listSpaces();
+      const publicSpaces = listRes && Array.isArray(listRes.spaces) ? listRes.spaces : [];
+      // Muse 12-05：listSpaces() 的公开视图不带 realPath，扫描要从 meta 补回真实项目路径，否则永远扫不到。
+      const spaces = publicSpaces.map((sp) => {
+        const meta = sp && sp.spaceId ? spacesManager.getSpaceMeta(sp.spaceId) : null;
+        const rp = meta && !meta.isCasual && meta.binding && meta.binding.realPath && (!meta.bindingStatus || meta.bindingStatus === 'ok')
+          ? meta.binding.realPath
+          : '';
+        return rp ? { ...sp, binding: { ...(sp.binding || {}), realPath: rp } } : sp;
+      });
+      const scanned = scanUnfinishedTasksOnRestart({
+        spaces,
+        userDataDir: isolatedDir || userDataDir,
+        sandboxAppDataRoot,
+        createRecoveryStore,
+        extraSandboxRootsBySpace: extraSandboxRootsBySpace || (IS_TEST_MODE && global.__TEST_RESTART_RECOVERY_SANDBOX_ROOTS__) || null,
+      });
+      restartRecoveryBySpace.clear();
+      for (const [sid, list] of scanned.entries()) {
+        const filtered = (Array.isArray(list) ? list : []).filter((it) => it && !dismissedRecoveryIds.has(it.id));
+        if (filtered.length > 0) restartRecoveryBySpace.set(sid, filtered);
+      }
+      const bySpace = serializeRestartRecoveryMap();
+      if (push && Object.keys(bySpace).length > 0 && mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+        mainWindow.webContents.send('leader:restartRecovery', { bySpace });
+      }
+      return { ok: true, bySpace };
+    } catch (err) {
+      return { ok: false, error: 'RESTART_RECOVERY_SCAN_FAILED', detail: err && err.message ? err.message : String(err), bySpace: {} };
+    }
+  }
+
+  function getRestartRecovery(spaceId = null) {
+    if (typeof spaceId === 'string' && spaceId.trim()) {
+      const items = restartRecoveryBySpace.get(spaceId.trim()) || [];
+      return { ok: true, spaceId: spaceId.trim(), items: items.slice(), bySpace: serializeRestartRecoveryMap() };
+    }
+    return { ok: true, bySpace: serializeRestartRecoveryMap() };
+  }
+
+  function dismissRestartRecovery(spaceId, recoveryId) {
+    const rid = typeof recoveryId === 'string' ? recoveryId.trim() : '';
+    if (rid) dismissedRecoveryIds.add(rid);
+    if (typeof spaceId === 'string' && spaceId.trim()) {
+      const sid = spaceId.trim();
+      const list = restartRecoveryBySpace.get(sid) || [];
+      const next = rid ? list.filter((it) => it && it.id !== rid) : [];
+      if (next.length > 0) restartRecoveryBySpace.set(sid, next);
+      else restartRecoveryBySpace.delete(sid);
+    } else if (rid) {
+      for (const [sid, list] of restartRecoveryBySpace.entries()) {
+        const next = list.filter((it) => it && it.id !== rid);
+        if (next.length > 0) restartRecoveryBySpace.set(sid, next);
+        else restartRecoveryBySpace.delete(sid);
+      }
+    }
+    return { ok: true, bySpace: serializeRestartRecoveryMap() };
+  }
+
+  try { ipcMain.removeHandler('leader:getRestartRecovery'); } catch (_) {}
+  ipcMain.handle('leader:getRestartRecovery', (event, payload = {}) => {
+    if (!isLeaderWindowSender(event)) return { ok: false, error: 'INVALID_SENDER' };
+    if (payload && payload.rescan) {
+      scanRestartRecovery({ push: false });
+    }
+    const targetSpaceId = payload && typeof payload.spaceId === 'string' && payload.spaceId.trim()
+      ? payload.spaceId.trim()
+      : null;
+    return getRestartRecovery(targetSpaceId);
+  });
+
+  try { ipcMain.removeHandler('leader:dismissRestartRecovery'); } catch (_) {}
+  ipcMain.handle('leader:dismissRestartRecovery', (event, payload = {}) => {
+    if (!isLeaderWindowSender(event)) return { ok: false, error: 'INVALID_SENDER' };
+    const spaceId = payload && typeof payload.spaceId === 'string' ? payload.spaceId.trim() : '';
+    const recoveryId = payload && typeof payload.recoveryId === 'string' ? payload.recoveryId.trim() : '';
+    return dismissRestartRecovery(spaceId, recoveryId);
+  });
+
+  // ── X5 ②：主群 / 成员私聊图片选择与附件落盘 IPC ──
+  try { ipcMain.removeHandler('attachments:pickImages'); } catch (_) {}
+  ipcMain.handle('attachments:pickImages', async (event, payload = {}) => {
+    if (!isMainWindowSender(event)) return { ok: false, error: 'INVALID_SENDER' };
+    const rawMax = Number(payload && payload.maxCount);
+    const maxCount = Number.isFinite(rawMax) && rawMax > 0
+      ? Math.min(MAX_IMAGES_PER_MESSAGE, Math.floor(rawMax))
+      : MAX_IMAGES_PER_MESSAGE;
+    let filePaths = [];
+    if (IS_TEST_MODE && typeof global.__TEST_PICK_IMAGES_HOOK__ === 'function') {
+      const hookRes = await global.__TEST_PICK_IMAGES_HOOK__({ maxCount });
+      if (!hookRes || hookRes.cancelled) return { ok: true, cancelled: true, images: [], rejected: [] };
+      filePaths = Array.isArray(hookRes) ? hookRes : (Array.isArray(hookRes.filePaths) ? hookRes.filePaths : []);
+    } else {
+      const picked = await dialog.showOpenDialog(mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined, {
+        title: '选择图片（PNG / JPG / WebP，单张 ≤ 5MB）',
+        properties: ['openFile', 'multiSelections'],
+        filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'webp'] }],
+      });
+      if (picked.canceled || !Array.isArray(picked.filePaths) || picked.filePaths.length === 0) {
+        return { ok: true, cancelled: true, images: [], rejected: [] };
+      }
+      filePaths = picked.filePaths;
+    }
+    const images = [];
+    const rejected = [];
+    for (const fp of filePaths) {
+      if (images.length >= maxCount) {
+        rejected.push({ path: fp, error: 'TOO_MANY_IMAGES', detail: `每次最多附 ${MAX_IMAGES_PER_MESSAGE} 张图片。` });
+        continue;
+      }
+      const readRes = readImageFileAsAttachment(fp);
+      if (readRes.ok) images.push(readRes);
+      else rejected.push({ path: fp, error: readRes.error, detail: readRes.detail });
+    }
+    return { ok: true, cancelled: false, images, rejected };
+  });
+
+  try { ipcMain.removeHandler('attachments:saveImages'); } catch (_) {}
+  ipcMain.handle('attachments:saveImages', (event, payload = {}) => {
+    if (!isMainWindowSender(event)) return { ok: false, error: 'INVALID_SENDER' };
+    const chk = spacesManager.validateScope(payload && payload.scope, {
+      allowUnscopedOnInitialCasual: true,
+    });
+    if (!chk.ok) return chk;
+    const meta = spacesManager.getSpaceMeta(chk.spaceId);
+    const projectRealPath = meta && !meta.isCasual && meta.binding && meta.binding.realPath && (!meta.bindingStatus || meta.bindingStatus === 'ok')
+      ? meta.binding.realPath
+      : '';
+    return saveImagesToAttachments({
+      images: Array.isArray(payload && payload.images) ? payload.images : [],
+      projectRealPath,
+      fallbackDir: isolatedDir || userDataDir,
+      spaceId: chk.spaceId,
+    });
+  });
+
+  // 初始化完成后立刻同步一次预算上限给已存在的 leader 运行时
+  pushBudgetLimitsToAllLeaders();
+
+  return {
+    secretStore,
+    balanceService,
+    externalManager: externalReg.manager,
+    authManager,
+    onboardingStore,
+    outroGate,
+    maybeTriggerOutroForRun,
+    office3dRuntime,
+    settingsStore,
+    settingsReg,
+    hudRuntime: hudReg.runtime,
+    runtimeEventAdapter,
+    getBudgetLimits,
+    pushBudgetLimitsToAllLeaders,
+    escalationBacklogPath,
+    listEscalationBacklog,
+    drainEscalationBacklog,
+    deliverEscalations,
+    scanRestartRecovery,
+    getRestartRecovery,
+    dismissRestartRecovery,
+    restartRecoveryBySpace,
+    buildHudProjectsSnapshot,
+    openOrFocusSettingsWindow,
+    openOrFocusOffice3dWindow,
+    shouldAutoShowOnboarding: () =>
+      Boolean(onboardingStore && onboardingStore.shouldShow() && settingsStore.get().introEnabled !== false),
+  };
+}
+
+c2Services = initC2AndCrossLineModules();
+if (IS_TEST_MODE && global.__MY_AGENT_TEST_SERVICES__) {
+  global.__MY_AGENT_TEST_SERVICES__.c2Services = c2Services;
+}
 
 let quotaBgTimer = null;
 
@@ -3446,6 +5351,15 @@ app.on('before-quit', () => {
     clearInterval(quotaBgTimer);
     quotaBgTimer = null;
   }
+  if (c2Services && c2Services.hudRuntime) {
+    c2Services.hudRuntime.destroy();
+  }
+  if (settingsWindow && !settingsWindow.isDestroyed()) {
+    try { settingsWindow.destroy(); } catch (_) {}
+  }
+  if (office3dWindow && !office3dWindow.isDestroyed()) {
+    try { office3dWindow.destroy(); } catch (_) {}
+  }
   if (projectMemberBridge && typeof projectMemberBridge.closeAllStores === 'function') {
     projectMemberBridge.closeAllStores();
   }
@@ -3453,7 +5367,22 @@ app.on('before-quit', () => {
 });
 
 app.whenReady().then(() => {
-  createWindow();
+  const win = createWindow();
+
+  // C7（bug #13）：首次安装启动自动在主窗口内播放 3.5 秒入场动画 + 引导页（测试模式默认不抢焦，除非显式启用）
+  if (win && win.webContents) {
+    win.webContents.once('did-finish-load', () => {
+      const allowAuto = !IS_TEST_MODE || process.env.MY_AGENT_TEST_AUTO_ONBOARDING === '1';
+      if (allowAuto && c2Services && typeof c2Services.shouldAutoShowOnboarding === 'function' && c2Services.shouldAutoShowOnboarding()) {
+        if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+          win.webContents.send('onboarding:openInline', { mode: 'full' });
+        }
+      }
+      if (c2Services && typeof c2Services.scanRestartRecovery === 'function') {
+        c2Services.scanRestartRecovery({ push: true });
+      }
+    });
+  }
 
   // 后台额度与 CLI 复核者可用性采样：主进程独占，频率 ≤ 每 5 分钟一次；测试环境不主动打公网或派生真实 CLI
   if (!IS_TEST_MODE && !global.__TEST_DISABLE_AUTO_QUOTA__) {

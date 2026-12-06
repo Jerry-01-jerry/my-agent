@@ -1,0 +1,61 @@
+{
+  "vendor": "codex",
+  "repeat": 1,
+  "judgeAvailable": false,
+  "total": {
+    "expected": 1,
+    "scored": 0,
+    "incomplete": 0,
+    "missing": 0,
+    "excluded": 1,
+    "aggregateScore": null,
+    "maxScore": 5,
+    "programSamples": 0,
+    "programPoints": null,
+    "coveredProgramMax": 0,
+    "programMax": 5,
+    "requestedModelSamples": 0,
+    "toolExclusions": 0,
+    "echoExclusions": 0
+  },
+  "groups": {
+    "P": {
+      "expected": 1,
+      "scored": 0,
+      "incomplete": 0,
+      "missing": 0,
+      "excluded": 1,
+      "aggregateScore": null,
+      "maxScore": 5,
+      "programSamples": 0,
+      "programPoints": null,
+      "coveredProgramMax": 0,
+      "programMax": 5,
+      "requestedModelSamples": 0,
+      "toolExclusions": 0,
+      "echoExclusions": 0
+    }
+  },
+  "rows": [
+    {
+      "caseId": "P03",
+      "repeatIndex": 0,
+      "programMax": 5,
+      "maxScore": 5,
+      "file": "1796275350972-P03-codex-06daa9f8.json",
+      "durationMs": 12077,
+      "usage": null,
+      "actualModel": null,
+      "actualVendor": null,
+      "requestedModel": "gpt-6.2-sol",
+      "modelIdentitySource": null,
+      "vendorIdentitySource": null,
+      "modelNote": null,
+      "toolCallsCount": 0,
+      "transportError": "QUOTA",
+      "status": "excluded",
+      "reason": "QUOTA"
+    }
+  ],
+  "unmatched": []
+}

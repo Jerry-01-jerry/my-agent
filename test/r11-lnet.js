@@ -80,6 +80,7 @@ async function runR11LnetTests(test) {
     let capturedTask = null;
     let capturedPrompt = '';
     const pm = createProjectManager({
+      getDefaultLeader: () => 'openai',
       spaceId: SPACE_ID,
       groupChat: createGroupChat({
         spaceId: SPACE_ID,
@@ -95,7 +96,7 @@ async function runR11LnetTests(test) {
             capturedTask = task;
             capturedPrompt = `${task.systemPrompt}\n${task.instruction}`;
             return {
-              result: Promise.resolve({ ok: true, text: makePlanJson() }),
+              result: Promise.resolve({ ok: true, webSearchCount: 1, text: makePlanJson() }),
               stop: () => {},
             };
           },
@@ -194,12 +195,73 @@ async function runR11LnetTests(test) {
       if (drafted.ok && drafted.draft) {
         const details = drafted.draft.collapsibleDetails;
         assert.equal(details.webSearch.performed, false);
-        assert.match(details.webSearch.note, /本次未联网/);
+        assert.match(details.webSearch.note, /未启用联网搜索/);
       } else {
         // 负责人不可用时也必须给出明确失败，不许静默编造
         assert.ok(drafted.error, JSON.stringify(drafted));
       }
       void capturedPrompt;
+    } finally {
+      pm.closeMemberStores();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  await test('R11-LNET2 逐网址使用正文，忽略无搜索事件的自报，保留用户明确的离线约束', async () => {
+    const root = makeTempDir();
+    const project = path.join(root, 'site');
+    fs.mkdirSync(project);
+    const page = 'https://site.example/catalog';
+    const unavailable = 'https://site.example/empty';
+    const fact = '目录收录离散数学历年卷和实验报告';
+    const cli = path.join(root, 'codex-stub');
+    const instruction = '全程离线完成宣传页';
+    const plan = JSON.parse(makePlanJson({ existingSolutions: [],
+      webSearch: { performed: true, note: '查课程目录', pages: [
+        { url: page, status: 'opened', fact }, { url: unavailable, status: 'opened', fact: ' ' },
+      ] },
+    }));
+    plan.roundPlan.tasks[0].instruction = instruction;
+    const fixture = path.join(root, 'receipt.json');
+    fs.writeFileSync(cli, [
+      '#!/usr/bin/env node',
+      "const fs = require('node:fs');",
+      "const stdin = fs.readFileSync(0, 'utf8');",
+      `if (!process.argv.includes('web_search="live"') || stdin.includes('严禁联网') || !stdin.includes('逐个打开') || !stdin.includes(${JSON.stringify(page)})) process.exit(1);`,
+      `if (fs.readFileSync(${JSON.stringify(fixture)}, 'utf8') === 'yes') console.log(JSON.stringify({ type: 'item.completed', item: { type: 'web_search' } }));`,
+      `console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: ${JSON.stringify(JSON.stringify(plan))} } }));`,
+      "console.log(JSON.stringify({ type: 'turn.completed' }));",
+    ].join('\n'), { mode: 0o755 });
+    const pm = createProjectManager({
+      spaceId: SPACE_ID,
+      groupChat: createGroupChat({ spaceId: SPACE_ID, getProvider: () => null, availabilityOf: async () => false }),
+      projectAvailabilityOf: async id => ({ available: ['openai', 'zhipu'].includes(id) }),
+      workerRegistry: createWorkerRegistry({ codexOptions: { binFinder: () => cli } }),
+      lockDir: path.join(root, 'locks'), backupBaseDir: path.join(root, 'backups'),
+    });
+    try {
+      assert.equal(pm.bindFolder(project).ok, true);
+      const text = `制作宣传页，参考 ${page}、${unavailable}。`;
+      async function draft(request, receipt) {
+        fs.writeFileSync(fixture, receipt);
+        const res = await pm.proposeProject({ text: request });
+        assert.equal(res.ok, true, JSON.stringify(res));
+        return res.draft;
+      }
+      const result = await draft(text, 'yes');
+      const search = result.collapsibleDetails.webSearch;
+      assert.equal(search.performed, true);
+      assert.deepEqual(search.pages, [{ url: page, fact, status: 'opened' }, { url: unavailable, status: 'unavailable' }]);
+      const task = result.roundPlan.tasks[0].instruction;
+      for (const output of [result.goal, result.acceptance[0].text, task]) {
+        assert.ok(output.includes(fact) && output.includes(page), output);
+      }
+      assert.doesNotMatch(task, /全程离线完成/);
+      const offlineRequest = await draft(text + '写手须全程离线完成。', 'yes');
+      assert.ok(offlineRequest.roundPlan.tasks[0].instruction.includes(instruction));
+      const noReceipt = await draft(text, 'no');
+      assert.equal(noReceipt.collapsibleDetails.webSearch.performed, false);
+      assert.ok(!JSON.stringify(noReceipt).includes(fact));
     } finally {
       pm.closeMemberStores();
       fs.rmSync(root, { recursive: true, force: true });
@@ -237,6 +299,7 @@ async function runR11LnetTests(test) {
       let capturedTask = null;
       let capturedPrompt = '';
       const pm = createProjectManager({
+        getDefaultLeader: () => 'openai',
         spaceId: SPACE_ID,
         groupChat: createGroupChat({ spaceId: SPACE_ID, getProvider: () => null, availabilityOf: async () => false }),
         getProvider: () => null,
@@ -249,7 +312,7 @@ async function runR11LnetTests(test) {
               capturedTask = mutated;
               capturedPrompt = `${mutated.systemPrompt}\n${mutated.instruction}`;
               const text = makePlanJson(mutant.responseOverride || {});
-              return { result: Promise.resolve({ ok: true, text }), stop: () => {} };
+              return { result: Promise.resolve({ ok: true, webSearchCount: 1, text }), stop: () => {} };
             },
           } : null,
         },

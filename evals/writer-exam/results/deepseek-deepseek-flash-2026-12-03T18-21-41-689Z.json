@@ -1,0 +1,30 @@
+{
+  "at": "2026-12-03T18:21:41.689Z",
+  "provider": "deepseek",
+  "model": "deepseek-flash",
+  "passed": 1,
+  "total": 1,
+  "tokens": 29484,
+  "spendYuan": 0.0634,
+  "turns": 5,
+  "toolCalls": 4,
+  "compactions": 0,
+  "rows": [
+    {
+      "id": "t04-json-store",
+      "kind": "add-feature",
+      "pass": true,
+      "detail": "ok",
+      "loopOk": true,
+      "code": null,
+      "loopDetail": "",
+      "turns": 5,
+      "toolCalls": 4,
+      "tokens": 29484,
+      "spendYuan": 0.063402,
+      "compactions": 0,
+      "durationMs": 4888,
+      "workspace": "/var/folders/rr/2qpzttyx1wx40qq10f3kf_1w0000gn/T/writer-exam-4hT3VM/t04-json-store"
+    }
+  ]
+}

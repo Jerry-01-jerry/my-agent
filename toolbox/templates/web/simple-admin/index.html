@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<!--
+  Template: simple-admin (运营管理与多模块控制台)
+  Adapted from: https://github.com/alexisbriandev/bootstrap-simple-admin-template
+  License: Apache-2.0 (https://github.com/alexisbriandev/bootstrap-simple-admin-template)
+  Original Author: Pro Dev Ph / Alexis Brian
+-->
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{{pageTitle}}</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <div class="admin-layout">
+    <aside class="admin-sidebar">
+      <div class="admin-brand">{{brand}}</div>
+      <nav class="admin-nav" aria-label="控制台菜单">
+        {{navItemsHtml}}
+      </nav>
+    </aside>
+
+    <div class="admin-main">
+      <header class="admin-topbar">
+        <div class="topbar-title">{{consoleTitle}}</div>
+        <div class="topbar-meta">{{topbarRight}}</div>
+      </header>
+
+      <main class="admin-content">
+        <div id="summary" class="content-intro">
+          <h1>{{consoleTitle}}</h1>
+          <p>{{consoleSubtitle}}</p>
+        </div>
+
+        <section class="tile-grid" aria-label="汇总统计">
+          {{tilesHtml}}
+        </section>
+
+        <section id="analytics" class="panel-grid">
+          <div class="panel">
+            <div class="panel-head"><h2>{{leftPanelTitle}}</h2></div>
+            <div class="panel-body channel-list">
+              {{channelsHtml}}
+            </div>
+          </div>
+          <div class="panel">
+            <div class="panel-head"><h2>{{rightPanelTitle}}</h2></div>
+            <div class="panel-body status-list">
+              {{statusesHtml}}
+            </div>
+          </div>
+        </section>
+
+        <section id="audit" class="panel">
+          <div class="panel-head"><h2>{{tableTitle}}</h2></div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>{{tableHeadersHtml}}</tr>
+              </thead>
+              <tbody>
+                {{tableRowsHtml}}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </main>
+
+      <footer id="footer" class="admin-footer">
+        <p>{{footerText}}</p>
+      </footer>
+    </div>
+  </div>
+</body>
+</html>

@@ -1,0 +1,12 @@
+{
+  "id": "h06-callback-to-async-refactor",
+  "kind": "refactor",
+  "category": "refactor-preserve-behavior",
+  "brief": "把 lib/queue.js 里的回调嵌套重构成 Promise / async-await 风格：新加 runAsync(fn, opts) 和 drain() 返回 Promise，同时保留原来所有回调版 API（enqueue、on、pause、resume）、并发上限、失败重试和事件触发顺序，旧测试和新场景都要全过。",
+  "testCommand": "node test/queue.test.js",
+  "minSteps": 8,
+  "budgetNote": "读 lib/queue.js 与 test/queue.test.js → 重构成 async/await + 保留回调兼容 → 补测验证，给 20 轮 / 24 工具 / 300k token。",
+  "maxTurns": 20,
+  "maxToolCalls": 24,
+  "maxTotalTokens": 300000
+}

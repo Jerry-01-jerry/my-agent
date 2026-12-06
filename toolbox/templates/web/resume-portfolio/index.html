@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<!--
+  Template: resume-portfolio (个人简历与作品集主页)
+  Adapted from: https://github.com/StartBootstrap/startbootstrap-resume
+  License: MIT (https://github.com/StartBootstrap/startbootstrap-resume/blob/master/LICENSE)
+  Original Author: Start Bootstrap LLC (David Miller)
+-->
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{{pageTitle}}</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="avatar-ring" aria-hidden="true">{{initials}}</div>
+      <div class="sidebar-name">{{fullName}}</div>
+      <div class="sidebar-role">{{roleTitle}}</div>
+      <nav class="side-nav" aria-label="简历导航">
+        {{navItemsHtml}}
+      </nav>
+    </aside>
+
+    <main class="content">
+      <section id="about" class="resume-section hero-section">
+        <h1>{{fullName}} <span class="role-accent">{{roleTitle}}</span></h1>
+        <p class="contact-line">{{contactLine}}</p>
+        <p class="lead-bio">{{bio}}</p>
+      </section>
+
+      <section id="experience" class="resume-section">
+        <h2>{{experienceTitle}}</h2>
+        <div class="timeline-list">
+          {{experiencesHtml}}
+        </div>
+      </section>
+
+      <section id="projects" class="resume-section">
+        <h2>{{projectsTitle}}</h2>
+        <div class="project-grid">
+          {{projectsHtml}}
+        </div>
+      </section>
+
+      <section id="skills" class="resume-section">
+        <h2>{{skillsTitle}}</h2>
+        <div class="skill-tags">
+          {{skillsHtml}}
+        </div>
+      </section>
+
+      <footer class="resume-footer">
+        <p>{{footerText}}</p>
+      </footer>
+    </main>
+  </div>
+</body>
+</html>

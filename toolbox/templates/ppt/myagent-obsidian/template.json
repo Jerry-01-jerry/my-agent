@@ -1,0 +1,88 @@
+{
+  "id": "myagent-obsidian",
+  "kind": "ppt",
+  "name": "暗夜极简设计规范风",
+  "description": "纯黑与深灰层级卡片配单一翡翠绿强调色，高留白低干扰，适合产品评审、系统架构汇报、AI 工具展示与黑底极简演示。",
+  "tags": ["极简", "暗色", "产品", "设计", "规范", "评审", "AI", "工具", "obsidian", "design-system", "dark"],
+  "source": {
+    "repo": "docs/ui-mockups/design-system.html",
+    "url": "docs/ui-mockups/design-system.html",
+    "license": "CC0-1.0",
+    "author": "my-agent 设计规范 v1（项目自研）",
+    "adaptationNote": "直接参照本项目 docs/ui-mockups/design-system.html 配色体系（纯黑底 #000000、灰卡片 #1C1C1E、按钮灰 #2C2C2E、唯一通过强调色 #34C77B、白字 #FFFFFF、次文字 #A1A1A6）制作 16:9 PPTX 模板。"
+  },
+  "theme": {
+    "name": "myagent-obsidian",
+    "coverStyle": "obsidian-minimal",
+    "primary": "34C77B",
+    "accent": "34C77B",
+    "dark": "0B0B0C",
+    "text": "FFFFFF",
+    "muted": "A1A1A6",
+    "bg": "000000",
+    "cardBg": "1C1C1E",
+    "border": "2C2C2E",
+    "coverBg": "000000",
+    "coverText": "FFFFFF",
+    "coverSubtext": "A1A1A6",
+    "fontEa": "PingFang SC",
+    "fontLatin": "Helvetica Neue"
+  },
+  "recommendedLayouts": ["cover", "toc", "bullets", "image-text", "metrics", "closing"],
+  "sampleDeck": {
+    "title": "my-agent 设计规范与产品体验",
+    "subtitle": "分层靠明暗，不靠彩色 —— 极简高信噪比桌面工作台",
+    "author": "my-agent 产品设计组",
+    "date": "2026-12",
+    "tag": "DESIGN SYSTEM · V1",
+    "footer": "myagent-obsidian · 照 docs/ui-mockups/design-system.html 自研",
+    "slides": [
+      {
+        "layout": "cover",
+        "tag": "DESIGN SYSTEM · V1",
+        "title": "my-agent 设计规范与视觉体系",
+        "subtitle": "纯黑底 → 灰卡片 → 亮灰按钮 → 白字，唯一强调色只留给「通过」",
+        "meta": "产品设计组  |  2026 年 12 月"
+      },
+      {
+        "layout": "toc",
+        "title": "本次分享目录",
+        "subtitle": "从色彩克制到卡片规范与动效节奏",
+        "bullets": [
+          "色彩层级：纯黑底与灰卡片的明暗秩序",
+          "版式与圆角：4px 网格与四档圆角体系",
+          "核心指标：信噪比与可读性实测结果",
+          "交互硬规矩：每个动作都对应真实事件"
+        ]
+      },
+      {
+        "layout": "bullets",
+        "title": "色彩克制与文字层级原则",
+        "subtitle": "高对比度暗色画布，确保长时阅读不疲劳",
+        "bullets": [
+          "背景层级：纯黑 #000000 → 侧栏 #111113 → 卡片 #1C1C1E → 按钮 #2C2C2E。",
+          "强调克制：全界面唯一强调色为翡翠绿 #34C77B（仅用于通过态），红色 #FF6961 仅用于错误与删除。",
+          "文字阶梯：主文字纯白 #FFFFFF、次文字 #A1A1A6、弱文字 #6E6E73，分隔线 8% 白。",
+          "排版字号：正文 Inter / 苹方，间距严格取 4 的倍数（4 / 8 / 12 / 16 / 24 / 32）。"
+        ]
+      },
+      {
+        "layout": "metrics",
+        "title": "规范落地核心指标",
+        "subtitle": "覆盖主窗口、HUD、设置页与工具箱输出",
+        "metrics": [
+          { "value": "100%", "label": "组件色板统一", "detail": "零自定义散落色值" },
+          { "value": "4 档", "label": "圆角规范", "detail": "8 / 14 / 20 / 全圆" },
+          { "value": "4 种", "label": "成员状态灯", "detail": "工作中/等待/通过/停止" },
+          { "value": "0 假动效", "label": "事件真实映射", "detail": "动作与真实任务绑定" }
+        ]
+      },
+      {
+        "layout": "closing",
+        "tag": "THANK YOU",
+        "title": "克制，让信息自己说话",
+        "subtitle": "my-agent Design System v1 · 欢迎查阅规范详情"
+      }
+    ]
+  }
+}

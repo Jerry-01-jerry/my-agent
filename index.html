@@ -616,6 +616,8 @@
     background: #12151a; color: #e5e9f0; font: inherit; font-size: 12px;
   }
 </style>
+<link rel="stylesheet" href="ui/shell.css">
+<link rel="stylesheet" href="ui/interact.css">
 </head>
 <body>
   <aside id="spaces-panel" aria-label="项目与群列表">
@@ -623,6 +625,10 @@
       <span class="spaces-title">项目 / 群</span>
       <button type="button" id="space-create-btn" title="选择文件夹新建项目群">+ 新建</button>
     </div>
+    <div class="rail-label" aria-hidden="true">全局</div>
+    <div id="global-ai-bar" role="group" aria-label="全局 AI（不属于任何项目的私聊，右键置顶）"></div>
+    <div class="rail-sep" aria-hidden="true"></div>
+    <div class="rail-label" aria-hidden="true">项目</div>
     <div id="spaces-list" role="listbox" aria-label="活跃项目群"></div>
     <div class="spaces-archived-wrap" id="spaces-archived-wrap" style="display:none">
       <button type="button" id="spaces-archived-toggle">已归档 (0)</button>
@@ -631,13 +637,26 @@
   </aside>
 
   <aside id="sidebar" aria-label="模式与 AI 成员栏">
+    <div class="side-head" id="side-head">
+      <div class="sh-n"><span id="side-head-name">我的 Agent</span></div>
+      <div class="sh-s" id="side-head-sub"></div>
+      <div class="sh-ops" id="side-head-ops" style="display:none">
+        <button type="button" class="sh-op" id="side-head-rename" title="重命名项目群（不改磁盘目录名）">改名</button>
+        <button type="button" class="sh-op" id="side-head-archive" title="归档隐藏该群（保留聊天记录、目录与 PROJECT.md）">归档</button>
+      </div>
+    </div>
+
+    <div class="side-sec">频道</div>
     <div class="sidebar-modes" role="group" aria-label="对话模式">
-      <button type="button" class="mode-btn provider-btn" data-provider="auto" aria-pressed="true" aria-disabled="true">自动</button>
-      <button type="button" class="mode-btn provider-btn" data-provider="group" aria-pressed="false" aria-disabled="true">群聊</button>
+      <button type="button" class="mode-btn provider-btn" data-provider="auto" data-sub="自动分派" aria-pressed="true" aria-disabled="true">自动</button>
+      <button type="button" class="mode-btn provider-btn" data-provider="group" data-sub="全员干活" aria-pressed="false" aria-disabled="true">群聊</button>
+      <button type="button" class="ch-soon" data-sub="出主意 · 后续开放" disabled title="圆桌会议室（A2 圆桌交付后接入）">圆桌</button>
+      <button type="button" class="ch-soon" data-sub="看谁在干嘛 · 后续开放" disabled title="3D 办公室（C5 交付后接入）">办公室</button>
     </div>
 
     <div class="sidebar-divider" aria-hidden="true"></div>
 
+    <div class="side-sec" title="点头像单聊；群聊频道里点头像增减群成员">私聊</div>
     <div id="sidebar-members" role="group" aria-label="AI 成员">
       <button type="button" class="member-item provider-btn" data-provider="deepseek" data-member="deepseek" data-availability="unavailable" data-selected="false" data-speaking="false" aria-pressed="false" aria-disabled="true">
         <span class="avatar-wrap">
@@ -712,9 +731,9 @@
     <div class="sidebar-divider" aria-hidden="true"></div>
 
     <div class="sidebar-footer">
-      <button type="button" id="open-leader" class="sidebar-action-btn leader-entry" title="打开负责人窗口分解并派发任务">
+      <button type="button" id="open-leader" class="sidebar-action-btn leader-entry" title="切换到项目经理私聊">
         <span class="avatar avatar-xs avatar-leader" data-avatar-provider="leader" aria-hidden="true">负</span>
-        <span>负责人</span>
+        <span>项目经理</span>
       </button>
       <button type="button" id="recheck" class="sidebar-action-btn recheck-btn" title="重新检查 AI 可用状态">重新检查</button>
     </div>
@@ -735,16 +754,17 @@
       </div>
     </header>
 
-    <div id="banner">还没有可用的 AI —— 在项目目录建 <code>.env</code>（复制 <code>.env.example</code> 改一下最快），填入下面任意一个：<code>DEEPSEEK_API_KEY</code> / <code>MOONSHOT_API_KEY</code> / <code>GEMINI_API_KEY</code> / <code>DOUBAO_API_KEY</code>；GPT 走 Codex CLI，在终端 <code>codex login</code> 登录即可。然后点左侧 <code>重新检查</code>。</div>
+    <div id="banner"><span>还没接 AI，去设置 → AI 账户贴 key</span> <button type="button" class="v32-hint-btn" id="banner-open-settings" onclick="window.V32Shell && window.V32Shell.openSettingsModal('acc')">去设置</button></div>
     <div id="space-notice-banner"></div>
 
     <div id="member-collab-bar">
       <div class="member-collab-left">
-        <label for="space-leader-select" style="color:#9da5b4;">负责人：</label>
-        <select id="space-leader-select" class="member-mode-select" aria-label="项目负责人模型">
-          <option value="auto">默认（Codex CLI → DeepSeek）</option>
-          <option value="openai">GPT Codex CLI</option>
+        <label for="space-leader-select" style="color:#9da5b4;">项目经理：</label>
+        <select id="space-leader-select" class="member-mode-select" aria-label="项目经理模型">
+          <option value="auto">默认（自动：DeepSeek → Kimi → …）</option>
           <option value="deepseek">DeepSeek</option>
+          <option value="kimi">Kimi</option>
+          <option value="openai">GPT Codex CLI（外部软件）</option>
         </select>
         <span id="member-dispatchable-pill" class="member-pill">可派写手：检测中</span>
       </div>
@@ -754,23 +774,11 @@
       </div>
     </div>
 
+    <div id="log" class="chat-log"></div>
+
+    <div id="group-log" class="chat-log" style="display:none">
+      <div class="msg ai" data-welcome="true">群聊模式：点左侧头像勾选/取消群成员。第一轮所有成员同时作答、彼此看不到；全部说完后可点「让大家互相回应」，进入下一轮互相补充。支持 @成员名 只让点名的人作答；本模式不开启本地文件工具。</div>
     <div id="member-collab-panel">
-      <div id="member-drafting-card" class="member-confirm-card" style="display:none">
-        <div id="member-drafting-title" class="member-confirm-title"></div>
-        <div id="member-drafting-meta" class="member-confirm-meta"></div>
-        <div class="member-confirm-actions">
-          <button type="button" id="member-drafting-approve-btn" class="member-mini-btn primary">批准付费起草/讨论</button>
-          <button type="button" id="member-drafting-reject-btn" class="member-mini-btn">拒绝</button>
-        </div>
-      </div>
-      <div id="member-clarification-card" class="member-confirm-card" style="display:none">
-        <div id="member-clarification-title" class="member-confirm-title"></div>
-        <div id="member-clarification-questions" style="display:flex;flex-direction:column;gap:6px;"></div>
-        <div class="member-confirm-actions">
-          <button type="button" id="member-clarification-submit-btn" class="member-mini-btn primary">确认所选方向</button>
-          <button type="button" id="member-clarification-skip-btn" class="member-mini-btn">跳过，按推荐项继续</button>
-        </div>
-      </div>
       <div id="member-independent-card" class="member-confirm-card" style="display:none">
         <div id="member-indep-title" class="member-confirm-title"></div>
         <div id="member-indep-meta" class="member-confirm-meta"></div>
@@ -838,24 +846,12 @@
       </div>
       <div id="member-collab-status" role="status"></div>
     </div>
-
-    <div id="log" class="chat-log">
-      <div class="msg ai" data-welcome="true">窗口通了，桥也通了。下面输入一句话，回车发我。</div>
-    </div>
-
-    <div id="group-log" class="chat-log" style="display:none">
-      <div class="msg ai" data-welcome="true">群聊模式：点左侧头像勾选/取消群成员。第一轮所有成员同时作答、彼此看不到；全部说完后可点「让大家互相回应」，进入下一轮互相补充。支持 @成员名 只让点名的人作答；本模式不开启本地文件工具。</div>
     </div>
 
     <footer>
       <div id="provider-hint" role="status"></div>
       <div id="composer">
-        <select id="member-mode-select" class="member-mode-select" aria-label="项目协作模式" title="项目协作模式" style="display:none;height:38px;">
-          <option value="auto">自动（默认）</option>
-          <option value="group">群聊协作</option>
-          <option value="independent">各自独立</option>
-        </select>
-        <textarea id="box" placeholder="说点什么…（Shift + Enter 换行）"></textarea>
+        <textarea id="box" placeholder="说点什么"></textarea>
         <button type="button" id="group-continue" class="composer-btn secondary-btn" style="display:none" disabled title="第一轮已结束；点一下让每位成员看到所有人的回答后再补充">让大家互相回应</button>
         <button type="button" id="group-stop" class="composer-btn danger-btn" style="display:none">停止</button>
         <button id="send" class="composer-btn" disabled>发送</button>
@@ -866,7 +862,8 @@
   <div id="identity-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="identity-modal-title" aria-hidden="true">
     <div class="modal-card identity-card-modal">
       <div id="identity-modal-title" class="modal-title">群成员身份卡</div>
-      <div class="modal-desc" id="identity-modal-scope">给当前群的成员设一个名字和说话口吻（各 ≤300 字）。只影响这群里的聊天语气，不进负责人计划、写手、复核、测试，也不写进 PROJECT.md 或日志。</div>
+      <!-- 身份卡硬边界：不进负责人计划、写手、复核、测试 -->
+      <div class="modal-desc" id="identity-modal-scope">给当前群的成员设一个名字和说话口吻（各 ≤300 字）。只影响聊天语气，不进项目经理计划、工程师、评审专家、测试工程师，也不写进 PROJECT.md 或日志。</div>
       <div id="identity-list" class="identity-list"></div>
       <div class="identity-hint">同一成员在不同群可以是不同身份；留空即清除该成员的身份卡。</div>
       <div id="identity-modal-error" class="modal-error" role="alert"></div>
@@ -880,10 +877,10 @@
   <div id="member-direct-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="member-direct-title" aria-hidden="true">
     <div class="modal-card identity-card-modal">
       <div id="member-direct-title" class="modal-title">@成员派任务（生成统一确认卡）</div>
-      <div class="modal-desc">仅当前已授权项目群可用；提交后进入与负责人计划同一张确认卡，确认前零执行。</div>
+      <div class="modal-desc">仅当前项目群可用，提交后进入确认卡，确认前不执行。</div>
       <label for="member-direct-select" style="font-size:12px;color:#cfd4de;">选择成员：</label>
       <select id="member-direct-select" class="member-mode-select">
-        <option value="qoder">@Qoder（沙盒写手）</option>
+        <option value="qoder">@Qoder（沙盒工程师）</option>
         <option value="openai">@GPT / Codex（暂不支持直派）</option>
       </select>
       <label for="member-direct-goal" style="font-size:12px;color:#cfd4de;">任务目标：</label>
@@ -947,21 +944,10 @@
   const openLeaderBtn = document.getElementById('open-leader');
   const memberCollabBar = document.getElementById('member-collab-bar');
   const spaceLeaderSelect = document.getElementById('space-leader-select');
-  const memberModeSelect = document.getElementById('member-mode-select');
   const memberDispatchablePill = document.getElementById('member-dispatchable-pill');
   const memberExpandToggle = document.getElementById('member-expand-toggle');
   const memberDirectOpenBtn = document.getElementById('member-direct-open-btn');
   const memberCollabPanel = document.getElementById('member-collab-panel');
-  const memberDraftingCard = document.getElementById('member-drafting-card');
-  const memberDraftingTitle = document.getElementById('member-drafting-title');
-  const memberDraftingMeta = document.getElementById('member-drafting-meta');
-  const memberDraftingApproveBtn = document.getElementById('member-drafting-approve-btn');
-  const memberDraftingRejectBtn = document.getElementById('member-drafting-reject-btn');
-  const memberClarificationCard = document.getElementById('member-clarification-card');
-  const memberClarificationTitle = document.getElementById('member-clarification-title');
-  const memberClarificationQuestions = document.getElementById('member-clarification-questions');
-  const memberClarificationSubmitBtn = document.getElementById('member-clarification-submit-btn');
-  const memberClarificationSkipBtn = document.getElementById('member-clarification-skip-btn');
   const memberIndependentCard = document.getElementById('member-independent-card');
   const memberIndepTitle = document.getElementById('member-indep-title');
   const memberIndepMeta = document.getElementById('member-indep-meta');
@@ -1024,14 +1010,16 @@
 
   const FIXED_ORDER = ['deepseek', 'openai', 'kimi', 'gemini', 'doubao'];
   const LABELS = {
-    deepseek: 'DeepSeek', openai: 'GPT', kimi: 'Kimi', gemini: 'Gemini', doubao: '豆包', leader: '负责人',
+    deepseek: 'DeepSeek', openai: 'GPT', kimi: 'Kimi', gemini: 'Gemini', doubao: '豆包',
+    zhipu: '智谱 GLM', qwen: '千问', leader: '项目经理', __legacy__: '旧记录',
   };
   const AVATAR_TEXT = {
-    deepseek: 'DS', openai: 'G', kimi: 'K', gemini: 'Ge', doubao: '豆', leader: '负',
+    deepseek: 'DS', openai: 'G', kimi: 'K', gemini: 'Ge', doubao: '豆',
+    zhipu: '智', qwen: '千', leader: '负', __legacy__: '旧',
   };
   const ERROR_LABELS = {
     NO_KEY: '未配置 key', AUTH: 'key 无效', QUOTA: '额度不足', RATE_LIMIT: '被限流',
-    OVERLOADED: '繁忙，稍后再试（可在 .env 换模型）',
+    OVERLOADED: '繁忙，稍后再试',
     TIMEOUT: '超时', NETWORK: '网络错误', HTTP: '接口错误', BAD_RESPONSE: '响应异常',
     WEB_UNAVAILABLE: '搜索不可用', CANCELLED: '已取消',
     CLI_NOT_FOUND: '找不到 Codex CLI', CLI_FAILED: 'Codex 执行失败', TOOLS_UNSUPPORTED: '无法调用文件工具',
@@ -1049,10 +1037,83 @@
   let selection = 'auto';
   const modeBySpace = new Map();
   let providerStatus = [];
+  let extraProviders = [];
+  let hasLegacySingleMessages = false;
+  window.hasLegacySingleMessages = false;
   let isSending = false;
   let activeRequestId = null;
   let activeRequestSpaceId = null;
+  let activeRequestMemberId = null;
   let activeStreamId = null;
+  let singleLoadSeq = 0;
+  let activeSingleThreadId = 'auto';
+
+  function currentSingleThreadId() {
+    return (selection && selection !== 'group') ? selection : (activeSingleThreadId || 'auto');
+  }
+
+  function ensureSingleThreadEl(threadId) {
+    const tid = (typeof threadId === 'string' && threadId.trim() && threadId !== 'group') ? threadId.trim() : 'auto';
+    let pane = log.querySelector(`.single-thread[data-thread-id="${CSS.escape(tid)}"]`);
+    if (!pane) {
+      pane = document.createElement('div');
+      pane.className = 'single-thread';
+      pane.dataset.threadId = tid;
+      log.appendChild(pane);
+    }
+    return pane;
+  }
+
+  function activateSingleThread(threadId) {
+    const tid = (typeof threadId === 'string' && threadId.trim() && threadId !== 'group') ? threadId.trim() : 'auto';
+    activeSingleThreadId = tid;
+    const pane = ensureSingleThreadEl(tid);
+    for (const child of Array.from(log.children)) {
+      if (child.classList && child.classList.contains('single-thread')) {
+        child.classList.toggle('active', child === pane);
+      }
+    }
+    return pane;
+  }
+
+  function clearAllSingleThreads() {
+    log.textContent = '';
+    activeSingleThreadId = (selection && selection !== 'group') ? selection : 'auto';
+  }
+
+  // ── C8：智能贴底滚动管理（新消息贴底，用户往上翻时不强行拉回）──────
+  const chatPinState = new WeakMap();
+  const PIN_BOTTOM_THRESHOLD = 72;
+
+  function isChatNearBottom(el) {
+    if (!el) return true;
+    return (el.scrollHeight - el.scrollTop - el.clientHeight) <= PIN_BOTTOM_THRESHOLD;
+  }
+
+  function bindAutoPinTracker(el) {
+    if (!el || chatPinState.has(el)) return;
+    chatPinState.set(el, true);
+    el.addEventListener('scroll', () => {
+      chatPinState.set(el, isChatNearBottom(el));
+    }, { passive: true });
+  }
+
+  function scrollChatToBottom(el, force = false) {
+    if (!el) return;
+    bindAutoPinTracker(el);
+    if (force || chatPinState.get(el) !== false) {
+      if (window.UiRubberScroll && typeof window.UiRubberScroll.reset === 'function') {
+        window.UiRubberScroll.reset(el);
+      }
+      el.scrollTop = el.scrollHeight;
+      chatPinState.set(el, true);
+    }
+  }
+  window.__scrollChatToBottom = scrollChatToBottom;
+  window.__isChatNearBottom = isChatNearBottom;
+  window.__bindAutoPinTracker = bindAutoPinTracker;
+  bindAutoPinTracker(log);
+  bindAutoPinTracker(groupLog);
 
   let pendingEl = null;
   let pendingRowEl = null;
@@ -1194,8 +1255,35 @@
     return spacesData.find((s) => s.spaceId === currentSpaceId) || null;
   }
 
-  function label(id) { return LABELS[id] || id; }
-  function avatarText(id) { return AVATAR_TEXT[id] || 'AI'; }
+  function allChatProviders() {
+    const out = [];
+    const seen = new Set();
+    for (const p of (providerStatus || [])) {
+      if (!p || !p.id || seen.has(p.id)) continue;
+      seen.add(p.id);
+      out.push(p);
+    }
+    for (const p of (extraProviders || [])) {
+      if (!p || !p.id || seen.has(p.id)) continue;
+      seen.add(p.id);
+      out.push(p);
+    }
+    return out;
+  }
+  window.getAllAiEntries = allChatProviders;
+
+  function label(id) {
+    if (LABELS[id]) return LABELS[id];
+    const p = provider(id);
+    if (p && p.label) return p.label;
+    return id;
+  }
+  function avatarText(id) {
+    if (AVATAR_TEXT[id]) return AVATAR_TEXT[id];
+    const nm = String(label(id) || '').trim();
+    if (!nm) return 'AI';
+    return /[\u4e00-\u9fa5]/.test(nm[0]) ? nm[0] : nm.slice(0, 2);
+  }
   function avatarColorClass(id) { return AVATAR_TEXT[id] ? 'avatar-' + id : 'avatar-default'; }
 
   function setAvatarProvider(el, id) {
@@ -1238,7 +1326,7 @@
   }
 
   function provider(id) {
-    return providerStatus.find((p) => p.id === id);
+    return providerStatus.find((p) => p.id === id) || extraProviders.find((p) => p.id === id);
   }
 
   function unavailableReason(id) {
@@ -1262,13 +1350,15 @@
   }
 
   function providerAvailable(id) {
+    if (id === '__legacy__') return false;
     if (id === 'group') return readyProviderIds().length > 0;
     const p = provider(id === 'auto' ? 'deepseek' : id);
     return Boolean(p && (p.availability === 'ready' || p.availability === 'unknown'));
   }
 
   function anyProviderAvailable() {
-    return providerStatus.some((p) => p.availability === 'ready' || p.availability === 'unknown');
+    return providerStatus.some((p) => p.availability === 'ready' || p.availability === 'unknown')
+      || extraProviders.some((p) => p.availability === 'ready');
   }
 
   function getSelectedGroupMembers() {
@@ -1289,6 +1379,7 @@
     return ids;
   }
 
+  const knownReadyProviderIds = new Set();
   function syncGroupMembersSelection() {
     const ready = readyProviderIds();
     const readySet = new Set(ready);
@@ -1297,7 +1388,7 @@
     if (!groupInitialized) {
       if (meta && Array.isArray(meta.memberIds) && meta.memberIds.length > 0 && ready.length > 0) {
         const inter = meta.memberIds.filter((id) => readySet.has(id));
-        groupSelectedIds = new Set(inter.length > 0 ? inter : ready);
+        groupSelectedIds = new Set(meta.isCasual && !inter.length ? ready : inter);
         groupInitialized = true;
       } else if (selection === 'group' && ready.length > 0) {
         groupSelectedIds = new Set(ready);
@@ -1307,7 +1398,14 @@
       for (const id of [...groupSelectedIds]) {
         if (!readySet.has(id)) groupSelectedIds.delete(id);
       }
+      // X14：此前不可用、新变为就绪的群成员自动纳入勾选（不覆盖用户手动取消的已有成员）
+      for (const id of ready) {
+        if (!knownReadyProviderIds.has(id) && (!meta || !Array.isArray(meta.memberIds) || meta.memberIds.includes(id))) {
+          groupSelectedIds.add(id);
+        }
+      }
     }
+    for (const id of ready) knownReadyProviderIds.add(id);
   }
 
   // ── 左侧额度显示格式化 ─────────────────────────────────────────
@@ -1579,6 +1677,14 @@
           selectedZhipuModel = dto.zhipuModel;
         }
         renderCliReviewers();
+        const zpRev = cliReviewerStatus.find((r) => r && r.id === 'zhipu');
+        if (zpRev) {
+          const idx = extraProviders.findIndex((p) => p && p.id === 'zhipu');
+          if (idx >= 0 && zpRev.availability === 'ready' && extraProviders[idx].availability !== 'ready') {
+            extraProviders[idx] = { ...extraProviders[idx], availability: 'ready', hasKey: true };
+            refreshComposer();
+          }
+        }
       }
     } catch (_) {}
   }
@@ -1722,11 +1828,9 @@
         } else if (isReady) {
           button.title = '切到 ' + label(id) + ' 单聊' + quotaSuffix;
         } else if (p && p.authKind === 'cli') {
-          button.title = p.error === 'CLI_NOT_FOUND'
-            ? '找不到 Codex CLI，请先安装并运行 codex login'
-            : '未登录 Codex，请在终端运行 codex login';
+          button.title = 'GPT 还没接好，去设置 → AI 账户贴 key 或登录 ChatGPT';
         } else {
-          button.title = '未配置 ' + ((p && p.keyEnv) || 'API key');
+          button.title = label(id) + ' 还没贴 key，去设置 → AI 账户贴 key';
         }
       }
     }
@@ -2124,9 +2228,6 @@
   function refreshComposer() {
     const anyAvailable = anyProviderAvailable();
     document.getElementById('banner').style.display = anyAvailable ? 'none' : 'block';
-    if (memberModeSelect) {
-      memberModeSelect.style.display = (currentSpaceId !== 'casual' && selection === 'group') ? 'inline-block' : 'none';
-    }
     refreshViewMode();
     refreshProviders();
 
@@ -2135,6 +2236,7 @@
     headerPlanStopBtn.style.display = planRunning ? 'inline-block' : 'none';
     headerPlanStopBtn.disabled = stopping;
     headerPlanStopBtn.textContent = stopping ? '正在停止…' : '停止计划';
+    resetSessionBtn.hidden = currentSpaceId !== 'casual';
     resetSessionBtn.disabled = Boolean(isSending || groupActiveRun || groupActionBusy);
 
     if (selection === 'group') {
@@ -2155,15 +2257,15 @@
       recheck.disabled = isSending || running || groupActionBusy;
 
       if (ready.length === 0) {
-        box.placeholder = '没有已就绪（ready）的群成员，请配置或重新检查';
+        box.placeholder = '去设置 → AI 账户贴 key 后就能聊';
       } else if (planRunning) {
-        box.placeholder = '负责人计划正在执行中，可点右侧“停止”中止';
+        box.placeholder = '项目经理的计划正在执行，可点停止中止';
       } else if (!hasSelected) {
-        box.placeholder = '请先点左侧头像勾选至少一位群成员';
+        box.placeholder = '先选至少一位成员';
       } else if (running) {
-        box.placeholder = '群聊正在进行中，可点右侧“停止”中止本轮';
+        box.placeholder = '正在回复中，可点停止中止';
       } else {
-        box.placeholder = '在群里说点什么… 支持 @成员名（Shift + Enter 换行）';
+        box.placeholder = '说点什么';
       }
       return;
     }
@@ -2171,41 +2273,45 @@
     // 单聊模式
     groupContinueBtn.style.display = 'none';
     groupStopBtn.style.display = 'none';
+    if (selection === '__legacy__') {
+      box.disabled = true;
+      send.disabled = true;
+      recheck.disabled = isSending || Boolean(groupActiveRun);
+      box.placeholder = '旧记录仅供查看，发新消息请点左栏任意 AI';
+      return;
+    }
     const available = providerAvailable(selection);
     box.disabled = !anyAvailable || !available;
     send.disabled = isSending || !anyAvailable || !available;
     recheck.disabled = isSending || Boolean(groupActiveRun);
     if (!anyAvailable) {
-      box.placeholder = '先配置一个 API key 或登录 Codex CLI';
+      box.placeholder = '去设置 → AI 账户贴 key';
     } else if (!available) {
-      box.placeholder = '当前 AI 不可用，请换一个或重新检查';
+      box.placeholder = '这位 AI 还没接好，换一个或去设置贴 key';
     } else {
-      box.placeholder = '说点什么…（Shift + Enter 换行）';
+      box.placeholder = '说点什么';
     }
   }
 
   function showProviderHint(id) {
     if (id === 'auto') {
-      providerHint.textContent = '自动分派需要 DeepSeek，请在项目目录的 .env 填写 DEEPSEEK_API_KEY，然后点“重新检查”。';
+      providerHint.textContent = '自动分派还没接 DeepSeek，去设置 → AI 账户贴 key';
       return;
     }
     if (id === 'group') {
-      providerHint.textContent = '群聊模式需要至少一个已就绪（ready）的 AI，请配置 .env 或登录 Codex CLI 后点“重新检查”。';
+      providerHint.textContent = '还没接可用 AI，去设置 → AI 账户贴 key';
       return;
     }
     const p = provider(id);
     if (selection === 'group' && p && p.availability === 'unknown') {
-      providerHint.textContent = label(id) + ' 当前状态未知，群聊仅支持已就绪（ready）的成员，请点“重新检查”。';
+      providerHint.textContent = label(id) + ' 还没连上，点重新检查试试';
       return;
     }
     if (p && p.authKind === 'cli') {
-      providerHint.textContent = p.error === 'CLI_NOT_FOUND'
-        ? '找不到 Codex CLI，请先安装，再在终端运行 codex login，然后点“重新检查”。'
-        : 'GPT 不可用，请在终端运行 codex login（选 Sign in with ChatGPT），然后点“重新检查”。';
+      providerHint.textContent = 'GPT 还没接好，去设置 → AI 账户贴 key 或登录 ChatGPT';
       return;
     }
-    providerHint.textContent = label(id) + ' 未配置，请在项目目录的 .env 填写 ' +
-      ((p && p.keyEnv) || '对应 API key') + '，然后点“重新检查”。';
+    providerHint.textContent = label(id) + ' 还没贴 key，去设置 → AI 账户贴 key';
   }
 
   for (const button of modeButtons) {
@@ -2215,6 +2321,7 @@
         showProviderHint(id);
         return;
       }
+      const prevSel = selection;
       selection = id;
       modeBySpace.set(currentSpaceId, id);
       providerHint.textContent = '';
@@ -2223,11 +2330,46 @@
         if (!groupStateLoaded) {
           loadGroupStateSnapshot();
         }
+      } else if (prevSel !== id) {
+        activateSingleThread(id);
+        loadSingleStateSnapshot(id);
       }
       refreshComposer();
       box.focus();
     });
   }
+
+  function selectSingleMember(id) {
+    if (!id || id === 'group') return false;
+    if (id === '__legacy__') {
+      const prevSel = selection;
+      selection = '__legacy__';
+      modeBySpace.set(currentSpaceId, '__legacy__');
+      providerHint.textContent = '';
+      if (prevSel !== '__legacy__') {
+        activateSingleThread('__legacy__');
+        loadSingleStateSnapshot('__legacy__');
+      }
+      refreshComposer();
+      return true;
+    }
+    if (!providerAvailable(id)) {
+      showProviderHint(id);
+      return false;
+    }
+    const prevSel = selection;
+    selection = id;
+    modeBySpace.set(currentSpaceId, id);
+    providerHint.textContent = '';
+    if (prevSel !== id) {
+      activateSingleThread(id);
+      loadSingleStateSnapshot(id);
+    }
+    refreshComposer();
+    box.focus();
+    return true;
+  }
+  window.selectSingleMember = selectSingleMember;
 
   for (const button of memberButtons) {
     button.addEventListener('click', () => {
@@ -2259,25 +2401,33 @@
         showProviderHint(id);
         return;
       }
+      const prevSel = selection;
       selection = id;
       modeBySpace.set(currentSpaceId, id);
       providerHint.textContent = '';
+      if (prevSel !== id) {
+        activateSingleThread(id);
+        loadSingleStateSnapshot(id);
+      }
       refreshComposer();
       box.focus();
     });
   }
 
   // ── 单聊渲染与调用 ──────────────────────────────────────────────
-  function bubble(cls, text) {
-    const div = document.createElement('div');
-    div.className = 'msg ' + cls;
-    div.textContent = text;
-    log.appendChild(div);
-    log.scrollTop = log.scrollHeight;
+  function bubble(cls, text, forceScroll = false, targetThreadEl = null) {
+    const host = targetThreadEl || activateSingleThread(currentSingleThreadId());
+    const message = cls === 'me' && window.V32Shell
+      ? window.V32Shell.makeOwnerMessage(text)
+      : Object.assign(document.createElement('div'), { className: 'msg ' + cls, textContent: text });
+    host.appendChild(message);
+    const div = cls === 'me' ? message.querySelector('.msg.me') || message : message;
+    scrollChatToBottom(log, forceScroll);
     return div;
   }
 
-  function createSingleReplyRow(providerId, text, isPending = false) {
+  function createSingleReplyRow(providerId, text, isPending = false, forceScroll = false, targetThreadEl = null, onRetry) {
+    const host = targetThreadEl || activateSingleThread(currentSingleThreadId());
     const row = document.createElement('div');
     row.className = 'single-reply';
     row.dataset.provider = providerId || 'default';
@@ -2286,26 +2436,39 @@
     const content = document.createElement('div');
     content.className = 'single-reply-content';
 
+    const head = document.createElement('div');
+    head.className = 'single-author';
+    const nameSpan = document.createElement('span');
+    nameSpan.className = 'single-author-name';
+    nameSpan.textContent = providerId && providerId !== 'default' ? label(providerId) : 'AI';
+    head.appendChild(nameSpan);
+
     const body = document.createElement('div');
     body.className = 'msg ai' + (isPending ? ' dim' : '');
-    body.textContent = text;
 
+    content.appendChild(head);
     content.appendChild(body);
+    if (!isPending && window.V32Shell && typeof window.V32Shell.formatMessageBody === 'function') {
+      window.V32Shell.formatMessageBody(body, text, { toggleHost: content, onRetry });
+    } else {
+      body.textContent = text;
+    }
     row.appendChild(avatar);
     row.appendChild(content);
-    log.appendChild(row);
-    log.scrollTop = log.scrollHeight;
+    host.appendChild(row);
+    scrollChatToBottom(log, forceScroll);
 
-    return { row, avatar, content, body };
+    return { row, avatar, content, head, nameSpan, body };
   }
 
-  function addStep(text, bad = false) {
+  function addStep(text, bad = false, targetThreadEl = null) {
+    const host = targetThreadEl || (pendingRowEl && pendingRowEl.parentNode) || activateSingleThread(currentSingleThreadId());
     const div = document.createElement('div');
     div.className = 'step' + (bad ? ' bad' : '');
     div.textContent = text;
-    if (pendingRowEl && pendingRowEl.parentNode === log) log.insertBefore(div, pendingRowEl);
-    else log.appendChild(div);
-    log.scrollTop = log.scrollHeight;
+    if (pendingRowEl && pendingRowEl.parentNode === host) host.insertBefore(div, pendingRowEl);
+    else host.appendChild(div);
+    scrollChatToBottom(log, false);
     return div;
   }
 
@@ -2350,38 +2513,44 @@
   }
 
   function addReplyMeta(res, requestSelection, container) {
+    // 保留 .reply-meta 供旧集成测试读取；非回退态在 shell.css 视觉隐藏（头像与名字已在气泡上方展示）
     const div = document.createElement('div');
-    div.className = 'reply-meta';
-    if (res.fallback) {
-      div.textContent = label(res.provider) + ' 回复 · ' + label(res.fallback.from) + ' ' +
-        errorLabel(res.fallback.from, res.fallback.error) + '，已回退';
+    div.className = 'reply-meta' + (res && res.fallback ? ' fallback' : '');
+    if (res && res.fallback) {
+      div.textContent = label(res.fallback.from) + ' ' +
+        errorLabel(res.fallback.from, res.fallback.error) + '，已回退 ' + label(res.provider);
     } else if (requestSelection === 'auto') {
-      div.textContent = label(res.provider) + ' 回复 · 总调度分给 ' + label(res.provider);
+      div.textContent = label(res.provider) + ' 回复';
     } else {
-      div.textContent = label(res.provider) + ' 回复 · 手动选择';
+      div.textContent = label(res.provider) + ' 回复';
     }
-    (container || log).appendChild(div);
-    log.scrollTop = log.scrollHeight;
+    (container || activateSingleThread(currentSingleThreadId())).appendChild(div);
+    scrollChatToBottom(log, false);
   }
 
-  function renderFullSingleMessages(list, summary) {
-    log.textContent = '';
+  function renderFullSingleMessages(list, summary, threadId) {
+    const tid = (typeof threadId === 'string' && threadId.trim() && threadId !== 'group') ? threadId.trim() : currentSingleThreadId();
+    const host = activateSingleThread(tid);
+    host.textContent = '';
     if (summary && summary.compressedCount > 0) {
-      addStep(`已压缩 ${summary.compressedCount} 条历史对话`);
+      addStep(`已压缩 ${summary.compressedCount} 条历史对话`, false, host);
     }
     if (!Array.isArray(list) || list.length === 0) {
       const w = document.createElement('div');
       w.className = 'msg ai';
       w.dataset.welcome = 'true';
-      w.textContent = '窗口通了，桥也通了。下面输入一句话，回车发我。';
-      log.appendChild(w);
+      w.textContent = '直接说想聊什么。';
+      host.appendChild(w);
+      scrollChatToBottom(log, true);
       return;
     }
     for (const m of list) {
       if (m.role === 'user') {
-        bubble('me', m.content || '');
+        if (window.V32Shell) host.appendChild(window.V32Shell.makeOwnerMessage(m.content, m.attachments));
+        else bubble('me', m.content || '', false, host);
       } else if (m.role === 'assistant') {
-        const row = createSingleReplyRow(m.provider || 'default', m.content || '', false);
+        const row = createSingleReplyRow(m.provider || 'default', m.content || '', false, false, host,
+          m.id && m.provider && m.status === 'complete' ? () => ask({ id: m.id, provider: m.provider, row: row.row }) : undefined);
         if (m.status === 'interrupted') {
           const badge = document.createElement('div');
           badge.className = 'reply-meta';
@@ -2393,20 +2562,35 @@
           addReplyMeta({ provider: m.provider, fallback: m.fallback }, m.reason === '手动选择。' ? m.provider : 'auto', row.content);
         }
       } else if (m.role === 'notice') {
-        addStep(m.content || '');
+        addStep(m.content || '', false, host);
       }
     }
+    scrollChatToBottom(log, true);
   }
 
-  async function loadSingleStateSnapshot() {
+  async function loadSingleStateSnapshot(memberOverride) {
     if (typeof window.api.singleGetState !== 'function') return;
     const reqRev = currentSelectionRevision;
+    const reqSeq = ++singleLoadSeq;
+    const targetMember = typeof memberOverride === 'string' && memberOverride && memberOverride !== 'group'
+      ? memberOverride
+      : (selection === 'group' ? 'auto' : selection);
     try {
-      const snap = await window.api.singleGetState(currentScope('single'));
+      const snap = await window.api.singleGetState({
+        ...currentScope('single'),
+        memberId: targetMember,
+      });
       if (!snap || !snap.ok) return;
+      if (isSending || reqSeq !== singleLoadSeq) return;
       if (snap.selectionRevision < currentSelectionRevision || reqRev !== currentSelectionRevision) return;
+      if (selection !== 'group' && targetMember !== selection) return;
       currentSingleSessionId = snap.sessionId || null;
-      renderFullSingleMessages(snap.messages || [], snap.summary || null);
+      hasLegacySingleMessages = Boolean(snap.hasLegacyMessages);
+      window.hasLegacySingleMessages = hasLegacySingleMessages;
+      renderFullSingleMessages(snap.messages || [], snap.summary || null, targetMember);
+      if (window.V32Shell && typeof window.V32Shell.refreshAll === 'function') {
+        window.V32Shell.refreshAll();
+      }
     } catch (_) {}
   }
 
@@ -2414,67 +2598,109 @@
     return 'req-ui-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
   }
 
-  async function ask() {
-    const text = box.value.trim();
-    if (!text || isSending || !providerAvailable(selection)) return;
+  let singleProgress = null;
+  const drawSingleProgress = () => {
+    if (pendingEl && singleProgress) window.V32Shell?.renderChatProgress(pendingEl, singleProgress);
+  };
 
-    box.value = '';
-    const welcome = log.querySelector('[data-welcome="true"]');
-    if (welcome) welcome.remove();
-    bubble('me', text);
+  async function ask(retry = null) {
+    const text = retry ? '' : box.value.trim();
+    const hasStagedImgs = Boolean(window.V32Shell && typeof window.V32Shell.hasStagedImages === 'function' && window.V32Shell.hasStagedImages());
+    if ((!text && !hasStagedImgs && !retry) || isSending || !providerAvailable(selection)) return;
 
+    singleLoadSeq += 1; // 立即作废尚未返回的历史快照加载，防止覆盖刚发出的消息
     const requestId = newRequestId();
     const requestSelection = selection;
     const reqSpaceId = currentSpaceId;
     const reqScope = currentScope('single');
+    const threadHost = activateSingleThread(requestSelection);
+
+    if (!retry) box.value = '';
+    const welcome = threadHost.querySelector('[data-welcome="true"]');
+    if (welcome) welcome.remove();
+    if (!retry) bubble('me', text, true, threadHost);
+
     activeRequestId = requestId;
     activeRequestSpaceId = reqSpaceId;
+    activeRequestMemberId = requestSelection;
     activeStreamId = null;
     isSending = true;
     refreshComposer();
 
-    const initialProvider = requestSelection === 'auto' ? 'default' : requestSelection;
-    const pending = createSingleReplyRow(initialProvider, '思考中…', true);
+    const initialProvider = retry?.provider || (requestSelection === 'auto' ? 'default' : requestSelection);
+    const pending = createSingleReplyRow(initialProvider, '思考中…', true, true, threadHost);
     pendingRowEl = pending.row;
     pendingAvatarEl = pending.avatar;
     pendingContentEl = pending.content;
     pendingEl = pending.body;
+    if (retry) {
+      retry.row.before(pending.row);
+      retry.row.hidden = true;
+    }
+    singleProgress = { started: Date.now(), text: '', reasoning: '' };
+    drawSingleProgress();
+    const progressTimer = setInterval(() => {
+      if (singleProgress?.reasoning && !singleProgress.text) drawSingleProgress();
+    }, 1000);
 
     try {
       let res;
       try {
+        const webSearch = Boolean(window.V32Shell && typeof window.V32Shell.getWebSearchOn === 'function' && window.V32Shell.getWebSearchOn());
         res = await window.api.chat({
           scope: reqScope,
           text,
           selection: requestSelection,
           requestId,
+          ...(retry ? { retryId: retry.id } : {}),
+          webSearch,
         });
       } catch (e) {
         res = { ok: false, error: 'IPC', detail: String(e) };
       }
 
-      // 切换空间后晚到的回复不能写进新空间 UI
-      if (reqSpaceId !== currentSpaceId) return;
+      // 切换空间或切换私聊成员后晚到的回复不能写进新成员 UI（主进程已保存进原成员线程）
+      if (reqSpaceId !== currentSpaceId || requestSelection !== selection) return;
 
       clearRoutingStep();
       if (res.ok) {
         if (res.provider) {
           pendingRowEl.dataset.provider = res.provider;
           setAvatarProvider(pendingAvatarEl, res.provider);
+          const nmEl = pendingRowEl.querySelector('.single-author-name');
+          if (nmEl) nmEl.textContent = label(res.provider);
         }
         pendingEl.className = 'msg ai';
-        pendingEl.textContent = res.text;
+        if (window.V32Shell && typeof window.V32Shell.formatMessageBody === 'function') {
+          const finishedRow = pendingRowEl;
+          window.V32Shell.formatMessageBody(pendingEl, res.text, {
+            toggleHost: pendingContentEl,
+            onRetry: res.replyId && (() => ask({ id: res.replyId, provider: res.provider, row: finishedRow })),
+          });
+          if (singleProgress?.reasoning) {
+            const progressEl = document.createElement('div');
+            window.V32Shell.renderChatProgress(progressEl, { ...singleProgress, text: '', done: true });
+            if (progressEl.firstElementChild) pendingEl.prepend(progressEl.firstElementChild);
+          }
+        } else {
+          pendingEl.textContent = res.text;
+        }
         appendSourcesBox(pendingContentEl, res.sources);
         addReplyMeta(res, requestSelection, pendingContentEl);
+        retry?.row.remove();
       } else {
         pendingRowEl.remove();
         showError(res);
       }
     } finally {
+      clearInterval(progressTimer);
+      if (retry?.row.isConnected) retry.row.hidden = false;
       if (activeRequestId === requestId) {
+        singleProgress = null;
         clearRoutingStep();
         activeRequestId = null;
         activeRequestSpaceId = null;
+        activeRequestMemberId = null;
         activeStreamId = null;
         pendingEl = null;
         pendingRowEl = null;
@@ -2492,34 +2718,49 @@
     const p = provider(res.provider);
     const who = res.provider ? label(res.provider) : '当前 AI';
     let mainText;
+    let showSettingsAction = false;
     if (res.error === 'NO_KEY') {
-      const keyEnv = (p && p.keyEnv) || '对应 API key';
-      mainText =
-        '没找到 API key。请在项目目录的 .env 填写：\n' +
-        keyEnv + '=你的key\n\n' +
-        '存好后点“重新检查”，不用在界面里粘贴 key。';
+      mainText = '还没贴 API key，去设置 → AI 账户贴一下就能用。';
+      showSettingsAction = true;
     } else if (res.error === 'AUTH') {
-      mainText = p && p.authKind === 'cli'
-        ? 'Codex 未登录或登录已失效。请在终端运行 codex login 后重试。'
-        : 'key 无效。请检查 .env 里的 key 是否完整、前后有没有多余空格。';
+      mainText = 'key 无效或已过期，去设置 → AI 账户重新贴一下。';
+      showSettingsAction = true;
     } else if (res.error === 'OVERLOADED') {
-      mainText = who + ' 繁忙，稍后再试（可在 .env 换模型）。';
+      mainText = who + ' 繁忙，稍后再试。';
     } else if (res.error === 'QUOTA') {
-      mainText = who + ' 额度不足。请检查当前 AI 的账户额度。';
+      mainText = who + ' 额度用完了，去设置 → AI 账户看看余额。';
+      showSettingsAction = true;
     } else if (res.error === 'RATE_LIMIT') {
-      mainText = '请求太密被限流（429）。等十几秒再发。';
+      mainText = '请求太密被限流（429），等十几秒再发。';
     } else if (res.error === 'CLI_NOT_FOUND') {
-      mainText = '找不到 Codex CLI。请先安装，再在终端运行 codex login。';
+      mainText = 'GPT 还没接好，去设置 → AI 账户贴 key 或登录 ChatGPT。';
+      showSettingsAction = true;
     } else if (res.error === 'CLI_FAILED') {
-      mainText = 'Codex 执行失败。请检查终端中的 Codex 是否可用，然后重试。';
+      mainText = 'GPT 调用失败，稍后再试或去设置换 key。';
+      showSettingsAction = true;
     } else if (res.error === 'TOOLS_UNSUPPORTED') {
-      mainText = 'GPT 的 Codex CLI 模式不支持文件工具，请改用 DeepSeek 处理本地文件。';
+      mainText = '当前接口不支持本地文件工具，换 DeepSeek 或其他内置工程师试试。';
     } else if (res.error === 'NETWORK') {
-      mainText = '连不上当前 AI 的接口。检查网络或代理设置。';
+      mainText = '连不上接口，检查网络或代理设置。';
     } else {
       mainText = '出错了：' + (ERROR_LABELS[res.error] || res.error);
     }
     const el = bubble('err', mainText);
+    if (showSettingsAction) {
+      const act = document.createElement('div');
+      act.style.marginTop = '8px';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'v32-hint-btn';
+      btn.textContent = '去设置';
+      btn.addEventListener('click', () => {
+        if (window.V32Shell && typeof window.V32Shell.openSettingsModal === 'function') {
+          window.V32Shell.openSettingsModal('acc');
+        }
+      });
+      act.appendChild(btn);
+      el.appendChild(act);
+    }
     if (res.error !== 'NO_KEY') {
       appendErrorDetailLine(el, res.status, detailText);
     }
@@ -2533,12 +2774,14 @@
 
   function buildGroupMessageElement(msg) {
     if (msg.kind === 'user') {
-      const div = document.createElement('div');
-      div.className = 'msg me';
+      const shown = typeof msg.displayText === 'string' ? msg.displayText : (msg.text || '');
+      const row = window.V32Shell.makeOwnerMessage(shown, msg.attachments);
+      row.dataset.msgId = msg.id;
+      row.dataset.kind = 'user';
+      const div = row.firstElementChild;
       div.dataset.msgId = msg.id;
       div.dataset.kind = 'user';
-      div.textContent = msg.text;
-      return div;
+      return row;
     }
 
     if (msg.kind === 'notice') {
@@ -2573,7 +2816,7 @@
       const head = document.createElement('div');
       head.className = 'group-author';
       const nameSpan = document.createElement('span');
-      nameSpan.textContent = msg.kind === 'summary' ? '负责人 · 汇总' : label(authorId);
+      nameSpan.textContent = msg.kind === 'summary' ? '项目经理汇总' : label(authorId);
       head.appendChild(nameSpan);
 
       if (msg.taskId) {
@@ -2585,10 +2828,14 @@
 
       const body = document.createElement('div');
       body.className = 'msg ai';
-      body.textContent = msg.text;
 
       content.appendChild(head);
       content.appendChild(body);
+      if (window.V32Shell && typeof window.V32Shell.formatMessageBody === 'function') {
+        window.V32Shell.formatMessageBody(body, msg.text, { toggleHost: content });
+      } else {
+        body.textContent = msg.text;
+      }
       wrap.appendChild(avatar);
       wrap.appendChild(content);
       return wrap;
@@ -2640,10 +2887,26 @@
     const body = document.createElement('div');
     const isThinking = msg.status === 'streaming' && !msg.text;
     body.className = 'msg ai' + (isThinking ? ' dim' : '');
-    body.textContent = isThinking ? '思考中…' : msg.text;
 
     content.appendChild(head);
     content.appendChild(body);
+    if (!isThinking && msg.status !== 'streaming' && window.V32Shell && typeof window.V32Shell.formatMessageBody === 'function') {
+      window.V32Shell.formatMessageBody(body, msg.text, {
+        toggleHost: content,
+        onRetry: !msg.planId && msg.status === 'complete' ? async () => {
+          const res = await window.api.groupSend({ scope: currentScope('group'), retryId: msg.id });
+          if (!res.ok) providerHint.textContent = res.detail || '这条回复无法重试。';
+        } : undefined,
+      });
+    } else {
+      window.V32Shell.renderChatProgress(body, { text: msg.text });
+    }
+
+    if (msg.status === 'complete' && msg.reasoning) {
+      const progress = document.createElement('div');
+      window.V32Shell.renderChatProgress(progress, { ...msg, text: '', done: true });
+      body.prepend(progress.firstElementChild);
+    }
 
     if (Array.isArray(msg.sources) && msg.sources.length > 0) {
       const srcBox = document.createElement('div');
@@ -2676,6 +2939,11 @@
   }
 
   function upsertGroupMessage(msg) {
+    const previous = groupMessagesById.get(msg.id);
+    if (msg.status === 'complete' && previous?.reasoning) {
+      msg = { ...msg, reasoning: previous.reasoning, thoughtMs: previous.thoughtMs };
+    }
+    if (msg.status === 'streaming') msg.started ??= Date.now();
     groupMessagesById.set(msg.id, { ...msg });
     syncActiveSpeakerFromMessage(msg);
     const existing = groupNodeById.get(msg.id);
@@ -2691,41 +2959,59 @@
     }
 
     removeGroupWelcome();
-    if (existing && existing.parentNode === groupLog) {
-      groupLog.replaceChild(nextEl, existing);
+    nextEl.dataset.spaceId = currentSpaceId;
+    nextEl.dataset.timelineTime = messageTime(msg.id);
+    if (existing && groupLog.contains(existing)) {
+      existing.replaceWith(nextEl);
     } else {
-      groupLog.appendChild(nextEl);
+      groupLog.insertBefore(nextEl, document.getElementById('v32-group-leader-slot') ||
+        (memberCollabPanel.parentElement === groupLog ? memberCollabPanel : null));
+      insertProjectGroupMessage(nextEl);
     }
     groupNodeById.set(msg.id, nextEl);
-    groupLog.scrollTop = groupLog.scrollHeight;
+    scrollChatToBottom(groupLog, msg.kind === 'user');
     refreshProviders();
   }
 
-  function appendGroupChunk(messageId, deltaText) {
+  function messageTime(id) {
+    // 持久化的消息 ID 含创建时间，老记录也能在两种来源之间按时间排列。
+    return parseInt(String(id).match(/-([a-z0-9]{8})-[a-f0-9]{8}$/)?.[1], 36) || 0;
+  }
+
+  function insertProjectGroupMessage(node) {
+    if (currentSpaceId === 'casual' || node.dataset.spaceId !== currentSpaceId) return;
+    const slot = document.getElementById('v32-group-leader-slot');
+    if (!slot) return;
+    const time = Number(node.dataset.timelineTime);
+    const next = Array.from(slot.children).find(child => !child.hasAttribute('data-timeline-time') ||
+      Number(child.dataset.timelineTime) > time);
+    slot.insertBefore(node, next || null);
+  }
+
+  function restoreProjectGroupTimeline() {
+    for (const node of groupNodeById.values()) insertProjectGroupMessage(node);
+  }
+
+  function appendGroupChunk(messageId, deltaText, reasoning) {
     const msg = groupMessagesById.get(messageId);
     if (!msg) return;
-    msg.text = (msg.text || '') + deltaText;
-    const node = groupNodeById.get(messageId);
-    if (node) {
-      const body = node.querySelector('.msg.ai');
-      if (body) {
-        if (body.classList.contains('dim')) {
-          body.classList.remove('dim');
-          body.textContent = '';
-        }
-        body.textContent = msg.text;
-        groupLog.scrollTop = groupLog.scrollHeight;
-        return;
-      }
+    msg.started ??= Date.now();
+    if (reasoning) msg.reasoning = (msg.reasoning || '') + deltaText;
+    else {
+      msg.thoughtMs ??= Date.now() - msg.started;
+      msg.text = (msg.text || '') + deltaText;
     }
-    upsertGroupMessage(msg);
+    const body = groupNodeById.get(messageId)?.querySelector('.msg.ai');
+    if (!body) return upsertGroupMessage(msg);
+    if (msg.text) body.classList.remove('dim');
+    window.V32Shell.renderChatProgress(body, msg);
+    scrollChatToBottom(groupLog, false);
   }
 
   function renderFullGroupMessages(list, summary) {
     groupMessagesById.clear();
     groupNodeById.clear();
-    groupLog.textContent = '';
-
+    groupLog.replaceChildren();
     if (summary && summary.compressedCount > 0) {
       const sDiv = document.createElement('div');
       sDiv.className = 'step';
@@ -2737,15 +3023,22 @@
       const w = document.createElement('div');
       w.className = 'msg ai';
       w.dataset.welcome = 'true';
-      w.textContent = '群聊模式：点左侧头像勾选/取消群成员，已选 AI 按固定顺序依次发言，后说的能看到前面所有人的回复。支持 @成员名 指定发言；本模式不开启本地文件工具。';
-      groupLog.appendChild(w);
+      w.textContent = currentSpaceId !== 'casual'
+        ? '说说想做什么，项目经理会先接话；@ 成员可以点名回答。'
+        : '直接说想聊什么，@ 成员可以点名回答。';
+      groupLog.append(w, memberCollabPanel);
+      window.UiLeaderInline?.renderLeaderFeeds();
       refreshProviders();
+      scrollChatToBottom(groupLog, true);
       return;
     }
 
     for (const m of list) {
       upsertGroupMessage(m);
     }
+    groupLog.appendChild(memberCollabPanel);
+    window.UiLeaderInline?.renderLeaderFeeds();
+    scrollChatToBottom(groupLog, true);
   }
 
   function applyGroupEvent(ev) {
@@ -2793,7 +3086,7 @@
     } else if (ev.type === 'message-update' && ev.message) {
       upsertGroupMessage(ev.message);
     } else if (ev.type === 'chunk') {
-      appendGroupChunk(ev.messageId, ev.text || '');
+      appendGroupChunk(ev.messageId, ev.text || '', ev.reasoning);
     }
   }
 
@@ -2827,8 +3120,9 @@
 
   async function askGroup() {
     const text = box.value.trim();
-    const memberIds = getSelectedGroupMembers();
-    if (!text) return;
+    const hasStagedImgs = Boolean(window.V32Shell && typeof window.V32Shell.hasStagedImages === 'function' && window.V32Shell.hasStagedImages());
+    const memberIds = currentSpaceId === 'casual' ? getSelectedGroupMembers() : readyProviderIds();
+    if (!text && !hasStagedImgs) return;
     if (groupActiveRun || groupActionBusy) return;
     if (memberIds.length === 0) {
       providerHint.textContent = '请至少勾选一位群成员。';
@@ -2952,13 +3246,16 @@
     if (typeof selectionRevision === 'number' && selectionRevision < currentSelectionRevision) return;
     const mySwitchSeq = (globalThis.__r11SwitchSpaceSeq = (globalThis.__r11SwitchSpaceSeq || 0) + 1);
     selection = modeBySpace.get(spaceId) || (spaceId === 'casual' ? 'auto' : 'group');
+    if (currentSpaceId !== spaceId) currentGroupSessionId = null;
     currentSpaceId = spaceId;
     if (typeof selectionRevision === 'number') currentSelectionRevision = selectionRevision;
 
-    // 切换视图：隐藏旧群在途流展示，重置本地增量游标，拉取新群快照
+    // 切换视图：隐藏旧群在途流展示，重置本地增量游标，清空旧空间单聊线程并拉取新群快照
     clearRoutingStep();
+    if (typeof clearAllSingleThreads === 'function') clearAllSingleThreads();
     activeRequestId = null;
     activeRequestSpaceId = null;
+    activeRequestMemberId = null;
     activeStreamId = null;
     pendingEl = null;
     pendingRowEl = null;
@@ -2998,13 +3295,58 @@
       providerHint.textContent = '读取 AI 配置失败：' + String(e);
       return;
     }
+    try {
+      const nextExtra = [];
+      const zhipuRev = (cliReviewerStatus || []).find((r) => r && r.id === 'zhipu');
+      let zhipuReady = Boolean(zhipuRev && zhipuRev.availability === 'ready');
+      let customItems = [];
+      if (window.api && typeof window.api.keysList === 'function') {
+        const kl = await window.api.keysList();
+        if (kl && kl.ok) {
+          const zp = Array.isArray(kl.providers) ? kl.providers.find((p) => p && p.id === 'zhipu') : null;
+          if (zp && zp.configured) zhipuReady = true;
+          if (Array.isArray(kl.customProviders)) {
+            customItems = kl.customProviders.map((cp) => ({
+              id: cp.id,
+              label: cp.name || cp.id,
+              authKind: 'apiKey',
+              availability: cp.configured ? 'ready' : 'unavailable',
+              hasKey: Boolean(cp.configured),
+              isCustom: true,
+              declaredVendor: cp.declaredVendor || 'other',
+              badgeLabel: cp.badgeLabel || '',
+              model: cp.model || '',
+            }));
+          }
+        }
+      }
+      nextExtra.push({
+        id: 'zhipu',
+        label: '智谱 GLM',
+        authKind: 'apiKey',
+        availability: zhipuReady ? 'ready' : 'unavailable',
+        hasKey: zhipuReady,
+        isExtra: true,
+      });
+      for (const item of customItems) {
+        if (item && item.id) nextExtra.push(item);
+      }
+      extraProviders = nextExtra;
+    } catch (_) {}
     syncGroupMembersSelection();
     refreshComposer();
     const anyAvailable = anyProviderAvailable();
-    if (anyAvailable && !providerAvailable(selection)) showProviderHint(selection);
+    if (anyAvailable && selection !== '__legacy__' && !providerAvailable(selection)) showProviderHint(selection);
     else if (selection !== 'group') providerHint.textContent = '';
     if (anyAvailable && providerAvailable(selection)) box.focus();
   }
+  window.addEventListener('my-agent:provider-status', (ev) => {
+    if (!Array.isArray(ev && ev.detail)) return;
+    providerStatus = ev.detail;
+    syncGroupMembersSelection();
+    refreshComposer();
+  });
+  window.checkProviders = checkProviders;
   recheck.onclick = async () => {
     await checkProviders();
     await loadCliReviewers(true);
@@ -3021,11 +3363,15 @@
 
   spaceCreateBtn.onclick = async () => {
     providerHint.textContent = '';
-    const res = await window.api.spaceCreate({ selectionRevision: currentSelectionRevision });
+    const selectionRevision = currentSelectionRevision;
+    const leaderProviderId = await window.V32Shell?.chooseNewProjectLeader(buildLeaderPickerOptions());
+    if (!leaderProviderId) return;
+    const res = await window.api.spaceCreate({ selectionRevision, leaderProviderId });
     if (res && !res.ok && !res.cancelled) {
       providerHint.textContent = res.detail || '新建项目群失败。';
     } else if (res && res.ok) {
-      await loadSpacesList();
+      await onSwitchSpace(res);
+      window.V32Shell?.enterMainGroup();
     }
   };
 
@@ -3035,6 +3381,7 @@
   };
 
   resetSessionBtn.onclick = async () => {
+    if (currentSpaceId !== 'casual') return;
     const channel = selection === 'group' ? 'group' : 'single';
     providerHint.textContent = '';
     const res = await window.api.sessionReset({
@@ -3044,6 +3391,7 @@
     if (res && res.ok) {
       if (channel === 'single') {
         currentSingleSessionId = res.sessionId;
+        clearAllSingleThreads();
         renderFullSingleMessages([], null);
       } else {
         currentGroupSessionId = res.sessionId;
@@ -3102,8 +3450,29 @@
 
   let lastMemberConfirmKey = '';
   let lastMemberIndepKey = '';
-  let lastMemberClarifyId = '';
-  const memberClarifyChoices = new Map();
+
+  function draftSearchLine(search) {
+    const status = search?.performed ? '查了' : '本次未联网';
+    const failures = search?.pages?.filter(page => page.status === 'unavailable').length || 0;
+    return [`联网：${status}`, search?.note, failures && `${failures} 个网址打不开`].filter(Boolean).join(' · ');
+  }
+
+  function showSourceLinks(container, text) {
+    container.replaceChildren();
+    for (const line of text.split('\n')) {
+      if (container.hasChildNodes()) container.append('\n');
+      if (line.startsWith('来源：https://') || line.startsWith('来源：http://')) {
+        const link = document.createElement('a');
+        link.href = line.slice(3);
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.textContent = line.slice(3);
+        container.append('来源：', link);
+      } else {
+        container.append(line);
+      }
+    }
+  }
 
   function formatMemberCollapsibleDetails(cd) {
     if (!cd || typeof cd !== 'object') return '';
@@ -3115,8 +3484,14 @@
     if (Array.isArray(cd.clarificationSummary) && cd.clarificationSummary.length > 0) {
       lines.push('方向澄清记录：\n' + cd.clarificationSummary.map((s) => `• ${s}`).join('\n'));
     }
-    if (Array.isArray(cd.existingSolutions) && cd.existingSolutions.length > 0) {
-      lines.push('已有方案：\n' + cd.existingSolutions.map((s) => `• ${typeof s === 'string' ? s : JSON.stringify(s)}`).join('\n'));
+    for (const page of cd.webSearch?.pages || []) {
+      const result = page.fact || (page.status === 'unavailable' ? '网址打不开（未取得可核实的正文）' : '未核实网址内容');
+      lines.push(`${result}\n来源：${page.url}`);
+    }
+    if (cd.existingSolutions?.length) {
+      const usage = { use_as_is: '直接用', adapt: '改着用', build_own: '自己做' };
+      lines.push('已有方案：\n' + cd.existingSolutions.map(s => typeof s === 'string' ? s :
+        [s.name, s.summary, s.license && `许可证：${s.license}`, usage[s.recommendation]].filter(Boolean).join(' · ') + (s.sourceUrl ? `\n来源：${s.sourceUrl}` : '')).join('\n'));
     }
     return lines.join('\n\n');
   }
@@ -3124,12 +3499,8 @@
   function clearAutonomyCardDom() {
     lastMemberConfirmKey = '';
     lastMemberIndepKey = '';
-    lastMemberClarifyId = '';
-    memberClarifyChoices.clear();
     if (memberCollapsibleDetails) memberCollapsibleDetails.open = false;
     if (memberIndepDetails) memberIndepDetails.open = false;
-    if (memberDraftingCard) memberDraftingCard.style.display = 'none';
-    if (memberClarificationCard) memberClarificationCard.style.display = 'none';
     if (memberIndependentCard) memberIndependentCard.style.display = 'none';
     if (memberCandidateSelectBox) memberCandidateSelectBox.style.display = 'none';
     if (memberRoleSplitCard) memberRoleSplitCard.style.display = 'none';
@@ -3207,92 +3578,87 @@
     refreshMemberCollabUi();
   }
 
+  function buildLeaderPickerOptions() {
+    const API_ORDER = ['deepseek', 'kimi', 'doubao', 'zhipu', 'qwen', 'gemini'];
+    const LABELS = { deepseek: 'DeepSeek', kimi: 'Kimi', doubao: '豆包', zhipu: '智谱 GLM', qwen: '千问', gemini: 'Gemini', openai: 'GPT Codex CLI' };
+    const psMap = new Map((Array.isArray(providerStatus) ? providerStatus : []).map((p) => [p.id, p]));
+    const revMap = new Map((Array.isArray(cliReviewerStatus) ? cliReviewerStatus : []).map((r) => [r.id, r]));
+    const extraList = Array.isArray(extraProviders) ? extraProviders : [];
+    const extraMap = new Map(extraList.map((e) => [e.id, e]));
+
+    const items = [
+      { value: 'auto', label: '默认（自动：DeepSeek → Kimi → …）', ready: true, disabled: false, isExternal: false },
+    ];
+    const seen = new Set(['auto', 'openai']);
+    for (const id of API_ORDER) {
+      seen.add(id);
+      const ps = psMap.get(id);
+      const rev = revMap.get(id);
+      const ex = extraMap.get(id);
+      const ready = Boolean((ps && ps.availability === 'ready') || (rev && rev.availability === 'ready') || (ex && ex.configured));
+      const name = (ex && ex.label) || (ps && ps.label) || LABELS[id] || id;
+      items.push({
+        value: id,
+        label: ready ? name : `${name}（未配 key）`,
+        ready,
+        disabled: !ready,
+        isExternal: false,
+      });
+    }
+    for (const ex of extraList) {
+      if (!ex || !ex.id || seen.has(ex.id)) continue;
+      seen.add(ex.id);
+      const ready = Boolean(ex.configured);
+      const name = ex.label || ex.id;
+      items.push({
+        value: ex.id,
+        label: ready ? name : `${name}（未配 key）`,
+        ready,
+        disabled: !ready,
+        isExternal: false,
+      });
+    }
+    const oa = psMap.get('openai');
+    const oaReady = Boolean(oa && (oa.availability === 'ready' || oa.availability === 'unknown'));
+    if (oaReady) items.push({ value: 'openai', label: 'GPT Codex CLI（外部软件）',
+      ready: true, disabled: false, isExternal: true });
+    return items.filter(item => item.ready);
+  }
+  window.buildLeaderPickerOptions = buildLeaderPickerOptions;
+
+  function rebuildSpaceLeaderSelect(selectedValue) {
+    if (!spaceLeaderSelect) return;
+    const opts = buildLeaderPickerOptions();
+    const curVal = selectedValue || spaceLeaderSelect.value || 'auto';
+    spaceLeaderSelect.textContent = '';
+    for (const item of opts) {
+      const opt = document.createElement('option');
+      opt.value = item.value;
+      opt.textContent = item.label;
+      spaceLeaderSelect.appendChild(opt);
+    }
+    spaceLeaderSelect.value = opts.some(item => item.value === curVal) ? curVal : 'auto';
+  }
+
   function refreshMemberCollabUi() {
     if (!memberCollabBar || !memberCollabPanel) return;
     const isProjectGroup = currentSpaceId !== 'casual' && selection === 'group';
     memberCollabBar.style.display = isProjectGroup ? 'flex' : 'none';
     memberCollabPanel.style.display = isProjectGroup ? 'flex' : 'none';
-    if (memberModeSelect) memberModeSelect.style.display = isProjectGroup ? 'inline-block' : 'none';
     if (!isProjectGroup) return;
 
     const spaceObj = (spacesData || []).find((s) => s.spaceId === currentSpaceId);
     const lb = memberViewState?.leaderBinding || spaceObj?.leaderBinding || null;
     if (spaceLeaderSelect) {
-      spaceLeaderSelect.value = (lb && lb.providerId) || 'auto';
+      rebuildSpaceLeaderSelect((lb && lb.providerId) || 'auto');
     }
 
     const mode = (memberViewState && memberViewState.mode) || spaceObj?.collaborationMode?.mode || 'auto';
-    memberModeSelect.value = mode;
     memberExpandToggle.style.display = mode === 'auto' ? 'inline-block' : 'none';
     memberExpandToggle.textContent = memberCollabExpanded ? '收起过程' : '展开过程';
     memberDispatchablePill.textContent = memberDispatchable.length > 0
       ? `可派写手：${memberDispatchable.map((id) => label(id)).join('、')}`
       : '可派写手：未开启/未就绪';
-
-    // 1) 付费起草/讨论授权卡
-    const pdCard = memberViewState?.pendingDraftingCard || null;
-    if (memberDraftingCard) {
-      if (pdCard) {
-        memberDraftingCard.style.display = 'flex';
-        memberDraftingTitle.textContent = `付费起草/讨论授权确认卡（${pdCard.purpose || 'drafting'} · ${pdCard.provider || ''}）`;
-        const spendArr = pdCard.budget?.maxSpend || [];
-        memberDraftingMeta.textContent = [
-          `模型：${pdCard.provider || ''} / ${pdCard.model || ''}${pdCard.quotaSource ? ` · 额度来源：${pdCard.quotaSource}` : ''}`,
-          `上限：最多 ${pdCard.budget?.maxCalls ?? '-'} 次调用 ｜ 费用上限：${spendArr.length ? spendArr.map((s) => `${s.amount} ${s.unit}`).join('、') : '按实扣费'}`,
-          `有效期至：${pdCard.deadline || '-'}`,
-        ].join('\n');
-      } else {
-        memberDraftingCard.style.display = 'none';
-      }
-    }
-
-    // 2) 方向澄清卡（1–3 题）
-    const clarify = memberViewState?.pendingClarification || null;
-    if (memberClarificationCard) {
-      if (clarify && Array.isArray(clarify.clarification?.questions) && clarify.clarification.questions.length > 0) {
-        memberClarificationCard.style.display = 'flex';
-        memberClarificationTitle.textContent = `方向澄清（${clarify.clarification.questions.length} 题）：${clarify.goal || ''}`;
-        if (lastMemberClarifyId !== clarify.requirementId) {
-          lastMemberClarifyId = clarify.requirementId;
-          memberClarifyChoices.clear();
-          for (const q of clarify.clarification.questions) {
-            const rec = (q.options || []).find((o) => o.recommended) || (q.options || [])[0];
-            if (rec) memberClarifyChoices.set(q.id, rec.id);
-          }
-        }
-        memberClarificationQuestions.textContent = '';
-        for (const q of clarify.clarification.questions) {
-          const boxEl = document.createElement('div');
-          boxEl.style.display = 'flex';
-          boxEl.style.flexDirection = 'column';
-          boxEl.style.gap = '4px';
-          const pEl = document.createElement('div');
-          pEl.style.fontWeight = '600';
-          pEl.textContent = q.prompt || '';
-          boxEl.appendChild(pEl);
-          for (const opt of q.options || []) {
-            const lbl = document.createElement('label');
-            lbl.style.display = 'flex';
-            lbl.style.alignItems = 'center';
-            lbl.style.gap = '6px';
-            const r = document.createElement('input');
-            r.type = 'radio';
-            r.name = `member-clarify-${clarify.requirementId}-${q.id}`;
-            r.value = opt.id;
-            r.checked = memberClarifyChoices.get(q.id) === opt.id;
-            r.addEventListener('change', () => memberClarifyChoices.set(q.id, opt.id));
-            const span = document.createElement('span');
-            span.textContent = `${opt.label}${opt.recommended ? '（推荐）' : ''}`;
-            lbl.append(r, span);
-            boxEl.appendChild(lbl);
-          }
-          memberClarificationQuestions.appendChild(boxEl);
-        }
-      } else {
-        lastMemberClarifyId = '';
-        memberClarificationCard.style.display = 'none';
-      }
-    }
 
     // 3) 各自独立模式 N 倍费用确认卡
     const indep = memberViewState?.independentDraft || null;
@@ -3309,6 +3675,7 @@
         });
         memberIndepMeta.textContent = [
           `目标：${indep.goal || ''}`,
+          draftSearchLine(indep.collapsibleDetails?.webSearch),
           `费用提示：${indep.multiplierNotice || `同规格约 ${indep.count} 倍额度`}`,
           `单份基准：约 ${indep.singleBaseline?.calls ?? indep.singleBaseline?.estimatedCalls ?? '-'} 次 ｜ 对照复核：${indep.comparisonAndReviewEstimate?.calls ?? 0} 次 ｜ 合计：约 ${indep.totalEstimate?.calls ?? indep.totalEstimate?.estimatedCalls ?? '-'} 次`,
           ...perCandLines,
@@ -3338,9 +3705,8 @@
       }
     }
 
-    // 4) 统一确认卡（成员卡优先，否则展示负责人普通计划摘要，支持 selectionReason / quotaSource / projectNotesNotice / 折叠细节）
-    const card = memberViewState && memberViewState.pendingCard;
-    const pDraftSum = !card ? (memberViewState && memberViewState.projectDraftSummary) : null;
+    // 老板直派保留独立入口。项目经理的计划统一在聊天内展示。
+    const card = memberViewState?.pendingCard?.source === 'owner' ? memberViewState.pendingCard : null;
     if (card) {
       memberConfirmCard.style.display = 'flex';
       memberConfirmBtn.style.display = 'inline-block';
@@ -3349,6 +3715,7 @@
       memberConfirmMeta.textContent = [
         `项目：${card.projectName || card.spaceId} · 绑定代次：${card.bindingEpoch} · 模式：${card.mode}（rev ${card.modeRevision}）`,
         `目标：${card.goal}`,
+        card.source === 'leader' && draftSearchLine(card.collapsibleDetails?.webSearch),
         `验收项：${(card.acceptance || []).map((a) => `${a.id}:${a.text}`).join('；')}`,
         `写手：${card.memberId}（家族 ${card.writerFamily || 'alibaba'}）${card.quotaSource ? ` · 额度来源：${card.quotaSource}` : ''}｜复核池：${revFamilies}`,
         card.selectionReason ? `选型理由：${card.selectionReason}` : '',
@@ -3371,38 +3738,7 @@
       const dTxt = formatMemberCollapsibleDetails(card.collapsibleDetails);
       if (dTxt) {
         memberCollapsibleDetails.hidden = false;
-        memberCollapsibleDetailsText.textContent = dTxt;
-      } else {
-        memberCollapsibleDetails.hidden = true;
-        memberCollapsibleDetails.open = false;
-      }
-    } else if (pDraftSum) {
-      memberConfirmCard.style.display = 'flex';
-      memberConfirmBtn.style.display = 'none';
-      memberConfirmTitle.textContent = `负责人计划草案（${pDraftSum.planId} · rev ${pDraftSum.revision} · ${pDraftSum.collaborationMode || mode}）`;
-      const revPref = pDraftSum.reviewerPreference;
-      const taskLines = (pDraftSum.tasks || []).map((t) =>
-        `  • ${t.id} ${t.providerId || ''}/${t.model || ''}${t.quotaSource ? ` · 额度来源：${t.quotaSource}` : ''}${t.selectionReason ? ` · 理由：${t.selectionReason}` : ''}`);
-      memberConfirmMeta.textContent = [
-        `目标：${pDraftSum.goal || ''}`,
-        revPref ? `复核员：${[revPref.providerId, revPref.model, revPref.quotaSource, revPref.selectionReason].filter(Boolean).join(' · ')}` : '',
-        ...taskLines,
-      ].filter(Boolean).join('\n');
-      if (pDraftSum.projectNotesNotice) {
-        memberConfirmNotes.style.display = 'block';
-        memberConfirmNotes.textContent = pDraftSum.projectNotesNotice;
-      } else {
-        memberConfirmNotes.style.display = 'none';
-      }
-      const pKey = `p:${pDraftSum.planId}:${pDraftSum.revision}`;
-      if (lastMemberConfirmKey !== pKey) {
-        lastMemberConfirmKey = pKey;
-        memberCollapsibleDetails.open = false;
-      }
-      const dTxt = formatMemberCollapsibleDetails(pDraftSum.collapsibleDetails);
-      if (dTxt) {
-        memberCollapsibleDetails.hidden = false;
-        memberCollapsibleDetailsText.textContent = dTxt;
+        showSourceLinks(memberCollapsibleDetailsText, dTxt);
       } else {
         memberCollapsibleDetails.hidden = true;
         memberCollapsibleDetails.open = false;
@@ -3441,7 +3777,12 @@
           memberRoleSplitMeta.textContent = `原因：${pDelta.reason || ''}\n新增路径：${(pDelta.delta?.addedPaths || []).join('、') || '无'} ｜ 追加次数：${pDelta.delta?.addedCalls ?? 0}${staleDeltaLine}${lastPubLine}`;
         } else if (pMerge) {
           memberRoleSplitTitle.textContent = `R11 合并发布确认卡（${pMerge.mergeCardId} · v${pMerge.mergeCardVersion}）`;
-          memberRoleSplitMeta.textContent = `基线散列：${pMerge.baselineTreeHash || '-'}\n冻结散列：${pMerge.finalTreeHash || '-'}\n变更数：${(pMerge.ops || []).length} ｜ 敏感操作：${(pMerge.sensitiveOps || []).length}${lastPubLine}${staleDeltaLine}`;
+          const echo = pMerge.modelEchoSummary;
+          const echoLine = [
+            echo?.requestValue?.length && `\n模型：请求值、未经回显（${echo.requestValue.join('、')}）`,
+            echo?.echoVerified?.length && `\n模型：CLI 已回显（${echo.echoVerified.join('、')}）`,
+          ].filter(Boolean).join('');
+          memberRoleSplitMeta.textContent = `基线散列：${pMerge.baselineTreeHash || '-'}\n冻结散列：${pMerge.finalTreeHash || '-'}\n变更数：${(pMerge.ops || []).length} ｜ 敏感操作：${(pMerge.sensitiveOps || []).length}${echoLine}${lastPubLine}${staleDeltaLine}`;
         }
         memberRoleSplitMergeApproveBtn.style.display = pMerge ? 'inline-block' : 'none';
         // R11-GF2 P1：批准按钮旁必须显示宿主复算的任务数 / 预估调用 / 调用上限 / 验收预留，
@@ -3520,6 +3861,7 @@
     });
     memberBubblesList.textContent = '';
     for (const b of filtered) {
+      if (b.speakerId === 'project-owner' && b.style === 'mode') continue;
       const matchedOpen = openQuestions.find((q) => (q.eventId && q.eventId === b.factEventId) || b.threadId === 'q-' + q.questionId) || null;
       const el = buildMemberBubbleElement(b, {
         openQuestion: matchedOpen,
@@ -3601,61 +3943,6 @@
     });
   }
 
-  if (memberDraftingApproveBtn) {
-    memberDraftingApproveBtn.addEventListener('click', async () => {
-      const card = memberViewState?.pendingDraftingCard;
-      if (!card || typeof window.api.leaderDecideDraftingCard !== 'function') return;
-      const res = await window.api.leaderDecideDraftingCard({
-        scope: currentScope('group'),
-        cardId: card.cardId,
-        decision: 'approve',
-        expectedModeRevision: memberViewState?.modeRevision ?? 0,
-        requestId: newMemberRequestId('mdc'),
-      });
-      if (!res || !res.ok) memberCollabStatus.textContent = (res && (res.detail || res.error)) || '审批起草卡失败。';
-      else await loadMemberCollabView();
-    });
-  }
-
-  if (memberDraftingRejectBtn) {
-    memberDraftingRejectBtn.addEventListener('click', async () => {
-      const card = memberViewState?.pendingDraftingCard;
-      if (!card || typeof window.api.leaderDecideDraftingCard !== 'function') return;
-      const res = await window.api.leaderDecideDraftingCard({
-        scope: currentScope('group'),
-        cardId: card.cardId,
-        decision: 'reject',
-        expectedModeRevision: memberViewState?.modeRevision ?? 0,
-        requestId: newMemberRequestId('mdc'),
-      });
-      if (!res || !res.ok) memberCollabStatus.textContent = (res && (res.detail || res.error)) || '拒绝起草卡失败。';
-      else await loadMemberCollabView();
-    });
-  }
-
-  if (memberClarificationSubmitBtn || memberClarificationSkipBtn) {
-    const submitMemberClarify = async (skip) => {
-      const clarify = memberViewState?.pendingClarification;
-      if (!clarify || typeof window.api.leaderAnswerClarification !== 'function') return;
-      const answers = {};
-      if (!skip) {
-        for (const q of clarify.clarification?.questions || []) {
-          const val = memberClarifyChoices.get(q.id);
-          if (val) answers[q.id] = val;
-        }
-      }
-      const res = await window.api.leaderAnswerClarification({
-        scope: currentScope('group'),
-        requirementId: clarify.requirementId,
-        ...(skip ? { skip: true } : { answers }),
-      });
-      if (!res || !res.ok) memberCollabStatus.textContent = (res && (res.detail || res.error)) || '提交澄清失败。';
-      else await loadMemberCollabView();
-    };
-    if (memberClarificationSubmitBtn) memberClarificationSubmitBtn.addEventListener('click', () => submitMemberClarify(false));
-    if (memberClarificationSkipBtn) memberClarificationSkipBtn.addEventListener('click', () => submitMemberClarify(true));
-  }
-
   if (memberIndepConfirmBtn) {
     memberIndepConfirmBtn.addEventListener('click', async () => {
       const indep = memberViewState?.independentDraft;
@@ -3671,26 +3958,6 @@
       else await loadMemberCollabView();
     });
   }
-
-  memberModeSelect.addEventListener('change', async () => {
-    if (typeof window.api.projectMemberSetMode !== 'function') return;
-    const nextMode = memberModeSelect.value;
-    const modeRevision = (memberViewState && typeof memberViewState.modeRevision === 'number') ? memberViewState.modeRevision : 0;
-    memberCollabStatus.textContent = '';
-    const res = await window.api.projectMemberSetMode({
-      scope: { ...currentScope('group'), ...(currentMemberBindingEpoch !== null ? { bindingEpoch: currentMemberBindingEpoch } : {}) },
-      mode: nextMode,
-      modeRevision,
-      requestId: newMemberRequestId('mode'),
-    });
-    if (res && res.ok) {
-      clearAutonomyCardDom();
-      await loadMemberCollabView();
-    } else {
-      memberCollabStatus.textContent = (res && res.detail) || '切换协作模式失败。';
-      refreshMemberCollabUi();
-    }
-  });
 
   memberExpandToggle.addEventListener('click', () => {
     memberCollabExpanded = !memberCollabExpanded;
@@ -3903,17 +4170,23 @@
 
   window.api.onChunk((chunk) => {
     if (chunk.spaceId && chunk.spaceId !== currentSpaceId) return;
+    if (activeRequestMemberId && activeRequestMemberId !== selection) return;
     if (!pendingEl || chunk.requestId !== activeRequestId || chunk.streamId !== activeStreamId) return;
-    if (pendingEl.classList.contains('dim')) {
+    if (!singleProgress) return;
+    if (chunk.reasoning) {
+      singleProgress.reasoning += chunk.text;
+    } else {
+      singleProgress.thoughtMs ??= Date.now() - singleProgress.started;
+      singleProgress.text += chunk.text;
       pendingEl.classList.remove('dim');
-      pendingEl.textContent = '';
     }
-    pendingEl.textContent += chunk.text;
-    log.scrollTop = log.scrollHeight;
+    drawSingleProgress();
+    scrollChatToBottom(log, false);
   });
 
   window.api.onStatus((status) => {
     if (status.spaceId && status.spaceId !== currentSpaceId) return;
+    if (activeRequestMemberId && activeRequestMemberId !== selection) return;
     if (!pendingEl || status.requestId !== activeRequestId) return;
     if (status.type === 'routing') {
       clearRoutingStep();
@@ -3937,7 +4210,8 @@
         setAvatarProvider(pendingAvatarEl, status.to);
       }
       pendingEl.className = 'msg ai dim';
-      pendingEl.textContent = '思考中…';
+      singleProgress = { started: Date.now(), text: '', reasoning: '' };
+      drawSingleProgress();
       const webNote = status.ungrounded ? '（本次未联网）' : '';
       const stepEl = addStep(
         label(status.from) + ' ' + errorLabel(status.from, status.error) + webNote +
@@ -3951,14 +4225,16 @@
         setAvatarProvider(pendingAvatarEl, status.provider);
       }
       pendingEl.className = 'msg ai dim';
-      pendingEl.textContent = '思考中…';
+      singleProgress = { started: Date.now(), text: '', reasoning: '' };
+      drawSingleProgress();
     }
   });
 
   window.api.onStep((step) => {
     if (step.spaceId && step.spaceId !== currentSpaceId) return;
+    if (activeRequestMemberId && activeRequestMemberId !== selection) return;
     if (step.requestId !== activeRequestId) return;
-    addStep('工具 ' + step.name + ' · ' + step.summary, !step.ok);
+    addStep('工具 ' + step.name + '：' + step.summary, !step.ok);
   });
 
   function submitActive() {
@@ -3971,8 +4247,12 @@
   groupStopBtn.onclick = stopGroup;
   headerPlanStopBtn.onclick = stopGroup;
   openLeaderBtn.onclick = () => {
+    if (window.V32Shell && typeof window.V32Shell.enterLeaderDm === 'function') {
+      window.V32Shell.enterLeaderDm();
+      return;
+    }
     if (typeof window.api.openLeaderWindow === 'function') {
-      window.api.openLeaderWindow();
+      window.api.openLeaderWindow({ source: 'open-leader-btn' });
     }
   };
 
@@ -3993,5 +4273,11 @@
     box.focus();
   })();
 </script>
+<script src="ui/logos.js"></script>
+<script src="ui/rubber-scroll.js"></script>
+<script src="ui/tooltip.js"></script>
+<script src="ui/c4-cards.js"></script>
+<script src="ui/leader-inline.js"></script>
+<script src="ui/shell.js"></script>
 </body>
 </html>

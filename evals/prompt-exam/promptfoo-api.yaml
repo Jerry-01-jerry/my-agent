@@ -1,0 +1,16 @@
+description: my-agent API leader exam
+sharing: false
+prompts:
+  - '{{wire}}'
+providers:
+  - id: 'exec: node ./bin/candidate.cjs kimi-api'
+    label: kimi-api
+  - id: 'exec: node ./bin/candidate.cjs doubao-api'
+    label: doubao-api
+  - id: 'exec: node ./bin/candidate.cjs gemini-api'
+    label: gemini-api
+  - id: 'exec: node ./bin/candidate.cjs zhipu-api'
+    label: zhipu-api
+  - id: 'exec: node ./bin/candidate.cjs qwen-api'
+    label: qwen-api
+tests: file://./cases.yaml

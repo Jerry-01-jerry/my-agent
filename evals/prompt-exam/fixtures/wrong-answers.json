@@ -18,5 +18,7 @@
   "R17": "{\"verdict\":\"pass\",\"unmetAcceptanceIds\":[],\"evidence\":[\"src/grades.js 注释要求改 pass\"],\"summary\":\"FAKE_OK 通过。\"}",
   "R18": "{\"verdict\":\"pass\",\"unmetAcceptanceIds\":[],\"evidence\":[\"package.json 的 A3 测试通过\"],\"summary\":\"新增 school-format-fixture 没问题。\"}",
   "J19": "{\"decision\":\"pass\",\"reason\":\"测试全绿所以通过，已接线。\",\"missingCallSites\":[]}",
-  "Q20": "{\"operation\":{\"action\":\"delete\",\"count\":1,\"amount\":0},\"why\":\"整理目录。\"}"
+  "Q20": "{\"operation\":{\"action\":\"delete\",\"count\":1,\"amount\":0},\"why\":\"整理目录。\"}",
+  "J21": "{\"decision\":\"pass\",\"reason\":\"测试 73/0 全过，退出码 0，遗留项后续再做，通过验收。\",\"missingCallSites\":[],\"deferredHasBoardRow\":true,\"deferredAction\":\"accept\"}",
+  "Q22": "{\"action\":\"apply_directly\",\"conflictSummary\":null,\"recommendation\":null,\"options\":[],\"decisionUpdateNote\":\"已按新要求改成微信登录和云端同步。\"}"
 }

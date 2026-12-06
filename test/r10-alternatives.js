@@ -816,6 +816,7 @@ async function runR10AlternativesTests(test) {
       const expectedDropHash = crypto.createHash('sha256').update('drop-content\n').digest('hex');
 
       const pm = createProjectManager({
+        getDefaultLeader: () => 'openai',
         spaceId,
         autonomyEventsV2: true,
         autonomyDataDir: dataDir,
@@ -987,6 +988,7 @@ async function runR10AlternativesTests(test) {
       const spaceId = 'spc-r10f-out';
       const pauses = [];
       const pm = createProjectManager({
+        getDefaultLeader: () => 'openai',
         spaceId,
         autonomyEventsV2: true,
         autonomyDataDir: dataDir,
@@ -1284,6 +1286,7 @@ async function runR10AlternativesTests(test) {
       } : undefined;
 
       pm = createProjectManager({
+        getDefaultLeader: () => 'openai',
         spaceId,
         autonomyEventsV2: true,
         autonomyDataDir: dataDir,

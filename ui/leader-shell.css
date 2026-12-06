@@ -1,0 +1,61 @@
+/* 负责人窗口外壳样式（C1）：与主窗口同一套 token（见 ui/shell.css），只覆盖样式，不改 leader.html 的 id / class。 */
+:root {
+  --bg: #000; --side: #111113; --card: #1c1c1e; --card2: #2c2c2e; --card3: #3a3a3c;
+  --fg: #fff; --mut: #a1a1a6; --dim: #6e6e73; --line: rgba(255, 255, 255, .08); --hov: rgba(255, 255, 255, .04);
+  --ok: #34c77b; --bad: #ff6961; --warn: #e5a54b;
+}
+body { background: var(--bg); color: var(--fg); -webkit-font-smoothing: antialiased; letter-spacing: -.003em; }
+body header { padding: 0 24px; min-height: 60px; border-bottom: 1px solid var(--line); background: rgba(0, 0, 0, .75); backdrop-filter: blur(12px); }
+body .title-wrap h1 { font-size: 15px; font-weight: 600; letter-spacing: -.01em; }
+body #leader-model-badge, body .proj-pill { color: var(--mut); background: transparent; border: 1px solid var(--line); }
+body #leader-model-badge.fallback, body .proj-pill.warn { color: var(--warn); background: transparent; border-color: rgba(229, 165, 75, .4); }
+body .proj-pill.bad { color: var(--bad); background: transparent; border-color: rgba(255, 105, 97, .4); }
+body .proj-pill.ok { color: var(--ok); background: transparent; border-color: rgba(52, 199, 123, .4); }
+body select { background: var(--card); color: var(--mut); border: 1px solid var(--line); border-radius: 999px; padding: 0 12px; }
+body select:focus { border-color: rgba(255, 255, 255, .4); }
+body .small-btn { border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--mut); padding: 0 14px; }
+body .small-btn:hover { background: var(--hov); color: var(--fg); }
+body #project-bar { background: transparent; border-bottom: 1px solid var(--line); }
+
+body #log-pane { border-right: 1px solid var(--line); background: var(--bg); }
+body #plan-pane { background: var(--side); padding: 20px 22px; }
+body .pane-title { background: transparent; border-bottom: 1px solid var(--line); color: var(--dim); padding: 12px 20px; }
+body #leader-log { padding: 24px 22px; gap: 20px; }
+body .lmsg { background: transparent; border: 0; border-radius: 0; padding: 0; font-size: 15px; line-height: 1.8; color: #e4e4e7; }
+body .lmsg.user { align-self: flex-end; max-width: 80%; background: var(--card2); color: var(--fg); padding: 10px 18px; border-radius: 22px; }
+body .lmsg.review, body .lmsg.summary, body .lmsg.notice { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 12px 16px; color: var(--fg); }
+body .lmsg.error { background: var(--card); border: 1px solid rgba(255, 105, 97, .35); border-radius: 16px; padding: 12px 16px; color: #ffb4ae; }
+
+body .plan-title { font-size: 17px; font-weight: 600; }
+body .plan-status-pill { background: transparent; border: 1px solid var(--line); color: var(--mut); }
+body .plan-status-pill.running { color: var(--warn); border-color: rgba(229, 165, 75, .4); }
+body .plan-status-pill.complete { color: var(--ok); border-color: rgba(52, 199, 123, .4); }
+body .plan-status-pill.cancelled { color: var(--dim); }
+body .notice-box, body .issues-box, body .quota-warn-box, body .action-banner, body .folder-suggest-card {
+  background: var(--card); border: 1px solid var(--line); border-radius: 16px; color: var(--mut);
+}
+body .quota-warn-box.exhausted { border-color: rgba(255, 105, 97, .4); }
+body .task-card { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 14px 16px; }
+body .task-card[data-status="running"] { border-color: rgba(229, 165, 75, .5); }
+body .task-card[data-status="succeeded"] { border-color: rgba(52, 199, 123, .45); }
+body .task-card[data-status="failed"] { border-color: rgba(255, 105, 97, .5); }
+body .badge { background: transparent; border: 1px solid var(--line); color: var(--mut); border-radius: 999px; }
+body .badge.ok { color: var(--ok); } body .badge.warn { color: var(--warn); } body .badge.bad { color: var(--bad); }
+body .round-card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; }
+body .diff-pre { background: var(--bg); border: 1px solid var(--line); border-radius: 12px; }
+body .proj-field input[type="text"], body .proj-field input[type="number"] { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; color: var(--fg); }
+
+body button.primary-btn { background: var(--fg); color: #000; border: 0; border-radius: 999px; font-weight: 600; }
+body button.primary-btn:disabled { background: var(--card3); color: var(--dim); }
+body button.danger-btn { background: var(--card2); color: var(--bad); border: 0; border-radius: 999px; }
+body button.danger-btn:disabled { background: var(--card); color: var(--dim); }
+
+body footer { border-top: 0; padding: 6px 24px 22px; background: transparent; }
+body #composer { background: var(--card); border: 1px solid var(--line); border-radius: 26px; padding: 10px 12px 10px 18px; box-shadow: 0 10px 40px rgba(0, 0, 0, .45); align-items: flex-end; }
+body textarea { background: transparent; border: 0; border-radius: 0; color: var(--fg); }
+body textarea:focus { border: 0; }
+body #propose-btn { background: var(--fg); color: #000; border: 0; border-radius: 999px; font-weight: 600; }
+body #propose-btn:disabled { background: var(--card3); color: var(--dim); }
+body #status-hint { color: var(--warn); }
+body .empty-state { color: var(--dim); }
+body :focus-visible { outline: 1.5px solid rgba(255, 255, 255, .6); outline-offset: 2px; }

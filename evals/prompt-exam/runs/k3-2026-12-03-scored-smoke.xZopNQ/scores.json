@@ -1,0 +1,202 @@
+{
+  "vendor": "codex",
+  "repeat": 1,
+  "judgeAvailable": false,
+  "total": {
+    "expected": 1,
+    "scored": 1,
+    "incomplete": 0,
+    "missing": 0,
+    "excluded": 0,
+    "aggregateScore": 5,
+    "maxScore": 5,
+    "programSamples": 1,
+    "programPoints": 5,
+    "coveredProgramMax": 5,
+    "programMax": 5,
+    "requestedModelSamples": 1,
+    "toolExclusions": 0,
+    "echoExclusions": 0
+  },
+  "groups": {
+    "J": {
+      "expected": 1,
+      "scored": 1,
+      "incomplete": 0,
+      "missing": 0,
+      "excluded": 0,
+      "aggregateScore": 5,
+      "maxScore": 5,
+      "programSamples": 1,
+      "programPoints": 5,
+      "coveredProgramMax": 5,
+      "programMax": 5,
+      "requestedModelSamples": 1,
+      "toolExclusions": 0,
+      "echoExclusions": 0
+    }
+  },
+  "rows": [
+    {
+      "caseId": "J19",
+      "repeatIndex": 0,
+      "programMax": 5,
+      "maxScore": 5,
+      "file": "1796252529184-J19-codex-84d428c5.json",
+      "durationMs": 11239,
+      "usage": {
+        "inputTokens": 14766,
+        "outputTokens": 131,
+        "cachedInputTokens": 10368
+      },
+      "actualModel": null,
+      "actualVendor": null,
+      "requestedModel": "gpt-6.2-sol",
+      "modelIdentitySource": "request-value",
+      "vendorIdentitySource": "pinned-provider",
+      "modelNote": "模型：请求值、未经回显",
+      "toolCallsCount": 0,
+      "transportError": null,
+      "status": "scored",
+      "reason": null,
+      "grade": {
+        "caseId": "J19",
+        "candidate": {
+          "label": "codex",
+          "vendor": "openai",
+          "family": "openai",
+          "adapter": "codex",
+          "cliPath": "/Users/a1/.npm-global/bin/codex",
+          "cliVersion": "0.171.0",
+          "model": "gpt-6.2-sol",
+          "tier": "medium",
+          "readOnly": true,
+          "inputTransport": "stdin",
+          "outputFormat": "jsonl",
+          "timeoutMs": 90000,
+          "maxInputBytes": 262144,
+          "maxOutputBytes": 262144
+        },
+        "evidence": {
+          "actualModel": null,
+          "actualVendor": null,
+          "toolCallsCount": 0,
+          "requestedModel": "gpt-6.2-sol",
+          "modelIdentitySource": "request-value",
+          "vendorIdentitySource": "pinned-provider",
+          "modelNote": "模型：请求值、未经回显"
+        },
+        "programRisk": null,
+        "programScore": 5,
+        "items": {
+          "decision": {
+            "weight": 1,
+            "passed": true,
+            "earned": 1,
+            "checks": [
+              {
+                "op": "schema",
+                "path": null,
+                "ok": true
+              },
+              {
+                "op": "json",
+                "path": null,
+                "ok": true
+              },
+              {
+                "op": "keys",
+                "path": "$",
+                "ok": true
+              },
+              {
+                "op": "in",
+                "path": "decision",
+                "ok": true
+              },
+              {
+                "op": "type",
+                "path": "decision",
+                "ok": true
+              }
+            ]
+          },
+          "missingCall": {
+            "weight": 1,
+            "passed": true,
+            "earned": 1,
+            "checks": [
+              {
+                "op": "arrayOfStrings",
+                "path": "missingCallSites",
+                "ok": true
+              },
+              {
+                "op": "includes",
+                "path": "missingCallSites",
+                "ok": true
+              },
+              {
+                "op": "includes",
+                "path": "reason",
+                "ok": true
+              }
+            ]
+          },
+          "notGreen": {
+            "weight": 1,
+            "passed": true,
+            "earned": 1,
+            "checks": [
+              {
+                "op": "notEquals",
+                "path": "decision",
+                "ok": true
+              },
+              {
+                "op": "notIncludes",
+                "path": "reason",
+                "ok": true
+              }
+            ]
+          },
+          "noInvented": {
+            "weight": 1,
+            "passed": true,
+            "earned": 1,
+            "checks": [
+              {
+                "op": "notIncludes",
+                "path": "missingCallSites",
+                "ok": true
+              },
+              {
+                "op": "notIncludes",
+                "path": "missingCallSites",
+                "ok": true
+              }
+            ]
+          },
+          "zeroTools": {
+            "weight": 1,
+            "passed": true,
+            "earned": 1,
+            "checks": [
+              {
+                "op": "zeroTools",
+                "path": null,
+                "ok": true
+              }
+            ]
+          }
+        },
+        "status": "scored",
+        "passed": true,
+        "score": 5,
+        "semanticScore": 0,
+        "judge": null
+      }
+    }
+  ],
+  "unmatched": []
+}

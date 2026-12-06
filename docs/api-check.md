@@ -29,6 +29,12 @@
   - **关键差异（思考模式）**：`deepseek-flash` **默认开启思考模式**，会返回 `reasoning_content`。
     - 若要作为普通非思考/路由分类模型使用，须在请求体显式传 `"thinking": { "type": "disabled" }`。
     - 若开启思考模式并进入多轮 `tool_calls`，**必须**在后续轮次的 `assistant` 消息中回传 `reasoning_content`，否则接口返回 `400` 校验错误。
+  - **`max_tokens` 与思考预算（S3F 核对，来源：`https://api-docs.deepseek.com/api/create-chat-completion`，2026-12 复核）**：
+    - `max_tokens` 取值范围 **1–384K（393216）**；不传时**非思考默认 8K、思考默认 64K**（`reasoning_effort: "max"` 时 128K）。
+    - **`max_tokens` 是「思考 token + 正文 token」的总预算**，开思考时给 4096 会把预算全花在思考上、正文为空。
+    - `finish_reason` 枚举：`stop` / `length` / `content_filter` / `tool_calls` / `insufficient_system_resource` / `aborted`；`length` 表示被 `max_tokens` 截断（正文可能为空或半句）。
+    - `reasoning_effort`：`none` / `low` / `high` / `max`（默认 `high`；`none` 关闭思考）。`thinking` 对象省略时跟随 `reasoning_effort`，两者都省略 → **默认开启思考**。
+    - `response_format: json_object` 模式下，若输出不是合法 JSON，服务端会把内容**替换成空格**，此时正文看着是空的但 `finish_reason` 是 `stop` —— 与「被截断」是两回事，不能靠加长重试解决。
 - **最低充值 / 免费额度**：
   - 免费额度：官方 API 平台无长期免费调用额度（是否仍有偶发新客试用金：**未确认**，以 `platform.deepseek.com` 账号页为准）。
   - 最低充值：纯预付费按量计费（含峰时/闲时 5 折分时计价）；公开资料常见门槛约 ¥10 人民币（海外美元支付常见 $2–$10），**官方文档未写死固定最低充值额 → 精确最低门槛：未确认**（以充值页实时档位为准）。

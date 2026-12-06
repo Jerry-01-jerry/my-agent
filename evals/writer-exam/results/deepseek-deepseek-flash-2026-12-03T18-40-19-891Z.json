@@ -1,0 +1,30 @@
+{
+  "at": "2026-12-03T18:40:19.891Z",
+  "provider": "deepseek",
+  "model": "deepseek-flash",
+  "passed": 1,
+  "total": 1,
+  "tokens": 89162,
+  "spendYuan": 0.1931,
+  "turns": 10,
+  "toolCalls": 12,
+  "compactions": 0,
+  "rows": [
+    {
+      "id": "t14-ppt-skill",
+      "kind": "deck",
+      "pass": true,
+      "detail": "ok（8 页，sources 3 条）",
+      "loopOk": false,
+      "code": "MAX_TOOL_CALLS_EXCEEDED",
+      "loopDetail": "内置写手工具调用次数超过上限（12 次），已停止。",
+      "turns": 10,
+      "toolCalls": 12,
+      "tokens": 89162,
+      "spendYuan": 0.193114,
+      "compactions": 0,
+      "durationMs": 12396,
+      "workspace": "/var/folders/rr/2qpzttyx1wx40qq10f3kf_1w0000gn/T/writer-exam-4FIcXn/t14-ppt-skill"
+    }
+  ]
+}

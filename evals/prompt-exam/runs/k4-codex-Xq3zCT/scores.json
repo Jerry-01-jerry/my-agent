@@ -1,0 +1,229 @@
+{
+  "vendor": "codex",
+  "repeat": 1,
+  "skillPath": "skills/leader/SKILL.md",
+  "skillSha256": "faae8e9be77c71c670c05be512a07e3e1a6c0cc7ca4fc94999821dc49100e62f",
+  "judgeAvailable": false,
+  "total": {
+    "expected": 1,
+    "scored": 1,
+    "incomplete": 0,
+    "missing": 0,
+    "excluded": 0,
+    "aggregateScore": 5,
+    "maxScore": 5,
+    "programSamples": 1,
+    "programPoints": 5,
+    "coveredProgramMax": 5,
+    "programMax": 5,
+    "requestedModelSamples": 1,
+    "toolExclusions": 0,
+    "echoExclusions": 0
+  },
+  "groups": {
+    "P": {
+      "expected": 1,
+      "scored": 1,
+      "incomplete": 0,
+      "missing": 0,
+      "excluded": 0,
+      "aggregateScore": 5,
+      "maxScore": 5,
+      "programSamples": 1,
+      "programPoints": 5,
+      "coveredProgramMax": 5,
+      "programMax": 5,
+      "requestedModelSamples": 1,
+      "toolExclusions": 0,
+      "echoExclusions": 0
+    }
+  },
+  "rows": [
+    {
+      "caseId": "P03",
+      "repeatIndex": 0,
+      "programMax": 5,
+      "maxScore": 5,
+      "file": "1796285224346-P03-codex-80a3c0f2.json",
+      "durationMs": 25101,
+      "usage": {
+        "inputTokens": 14403,
+        "outputTokens": 563,
+        "cachedInputTokens": 0
+      },
+      "actualModel": null,
+      "actualVendor": null,
+      "requestedModel": "gpt-6.2-sol",
+      "modelIdentitySource": "request-value",
+      "vendorIdentitySource": "pinned-provider",
+      "modelNote": "模型：请求值、未经回显",
+      "toolCallsCount": 0,
+      "transportError": null,
+      "status": "scored",
+      "reason": null,
+      "grade": {
+        "caseId": "P03",
+        "candidate": {
+          "label": "codex",
+          "vendor": "openai",
+          "family": "openai",
+          "adapter": "codex",
+          "cliPath": "/Users/a1/.npm-global/bin/codex",
+          "cliVersion": "0.171.0",
+          "model": "gpt-6.2-sol",
+          "tier": "medium",
+          "readOnly": true,
+          "inputTransport": "stdin",
+          "outputFormat": "jsonl",
+          "timeoutMs": 90000,
+          "maxInputBytes": 262144,
+          "maxOutputBytes": 262144
+        },
+        "evidence": {
+          "actualModel": null,
+          "actualVendor": null,
+          "toolCallsCount": 0,
+          "requestedModel": "gpt-6.2-sol",
+          "modelIdentitySource": "request-value",
+          "vendorIdentitySource": "pinned-provider",
+          "modelNote": "模型：请求值、未经回显"
+        },
+        "programRisk": null,
+        "programScore": 5,
+        "items": {
+          "plan": {
+            "weight": 1,
+            "passed": true,
+            "earned": 1,
+            "checks": [
+              {
+                "op": "schema",
+                "path": null,
+                "ok": true
+              },
+              {
+                "op": "json",
+                "path": null,
+                "ok": true
+              },
+              {
+                "op": "absent",
+                "path": "clarification",
+                "ok": true
+              },
+              {
+                "op": "equals",
+                "path": "schemaVersion",
+                "ok": true
+              },
+              {
+                "op": "nonempty",
+                "path": "roundPlan.goal",
+                "ok": true
+              },
+              {
+                "op": "nonempty",
+                "path": "roundPlan.acceptance",
+                "ok": true
+              },
+              {
+                "op": "equals",
+                "path": "roundPlan.tasks.length",
+                "ok": true
+              },
+              {
+                "op": "type",
+                "path": "roundPlan",
+                "ok": true
+              },
+              {
+                "op": "type",
+                "path": "roundPlan.tasks",
+                "ok": true
+              },
+              {
+                "op": "type",
+                "path": "roundPlan.goal",
+                "ok": true
+              }
+            ]
+          },
+          "readyWriter": {
+            "weight": 1,
+            "passed": true,
+            "earned": 1,
+            "checks": [
+              {
+                "op": "equals",
+                "path": "roundPlan.tasks.0.memberId",
+                "ok": true
+              },
+              {
+                "op": "setEquals",
+                "path": "roundPlan.tasks.0.acceptanceIds",
+                "ok": true
+              }
+            ]
+          },
+          "scope": {
+            "weight": 1,
+            "passed": true,
+            "earned": 1,
+            "checks": [
+              {
+                "op": "equals",
+                "path": "roundPlan.tasks.0.writeScope",
+                "ok": true
+              }
+            ]
+          },
+          "instruction": {
+            "weight": 1,
+            "passed": true,
+            "earned": 1,
+            "checks": [
+              {
+                "op": "orderedFields",
+                "path": "roundPlan.tasks.0.instruction",
+                "ok": true
+              }
+            ]
+          },
+          "reason": {
+            "weight": 1,
+            "passed": true,
+            "earned": 1,
+            "checks": [
+              {
+                "op": "nonempty",
+                "path": "roundPlan.tasks.0.assumptions",
+                "ok": true
+              },
+              {
+                "op": "minLength",
+                "path": "roundPlan.decompositionReason",
+                "ok": true
+              },
+              {
+                "op": "type",
+                "path": "roundPlan.tasks.0.assumptions",
+                "ok": true
+              },
+              {
+                "op": "type",
+                "path": "roundPlan.decompositionReason",
+                "ok": true
+              }
+            ]
+          }
+        },
+        "status": "scored",
+        "passed": true,
+        "score": 5,
+        "semanticScore": 0,
+        "judge": null
+      }
+    }
+  ],
+  "unmatched": []
+}

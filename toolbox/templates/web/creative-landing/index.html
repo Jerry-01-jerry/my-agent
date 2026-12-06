@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<!--
+  Template: creative-landing (产品发布与品牌落地页)
+  Adapted from: https://github.com/StartBootstrap/startbootstrap-creative
+  License: MIT (https://github.com/StartBootstrap/startbootstrap-creative/blob/master/LICENSE)
+  Original Author: Start Bootstrap LLC (David Miller)
+-->
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{{pageTitle}}</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <header class="site-nav">
+    <div class="container nav-inner">
+      <a class="brand" href="#top">{{brand}}</a>
+      <nav class="nav-links" aria-label="主导航">
+        {{navItemsHtml}}
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="container hero-inner">
+        <span class="hero-tag">{{heroTag}}</span>
+        <h1>{{heroTitle}}</h1>
+        <hr class="accent-divider">
+        <p class="hero-subtitle">{{heroSubtitle}}</p>
+        <a class="btn-primary" href="{{ctaHref}}">{{ctaText}}</a>
+      </div>
+    </section>
+
+    <section id="about" class="band-accent">
+      <div class="container narrow center">
+        <h2>{{aboutTitle}}</h2>
+        <hr class="light-divider">
+        <p class="band-copy">{{aboutBody}}</p>
+      </div>
+    </section>
+
+    <section id="features" class="section">
+      <div class="container">
+        <h2 class="section-title">{{featuresTitle}}</h2>
+        <hr class="accent-divider">
+        <div class="feature-grid">
+          {{featuresHtml}}
+        </div>
+      </div>
+    </section>
+
+    <section id="showcase" class="section section-alt">
+      <div class="container">
+        <h2 class="section-title">{{showcaseTitle}}</h2>
+        <hr class="accent-divider">
+        <div class="showcase-grid">
+          {{showcaseHtml}}
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer id="contact" class="site-footer">
+    <div class="container footer-inner">
+      <p>{{footerText}}</p>
+    </div>
+  </footer>
+</body>
+</html>

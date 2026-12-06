@@ -1,0 +1,79 @@
+
+> my-agent@1.0.0 test
+> node test/unit.js
+
+— SSE 解码与 tool_calls 拆包 —
+  ok  汉字跨包 + 两条交错 tool_calls + 用量帧 + CRLF + 注释行
+  ok  两条交错调用按 index 分别拼完整（名字和参数都切碎）
+  ok  缺 index：按已知 ID 归位；无 ID 片段在唯一调用时归位
+  ok  缺 index 且多条调用时无 ID 片段 → 协议错误
+  ok  参数 JSON 截断 / 缺 ID / 索引有洞 → 协议错误
+— chatCompletions 协议与错误归一化 —
+  ok  完整流：正文增量只含 content，reasoning 不进正文
+  ok  缺终止信号的断流 → BAD_RESPONSE，半个回答不算成功
+  ok  完整事件 JSON 损坏 → BAD_RESPONSE
+  ok  非 SSE 的成功响应 → BAD_RESPONSE
+  ok  流内显式错误帧 → 可回退错误
+  ok  401→AUTH 402→QUOTA 429+quota→QUOTA 裸429→RATE_LIMIT 500→HTTP
+  ok  P1-2：Gemini 400+INVALID_ARGUMENT+API key → AUTH；数组错误体解包
+  ok  无 key → NO_KEY；超时 → TIMEOUT；主动取消 → CANCELLED
+  ok  R5：503 / UNAVAILABLE → OVERLOADED；429 + quota/exceeded/billing → QUOTA；detail 去 key/链接参数且限 200 字
+  ok  R5-B 回归：sanitizeErrorDetail 不得被裸 key/token/password/client_secret/access_key/Basic 认证绕过
+  ok  R5-B 回归：429 归类用原始文本，额度关键词只在 URL 参数里也归 QUOTA 且 detail 已脱敏
+— .env / 环境变量覆盖 —
+  ok  .env 里的 DEEPSEEK_MODEL / DEEPSEEK_BASE_URL 生效，环境变量优先
+— 路由 —
+  ok  手动：无效 ID → invalid；GPT/Gemini+联网词 → web；其他家+联网词 → webRequested
+  ok  自动：明确联网词直通 openai/web；混合直通 mixed；代码题里的「最新」不误判；research 也派 openai/web
+  ok  R5：联网触发词正反例（新词全覆盖，代码题与本地新闻稿不误伤）
+  ok  R5-B 回归：「消息队列」「动态规划」编程术语不触发联网，原触发词不受影响
+  ok  分类失败 / 类别不认识 → 回退 deepseek 并带 routeError
+— Gemini 签名回灌与 Interactions —
+  ok  extra_content 在 tc 顶层 → 回灌仍在顶层；function 内扩展回 function 内
+  ok  Interactions：step.delta 正文 + completed 注解来源；缺 completed → WEB_UNAVAILABLE
+  ok  R5：Gemini webSearch 非 200 按规则归类并保留 status/detail（429 quota→QUOTA、503→OVERLOADED、不含 key）
+— 工具安全边界 —
+  ok  .env 原路径 / 符号链接 / 硬链接 / .. 拼接都读不到；白名单外拒绝
+  ok  白名单内正常读；200KB 截断仍生效
+  ok  Codex CLI：成功取最后一条 agent_message，stdin 角色顺序正确，半行 JSONL 正确解析
+  ok  Codex CLI：turn.failed 带 401 → AUTH（退出码 0 也判失败）
+  ok  Codex CLI：带 tools → TOOLS_UNSUPPORTED（不发请求）
+  ok  Codex CLI：找不到二进制 → CLI_NOT_FOUND
+  ok  Codex CLI：超时 → TIMEOUT（进程被回收）
+  ok  Codex CLI：getAvailability 登录态 + index.hasKey/getProviderStatus 异步
+  ok  C2：login status 输出「Not logged in」且退出码 0 → 仍判未登录（AUTH）
+  ok  C2：CLI 提前退出 + 大 stdin → EPIPE 被接住，正常结算不崩进程
+  ok  C2：超时按进程组回收，codex 的孙进程一起被杀
+  ok  R5：Codex CLI web 模式传 web_search="live" 并保持 read-only/关 shell；普通模式为 disabled；web 带 tools 仍拒
+— 群聊（阶段①）：成员过滤、@ 解析与队列 —
+  ok  群聊：成员过滤只留 ready、按固定顺序排列并去重；空选拒绝
+  ok  群聊：多个 @ 去重与固定顺序、大小写不敏感、中文紧跟动词、英文后接字母数字不匹配
+  ok  群聊：未知 @ 拒绝发送不触发全员；邮箱 @ 当普通字符；全部/部分无效目标处理
+  ok  群聊：模型回复里的 @ 不触发新调用；上一轮 @ 不影响继续讨论
+— 群聊（阶段①）：历史投影、Kimi 回灌与预算裁剪 —
+  ok  群聊：每家收到正确角色和署名历史，第一轮并行互不可见，尾部自己 assistant 后补 user 提示
+  ok  群聊：首位发言者 system 提示不提“前面的人”，后续发言与继续讨论保留前文衔接提示（R4-A）
+  ok  群聊：Kimi reasoning 仅对 Kimi 回灌，不泄漏给其他模型或快照；缺回灌字段降级为讨论材料
+  ok  群聊：预算裁剪优先裁完整旧轮、保留议题与新发言、本轮超长带截断标记，UI 保留原文；Kimi 回灌整段保留或丢弃
+  ok  群聊：连续 assistant 回灌的 [继续讨论] 分隔计入预算，正文不超配置预算（R3-C 回归）
+  ok  群聊：小预算裁剪优先保留议题、署名前缀不被截坏、截断标记完整（R3-C 回归）
+  ok  群聊：出错/工具调用/失效成员继续队列，中断片段与 notice 不进后续模型历史；不传 tools 并提示本地文件切回单聊
+  ok  R5 群聊：503 OVERLOADED 与 429 QUOTA 失败说明行保留 errorStatus/errorDetail 且脱敏不含 key
+— 群聊（阶段①）：并发防重入、停止取消与 Kimi 60s 滑窗 —
+  ok  群聊：双击仅一轮（预检期即占槽返回 BUSY）；继续仅一轮不自动循环
+  ok  群聊：停止发生在预检期 → 零调用、返回 CANCELLED 并释放槽
+  ok  群聊：停止发生在流中与结算前 → 中止所有在途 signal、拦截迟到流与迟到结算、退栈前保持占用
+  ok  群聊：Kimi 60 秒滑动窗口（单聊计入配额、群聊第 4 次本地限流跳过并继续、过窗恢复）
+— 负责人（阶段②）：计划 JSON 校验、能力与偏好 —
+  ok  负责人：草案 JSON 严格校验（非法 JSON、未知字段、任务数上限、未知/重复/自依赖、环）
+  ok  负责人：config.json 偏好、能力过滤、无合格人选及 localFiles → publicWeb 数据流禁止
+— 负责人（阶段②）：模型默认/回退、手动切换与旧 Flash 分类隔离 —
+FAIL  负责人：GPT CLI 不可用自动回退 DeepSeek Pro（deepseek-v4-pro），运行中仅对 AUTH/CLI_NOT_FOUND 切一次；手动切换不回退；旧 Flash 分类不变
+      Cannot read properties of null (reading 'from')
+  ok  负责人：非法 providerId 不污染 selectedLeaderProvider，缺省起草/派发不被锁死（R3-F 回归）
+— 负责人（阶段②）：派发门槛、并发互斥与拓扑执行 —
+FAIL  负责人：确认前零工人调用、旧版本与重复派发拒绝、派发时 availability 变化拦截
+      Expected values to be strictly equal:
+
+false !== true
+

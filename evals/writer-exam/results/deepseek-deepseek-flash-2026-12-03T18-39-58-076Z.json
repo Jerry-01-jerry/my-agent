@@ -1,0 +1,30 @@
+{
+  "at": "2026-12-03T18:39:58.076Z",
+  "provider": "deepseek",
+  "model": "deepseek-flash",
+  "passed": 0,
+  "total": 1,
+  "tokens": 100861,
+  "spendYuan": 0.2268,
+  "turns": 10,
+  "toolCalls": 12,
+  "compactions": 0,
+  "rows": [
+    {
+      "id": "t14-ppt-skill",
+      "kind": "deck",
+      "pass": false,
+      "detail": "第 1 页要点「质量与花费可追溯（tests.txt:12、cost.txt:3）」有 33 字，超过 20",
+      "loopOk": true,
+      "code": null,
+      "loopDetail": "",
+      "turns": 10,
+      "toolCalls": 12,
+      "tokens": 100861,
+      "spendYuan": 0.226826,
+      "compactions": 0,
+      "durationMs": 20958,
+      "workspace": "/var/folders/rr/2qpzttyx1wx40qq10f3kf_1w0000gn/T/writer-exam-t2XmB8/t14-ppt-skill"
+    }
+  ]
+}

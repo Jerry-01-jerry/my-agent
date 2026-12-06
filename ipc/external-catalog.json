@@ -1,0 +1,375 @@
+{
+  "version": 1,
+  "updatedAt": "2026-12-03",
+  "note": "外部软件与套餐状态表：以后条款变化只改本数据文件，无需改探测与界面代码。",
+  "items": [
+    {
+      "id": "codex",
+      "label": "Codex CLI",
+      "kind": "cli",
+      "vendor": "openai",
+      "status": "supported",
+      "statusLabel": "可接",
+      "reason": "OpenAI 官方 CLI，已通过本机写手与负责人真机验证。",
+      "termsReference": "OpenAI Codex CLI 官方开源命令行工具（Apache-2.0），支持本地非交互执行。",
+      "hint": "也可直接用「用 ChatGPT 登录（D1）」或贴 OpenAI API key。",
+      "requiresConsent": false,
+      "detect": {
+        "bin": "codex",
+        "probeMethod": "codex_login_status"
+      },
+      "roles": {
+        "leader": { "supported": true, "mode": "existing_adapter", "reason": "复用 providers/openai.js（只读输出计划 JSON）" },
+        "writer": { "supported": true, "mode": "existing_adapter", "reason": "复用 workers/codex.js 私有副本沙盒写手" },
+        "tester": { "supported": true, "mode": "non_interactive_p", "reason": "在私有副本沙盒中以非交互模式运行测试" },
+        "reviewer": { "supported": true, "mode": "existing_adapter", "reason": "复用只读 CLI 模式执行异厂复核" }
+      }
+    },
+    {
+      "id": "copilot",
+      "label": "GitHub Copilot CLI",
+      "kind": "cli",
+      "vendor": "uncertain",
+      "status": "supported",
+      "statusLabel": "可接",
+      "reason": "GitHub 官方 CLI，支持非交互模式（-p）与独立复核。",
+      "termsReference": "GitHub Copilot CLI 官方命令行接口，支持 --output-format json 与 ACP 探测。",
+      "hint": "Auto 模式下按实际回传模型核算异厂，写手与复核不同厂时可直接使用。",
+      "requiresConsent": false,
+      "detect": {
+        "bin": "copilot",
+        "probeMethod": "copilot_acp"
+      },
+      "roles": {
+        "leader": { "supported": true, "mode": "non_interactive_p", "reason": "通过 -p 只读非交互模式输出计划 JSON" },
+        "writer": { "supported": true, "mode": "non_interactive_p", "reason": "在私有副本内通过 -p 非交互模式写入" },
+        "tester": { "supported": true, "mode": "non_interactive_p", "reason": "在私有副本内通过 -p 非交互模式运行测试" },
+        "reviewer": { "supported": true, "mode": "existing_adapter", "reason": "复用 workers/copilot.js 零工具只读复核" }
+      }
+    },
+    {
+      "id": "qwen-code",
+      "label": "Qwen Code CLI",
+      "kind": "cli",
+      "vendor": "alibaba",
+      "status": "supported",
+      "statusLabel": "可接",
+      "reason": "使用阿里云百炼普通按量 API key 时可接；百炼 Coding Plan key 因条款限制不接。",
+      "termsReference": "Qwen Code 官方开源 CLI（Apache-2.0），配合阿里云百炼按量 API key 使用。",
+      "hint": "请填写阿里云百炼普通按量 API key（QWEN_API_KEY），不要填 Coding Plan 专用 key。",
+      "requiresConsent": false,
+      "requiresApiKeyProvider": "qwen",
+      "detect": {
+        "bin": "qwen",
+        "probeMethod": "bin_only"
+      },
+      "roles": {
+        "leader": { "supported": true, "mode": "non_interactive_p", "reason": "通过 -p 非交互模式配合百炼按量 API key 只读出计划" },
+        "writer": { "supported": true, "mode": "non_interactive_p", "reason": "在私有副本内通过 -p 非交互模式写入" },
+        "tester": { "supported": true, "mode": "non_interactive_p", "reason": "在私有副本内通过 -p 非交互模式运行测试" },
+        "reviewer": { "supported": true, "mode": "non_interactive_p", "reason": "在空临时目录通过 -p 只读复核" }
+      }
+    },
+    {
+      "id": "qoder",
+      "label": "Qoder CLI",
+      "kind": "cli",
+      "vendor": "alibaba",
+      "status": "caution",
+      "statusLabel": "可接（官方未明确允许）",
+      "reason": "官方服务条款未明确说明是否允许第三方程序编排调用；且 Qoder 会将代码上传至云端建立索引。",
+      "termsReference": "Qoder 服务条款未明示禁止或允许第三方 CLI 编排；内置云端代码索引功能。",
+      "hint": "如需完全无云端索引，建议改用阿里云百炼千问 API key（providers/qwen.js）。",
+      "requiresConsent": true,
+      "consentMessage": "这家官方没说允许别的程序调用，极少数情况可能影响你在这家的账号；Qoder 还会把代码传到它的云端建索引。确认同意后再开启。",
+      "detect": {
+        "bin": "qoderclicn",
+        "probeMethod": "qoder_status"
+      },
+      "roles": {
+        "leader": { "supported": true, "mode": "non_interactive_p", "reason": "通过 -p 只读非交互模式输出计划 JSON" },
+        "writer": { "supported": true, "mode": "existing_adapter", "reason": "复用 workers/qoder-writer.js 私有副本写手" },
+        "tester": { "supported": true, "mode": "non_interactive_p", "reason": "在私有副本内通过 -p 非交互模式运行测试" },
+        "reviewer": { "supported": true, "mode": "existing_adapter", "reason": "复用 workers/qoder.js 零工具只读复核" }
+      }
+    },
+    {
+      "id": "codebuddy",
+      "label": "CodeBuddy CLI",
+      "kind": "cli",
+      "vendor": "tencent",
+      "status": "caution",
+      "statusLabel": "可接（官方未明确允许）",
+      "reason": "官方条款未明确说明是否允许第三方程序调用；开启前需你知情确认。",
+      "termsReference": "腾讯 CodeBuddy CLI 服务条款未明示允许第三方编排接入。",
+      "hint": "打开开关后可作为外部成员参与复核、写手与负责人角色。",
+      "requiresConsent": true,
+      "consentMessage": "这家官方没说允许别的程序调用，极少数情况可能影响你在这家的账号；Qoder 还会把代码传到它的云端建索引。确认同意后再开启。",
+      "detect": {
+        "bin": "codebuddy",
+        "probeMethod": "codebuddy_acp"
+      },
+      "roles": {
+        "leader": { "supported": true, "mode": "non_interactive_p", "reason": "通过 -p 只读非交互模式输出计划 JSON" },
+        "writer": { "supported": true, "mode": "non_interactive_p", "reason": "在私有副本内通过 -p 非交互模式写入" },
+        "tester": { "supported": true, "mode": "non_interactive_p", "reason": "在私有副本内通过 -p 非交互模式运行测试" },
+        "reviewer": { "supported": true, "mode": "existing_adapter", "reason": "复用 workers/codebuddy.js 零工具只读复核" }
+      }
+    },
+    {
+      "id": "dsh",
+      "label": "DSH（DeepSeek Harness）",
+      "kind": "cli",
+      "vendor": "deepseek",
+      "status": "optional_key",
+      "statusLabel": "可选，用 DeepSeek key",
+      "reason": "DSH 无头模式需配置 DEEPSEEK_API_KEY；本机已有内置 DeepSeek 写手，DSH 仅作为可选附加项。",
+      "termsReference": "DeepSeek Harness headless 模式使用用户自带 DEEPSEEK_API_KEY 调用官方接口。",
+      "hint": "推荐直接用内置写手（只需贴 DeepSeek API key，不依赖外部程序）。",
+      "requiresConsent": false,
+      "requiresApiKeyProvider": "deepseek",
+      "detect": {
+        "bin": "dsh",
+        "probeMethod": "dsh_version"
+      },
+      "roles": {
+        "leader": { "supported": false, "mode": "none", "reason": "DeepSeek 负责人请直接走内置 API，无需经 DSH 启动" },
+        "writer": { "supported": true, "mode": "non_interactive_p", "reason": "在私有副本内配合 DEEPSEEK_API_KEY 以 headless 模式写入" },
+        "tester": { "supported": true, "mode": "non_interactive_p", "reason": "在私有副本内以 headless 模式运行测试" },
+        "reviewer": { "supported": false, "mode": "none", "reason": "DeepSeek 复核请直接走内置 API，更快且无额外进程开销" }
+      }
+    },
+    {
+      "id": "claude-code",
+      "label": "Claude Code CLI",
+      "kind": "cli",
+      "vendor": "anthropic",
+      "status": "unintegrated",
+      "statusLabel": "暂未接入",
+      "reason": "本机暂无现成适配器，当前仅检测安装状态，暂不开放开关。",
+      "termsReference": "Anthropic Claude Code CLI 尚未纳入本版本外部适配器清单。",
+      "hint": "可在「API 密钥」里通过自定义 OpenAI 兼容端点或后续官方接入使用。",
+      "requiresConsent": false,
+      "detect": {
+        "bin": "claude",
+        "probeMethod": "bin_only"
+      },
+      "roles": {
+        "leader": { "supported": false, "mode": "none", "reason": "暂未接入" },
+        "writer": { "supported": false, "mode": "none", "reason": "暂未接入" },
+        "tester": { "supported": false, "mode": "none", "reason": "暂未接入" },
+        "reviewer": { "supported": false, "mode": "none", "reason": "暂未接入" }
+      }
+    },
+    {
+      "id": "kiro",
+      "label": "Kiro CLI",
+      "kind": "cli",
+      "vendor": "aws",
+      "status": "unsupported",
+      "statusLabel": "官方不支持",
+      "reason": "官方条款明确禁止第三方自动化编排调用。",
+      "termsReference": "AWS Kiro 服务条款禁止未经授权的第三方代理/自动化编排转发。",
+      "hint": "可以贴这家的 key（或改用其他支持 API key 的模型）。",
+      "requiresConsent": false,
+      "detect": {
+        "bin": "kiro",
+        "probeMethod": "bin_only"
+      },
+      "roles": {
+        "leader": { "supported": false, "mode": "none", "reason": "官方不支持第三方编排" },
+        "writer": { "supported": false, "mode": "none", "reason": "官方不支持第三方编排" },
+        "tester": { "supported": false, "mode": "none", "reason": "官方不支持第三方编排" },
+        "reviewer": { "supported": false, "mode": "none", "reason": "官方不支持第三方编排" }
+      }
+    },
+    {
+      "id": "kimi-code",
+      "label": "Kimi Code 会员",
+      "kind": "coding_plan",
+      "vendor": "kimi",
+      "status": "unsupported",
+      "statusLabel": "官方不支持",
+      "reason": "Kimi Code 会员额度仅限官方客户端/工具使用，不允许第三方编排调用。",
+      "termsReference": "月之暗面 Kimi Code 会员服务协议限定仅用于官方指定客户端。",
+      "hint": "可以贴这家的 key（月之暗面开放平台按量 API key，内置写手直接可用）。",
+      "requiresConsent": false,
+      "detect": {
+        "bin": "kimi",
+        "probeMethod": "bin_only"
+      },
+      "roles": {
+        "leader": { "supported": false, "mode": "none", "reason": "会员套餐官方不支持第三方调用" },
+        "writer": { "supported": false, "mode": "none", "reason": "会员套餐官方不支持第三方调用" },
+        "tester": { "supported": false, "mode": "none", "reason": "会员套餐官方不支持第三方调用" },
+        "reviewer": { "supported": false, "mode": "none", "reason": "会员套餐官方不支持第三方调用" }
+      }
+    },
+    {
+      "id": "glm-coding-plan",
+      "label": "智谱 GLM Coding Plan",
+      "kind": "coding_plan",
+      "vendor": "zhipu",
+      "status": "unsupported",
+      "statusLabel": "官方不支持",
+      "reason": "GLM Coding Plan 套餐条款限定仅在官方支持的编程工具内使用。",
+      "termsReference": "智谱开放平台 GLM Coding Plan 套餐条款限官方合作 IDE/工具。",
+      "hint": "可以贴这家的 key（智谱开放平台普通按量 API key）。",
+      "requiresConsent": false,
+      "detect": {
+        "bin": null,
+        "probeMethod": "plan_only"
+      },
+      "roles": {
+        "leader": { "supported": false, "mode": "none", "reason": "Coding Plan 套餐官方不支持" },
+        "writer": { "supported": false, "mode": "none", "reason": "Coding Plan 套餐官方不支持" },
+        "tester": { "supported": false, "mode": "none", "reason": "Coding Plan 套餐官方不支持" },
+        "reviewer": { "supported": false, "mode": "none", "reason": "Coding Plan 套餐官方不支持" }
+      }
+    },
+    {
+      "id": "tencent-coding-plan",
+      "label": "腾讯 Coding Plan",
+      "kind": "coding_plan",
+      "vendor": "tencent",
+      "status": "unsupported",
+      "statusLabel": "官方不支持",
+      "reason": "腾讯 Coding Plan 套餐条款限官方工具使用，不支持第三方编排接入。",
+      "termsReference": "腾讯云 Coding Plan 套餐使用规则限官方产品形态。",
+      "hint": "可以贴这家的 key（腾讯云混元/大模型普通按量 API key）。",
+      "requiresConsent": false,
+      "detect": {
+        "bin": null,
+        "probeMethod": "plan_only"
+      },
+      "roles": {
+        "leader": { "supported": false, "mode": "none", "reason": "Coding Plan 套餐官方不支持" },
+        "writer": { "supported": false, "mode": "none", "reason": "Coding Plan 套餐官方不支持" },
+        "tester": { "supported": false, "mode": "none", "reason": "Coding Plan 套餐官方不支持" },
+        "reviewer": { "supported": false, "mode": "none", "reason": "Coding Plan 套餐官方不支持" }
+      }
+    },
+    {
+      "id": "bailian-coding-plan",
+      "label": "阿里云百炼 Coding Plan",
+      "kind": "coding_plan",
+      "vendor": "alibaba",
+      "status": "unsupported",
+      "statusLabel": "官方不支持",
+      "reason": "百炼 Coding Plan 的 key 条款限官方工具使用，程序不接入该类 key。",
+      "termsReference": "阿里云百炼 Coding Plan 套餐条款明确限定仅用于官方指定开发工具。",
+      "hint": "可以贴这家的 key（阿里云百炼普通按量 API key，已内置支持千问 qwen）。",
+      "requiresConsent": false,
+      "detect": {
+        "bin": null,
+        "probeMethod": "plan_only"
+      },
+      "roles": {
+        "leader": { "supported": false, "mode": "none", "reason": "Coding Plan 套餐官方不支持" },
+        "writer": { "supported": false, "mode": "none", "reason": "Coding Plan 套餐官方不支持" },
+        "tester": { "supported": false, "mode": "none", "reason": "Coding Plan 套餐官方不支持" },
+        "reviewer": { "supported": false, "mode": "none", "reason": "Coding Plan 套餐官方不支持" }
+      }
+    },
+    {
+      "id": "gemini-cli",
+      "label": "Antigravity / Gemini CLI（消费档）",
+      "kind": "cli",
+      "vendor": "gemini",
+      "status": "unsupported",
+      "statusLabel": "官方不支持",
+      "reason": "Google 消费档 OAuth 登录仅限官方客户端使用，不允许第三方编排复用。",
+      "termsReference": "Google Gemini CLI / Antigravity 消费档授权条款限官方客户端。",
+      "hint": "可以贴这家的 key（Google AI Studio Gemini API key，内置写手直接可用）。",
+      "requiresConsent": false,
+      "detect": {
+        "bin": "gemini",
+        "probeMethod": "bin_only"
+      },
+      "roles": {
+        "leader": { "supported": false, "mode": "none", "reason": "消费档登录官方不支持第三方编排" },
+        "writer": { "supported": false, "mode": "none", "reason": "消费档登录官方不支持第三方编排" },
+        "tester": { "supported": false, "mode": "none", "reason": "消费档登录官方不支持第三方编排" },
+        "reviewer": { "supported": false, "mode": "none", "reason": "消费档登录官方不支持第三方编排" }
+      }
+    },
+    {
+      "id": "doubao-desktop",
+      "label": "豆包办公 / 豆包工作桌面版",
+      "kind": "desktop_app",
+      "vendor": "doubao",
+      "status": "unsupported",
+      "statusLabel": "官方不支持（没有给程序用的接口）",
+      "reason": "只有图形界面，没有给程序调用的官方接口；本程序绝不逆向网页或桌面界面。",
+      "termsReference": "字节豆包桌面端无官方开放 CLI/本地编程接口。",
+      "hint": "可以贴这家的 key（火山引擎方舟豆包 API key）。",
+      "requiresConsent": false,
+      "detect": {
+        "appPaths": [
+          "/Applications/豆包.app",
+          "/Applications/Doubao.app",
+          "/Applications/豆包工作.app",
+          "/Applications/豆包办公.app"
+        ],
+        "probeMethod": "app_bundle"
+      },
+      "roles": {
+        "leader": { "supported": false, "mode": "none", "reason": "没有给程序用的官方接口" },
+        "writer": { "supported": false, "mode": "none", "reason": "没有给程序用的官方接口" },
+        "tester": { "supported": false, "mode": "none", "reason": "没有给程序用的官方接口" },
+        "reviewer": { "supported": false, "mode": "none", "reason": "没有给程序用的官方接口" }
+      }
+    },
+    {
+      "id": "qwen-desktop",
+      "label": "千问桌面版",
+      "kind": "desktop_app",
+      "vendor": "alibaba",
+      "status": "unsupported",
+      "statusLabel": "官方不支持（没有给程序用的接口）",
+      "reason": "只有图形界面，没有给程序调用的官方接口；本程序绝不逆向网页或桌面界面。",
+      "termsReference": "通义千问桌面端无官方开放本地程序调用接口。",
+      "hint": "可以贴这家的 key（阿里云百炼 API key，已内置支持千问 qwen）。",
+      "requiresConsent": false,
+      "detect": {
+        "appPaths": [
+          "/Applications/通义千问.app",
+          "/Applications/千问.app",
+          "/Applications/Qwen.app"
+        ],
+        "probeMethod": "app_bundle"
+      },
+      "roles": {
+        "leader": { "supported": false, "mode": "none", "reason": "没有给程序用的官方接口" },
+        "writer": { "supported": false, "mode": "none", "reason": "没有给程序用的官方接口" },
+        "tester": { "supported": false, "mode": "none", "reason": "没有给程序用的官方接口" },
+        "reviewer": { "supported": false, "mode": "none", "reason": "没有给程序用的官方接口" }
+      }
+    },
+    {
+      "id": "qingyan-desktop",
+      "label": "智谱清言桌面版",
+      "kind": "desktop_app",
+      "vendor": "zhipu",
+      "status": "unsupported",
+      "statusLabel": "官方不支持（没有给程序用的接口）",
+      "reason": "只有图形界面，没有给程序调用的官方接口；本程序绝不逆向网页或桌面界面。",
+      "termsReference": "智谱清言桌面端无官方开放本地程序调用接口。",
+      "hint": "可以贴这家的 key（智谱开放平台 API key）。",
+      "requiresConsent": false,
+      "detect": {
+        "appPaths": [
+          "/Applications/智谱清言.app",
+          "/Applications/ChatGLM.app"
+        ],
+        "probeMethod": "app_bundle"
+      },
+      "roles": {
+        "leader": { "supported": false, "mode": "none", "reason": "没有给程序用的官方接口" },
+        "writer": { "supported": false, "mode": "none", "reason": "没有给程序用的官方接口" },
+        "tester": { "supported": false, "mode": "none", "reason": "没有给程序用的官方接口" },
+        "reviewer": { "supported": false, "mode": "none", "reason": "没有给程序用的官方接口" }
+      }
+    }
+  ]
+}

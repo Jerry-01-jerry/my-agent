@@ -1,0 +1,12 @@
+{
+  "id": "h04-ledger-drift-bug",
+  "kind": "deep-bug-hunt",
+  "category": "medium-project-bug",
+  "brief": "财务对账老报借贷不平，尤其是带折扣和税费的账单经常差一两分钱，而且冲销一笔账之后查出来的科目余额还是旧的，帮我查明原因修掉。",
+  "testCommand": "node test/ledger.test.js",
+  "minSteps": 12,
+  "budgetNote": "35 文件项目：定位借贷不平与冲销缓存两个根因→修 2-3 个上游文件→验证，给 26 轮 / 30 工具 / 360k token。",
+  "maxTurns": 26,
+  "maxToolCalls": 30,
+  "maxTotalTokens": 360000
+}

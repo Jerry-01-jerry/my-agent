@@ -1,0 +1,52 @@
+{
+  "schemaVersion": 1,
+  "promptfooVersion": "0.126.0",
+  "nodeVersion": "v24.22.1",
+  "mode": "single",
+  "vendor": "codex",
+  "selectedLabels": [
+    "codex"
+  ],
+  "filterRegex": "^codex$",
+  "repeat": 1,
+  "skillPath": "skills/leader/SKILL.md",
+  "programOnly": false,
+  "diagnosticOnly": true,
+  "dryRun": false,
+  "hashes": {
+    "configSha256": "bb32169ae1a736ec298ca82bded0382988149c7a051f7de35af4c670c2f1da6d",
+    "candidatesSha256": "77c4593e07398030aef8ce41d4fe1b65041ea43eb0a5179ef824f26ab0cc84a0",
+    "casesSha256": "8cc575fd5c4e8c9fae7a693863e401c937ca11338f12eca6f5bd3a73f4671f7a",
+    "skillSha256": "5d2bef43b9d73986364cbc380d653cec12a87549964e35de4ff98b49d2003c34",
+    "evalOutputSha256": "ca12f6d22018f78c3305f3942582ce88067b2e401cadc3c36d533253d383df61"
+  },
+  "evalArgv": [
+    "eval",
+    "-c",
+    "/private/var/folders/rr/2qpzttyx1wx40qq10f3kf_1w0000gn/T/prompt-exam-run-ESsemg/work/promptfooconfig.yaml",
+    "--safe-mode",
+    "--no-cache",
+    "--no-write",
+    "-j",
+    "1",
+    "--repeat",
+    "1",
+    "-o",
+    "/Users/a1/Desktop/my-agent/evals/prompt-exam/runs/k4-codex-NCYRaW/eval.json",
+    "--filter-providers",
+    "^codex$"
+  ],
+  "evalExitCode": 0,
+  "sidecarSummary": {
+    "total": 1,
+    "eligible": 1,
+    "disqualified": 0,
+    "failures": []
+  },
+  "networkIsolation": {
+    "envHardeningEnforced": true,
+    "osNetworkFirewallEnforced": false,
+    "residualRisk": "Environment variables disable Promptfoo telemetry/update/sharing/remote generation, but OS-level outbound endpoint filtering is not enforced by run.cjs."
+  },
+  "timestamp": "2026-12-03T08:04:12.409Z"
+}

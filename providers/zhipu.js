@@ -36,17 +36,20 @@ const DEFAULT_TIMEOUT_MS = 60 * 1000;
 
 // 仅列出 docs.bigmodel.cn/cn/guide/start/pricing.md「文本模型」页确认存在的文本模型，明确标注免费/付费。
 const ZHIPU_MODELS = Object.freeze([
-  Object.freeze({ id: 'glm-4.7-flash', free: true, priceLabel: '免费', context: '200K', vendor: 'zhipu', vendorLabel: '智谱' }),
-  Object.freeze({ id: 'glm-4-flash-250414', free: true, priceLabel: '免费', context: '128K', vendor: 'zhipu', vendorLabel: '智谱' }),
-  Object.freeze({ id: 'glm-z1-flash', free: true, priceLabel: '免费', context: '128K', vendor: 'zhipu', vendorLabel: '智谱' }),
-  Object.freeze({ id: 'glm-4.7-flashx', free: false, priceLabel: '付费 0.5/3元', context: '200K', vendor: 'zhipu', vendorLabel: '智谱' }),
-  Object.freeze({ id: 'glm-4.5-air', free: false, priceLabel: '付费 0.8/2-6元', context: '128K', vendor: 'zhipu', vendorLabel: '智谱' }),
-  Object.freeze({ id: 'glm-4.7', free: false, priceLabel: '付费 2-4/8-16元', context: '200K', vendor: 'zhipu', vendorLabel: '智谱' }),
-  Object.freeze({ id: 'glm-5', free: false, priceLabel: '付费 4-6/18-22元', context: '按量', vendor: 'zhipu', vendorLabel: '智谱' }),
-  Object.freeze({ id: 'glm-5.3', free: false, priceLabel: '付费 8/28元', context: '1M', vendor: 'zhipu', vendorLabel: '智谱' }),
+  Object.freeze({ id: 'glm-4.7-flash', free: true, priceLabel: '免费', context: '200K', contextWindow: 200000, vendor: 'zhipu', vendorLabel: '智谱' }),
+  Object.freeze({ id: 'glm-4-flash-250414', free: true, priceLabel: '免费', context: '128K', contextWindow: 131072, vendor: 'zhipu', vendorLabel: '智谱' }),
+  Object.freeze({ id: 'glm-z1-flash', free: true, priceLabel: '免费', context: '128K', contextWindow: 131072, vendor: 'zhipu', vendorLabel: '智谱' }),
+  Object.freeze({ id: 'glm-4.7-flashx', free: false, priceLabel: '付费 0.5/3元', context: '200K', contextWindow: 200000, vendor: 'zhipu', vendorLabel: '智谱' }),
+  Object.freeze({ id: 'glm-4.5-air', free: false, priceLabel: '付费 0.8/2-6元', context: '128K', contextWindow: 131072, vendor: 'zhipu', vendorLabel: '智谱' }),
+  Object.freeze({ id: 'glm-4.7', free: false, priceLabel: '付费 2-4/8-16元', context: '200K', contextWindow: 200000, vendor: 'zhipu', vendorLabel: '智谱' }),
+  Object.freeze({ id: 'glm-5', free: false, priceLabel: '付费 4-6/18-22元', context: '按量', contextWindow: 200000, vendor: 'zhipu', vendorLabel: '智谱' }),
+  Object.freeze({ id: 'glm-5.3', free: false, priceLabel: '付费 8/28元', context: '1M', contextWindow: 1000000, vendor: 'zhipu', vendorLabel: '智谱' }),
 ]);
 
 const ZHIPU_MODEL_MAP = new Map(ZHIPU_MODELS.map((m) => [m.id, m]));
+const MODEL_CONTEXT_WINDOWS = Object.freeze(
+  Object.fromEntries(ZHIPU_MODELS.map((m) => [m.id, m.contextWindow]))
+);
 
 // 官方错误码分组（https://docs.bigmodel.cn/cn/api/api-code.md）
 const AUTH_BIZ_CODES = new Set(['1000', '1001', '1003', '1005', '1220']);
@@ -553,6 +556,376 @@ function createZhipuReviewer({
 
 const defaultInstance = createZhipuReviewer();
 
+// 智谱 GLM 工具调用通道（K-AW 内置写手专用）：
+// 保留纯文本复核 defaultInstance（严禁工具调用，旧期望不改）；本通道仅用于内置写手/测试员。
+// 安全红线同纯文本复核：不读 .env、仅官方主机白名单（或显式注入 fetchFn 测试桩）、
+// redirect:'error' 且拒收 3xx、并发=1 串行队列、全量密钥脱敏、严格回显模型名（绝不回填请求参数）。
+function sanitizeToolMessages(messages) {
+  const out = [];
+  for (const m of Array.isArray(messages) ? messages : []) {
+    if (!m || typeof m !== 'object') continue;
+    const role = ['system', 'user', 'assistant', 'tool'].includes(m.role) ? m.role : 'user';
+    const msg = { role };
+    if (typeof m.content === 'string') msg.content = m.content;
+    else if (m.content === null) msg.content = null;
+    else msg.content = '';
+    if (role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length > 0) {
+      msg.tool_calls = m.tool_calls;
+    }
+    if (role === 'assistant' && typeof m.reasoning_content === 'string' && m.reasoning_content) {
+      msg.reasoning_content = m.reasoning_content;
+    }
+    if (role === 'tool' && typeof m.tool_call_id === 'string' && m.tool_call_id) {
+      msg.tool_call_id = m.tool_call_id;
+    }
+    out.push(msg);
+  }
+  return out;
+}
+
+function normalizeZhipuToolCalls(rawCalls) {
+  if (!Array.isArray(rawCalls) || rawCalls.length === 0) return { ok: true, toolCalls: null };
+  const clean = [];
+  for (const tc of rawCalls) {
+    if (!tc || typeof tc !== 'object') {
+      return { ok: false, detail: '智谱返回的 tool_calls 元素格式非法。' };
+    }
+    const id = typeof tc.id === 'string' ? tc.id.trim() : '';
+    const fn = tc.function && typeof tc.function === 'object' ? tc.function : null;
+    const name = fn && typeof fn.name === 'string' ? fn.name.trim() : '';
+    if (!id || !name) {
+      return { ok: false, detail: '智谱返回的 tool_call 缺少 id 或工具名。' };
+    }
+    let argsStr = '';
+    if (typeof fn.arguments === 'string') {
+      argsStr = fn.arguments;
+    } else if (fn.arguments && typeof fn.arguments === 'object') {
+      argsStr = JSON.stringify(fn.arguments);
+    }
+    if (argsStr !== '') {
+      try {
+        const parsed = JSON.parse(argsStr);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          return { ok: false, detail: '智谱返回的 tool_call 参数不是 JSON 对象。' };
+        }
+      } catch (_) {
+        return { ok: false, detail: '智谱返回的 tool_call 参数 JSON 不完整。' };
+      }
+    }
+    clean.push({ id, type: 'function', function: { name, arguments: argsStr } });
+  }
+  return { ok: true, toolCalls: clean };
+}
+
+function replayAssistant(message, meta) {
+  if (meta && meta.reasoning) {
+    return { ...message, reasoning_content: meta.reasoning };
+  }
+  return message;
+}
+
+function createZhipuToolChat({
+  fetchFn = fetch,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  getConfiguredModel = () => DEFAULT_MODEL,
+} = {}) {
+  let queueTail = Promise.resolve();
+
+  async function runSerialized(signal, fn) {
+    if (signal && signal.aborted) {
+      return { ok: false, error: ErrorCode.CANCELLED, status: 0, detail: '请求已取消' };
+    }
+    const prev = queueTail;
+    let releaseSelf;
+    const selfDone = new Promise((resolve) => {
+      releaseSelf = resolve;
+    });
+    queueTail = prev.then(() => selfDone, () => selfDone);
+
+    if (signal) {
+      let abortedWhileWaiting = false;
+      await new Promise((resolve) => {
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          try { signal.removeEventListener('abort', onAbort); } catch (_) {}
+          resolve();
+        };
+        const onAbort = () => {
+          abortedWhileWaiting = true;
+          done();
+        };
+        if (signal.aborted) {
+          abortedWhileWaiting = true;
+          done();
+          return;
+        }
+        signal.addEventListener('abort', onAbort, { once: true });
+        prev.then(done, done);
+      });
+      if (abortedWhileWaiting || signal.aborted) {
+        releaseSelf();
+        return { ok: false, error: ErrorCode.CANCELLED, status: 0, detail: '请求已取消' };
+      }
+    } else {
+      await prev.catch(() => {});
+    }
+
+    try {
+      return await fn();
+    } finally {
+      releaseSelf();
+    }
+  }
+
+  async function executeToolRequest(messages, options = {}) {
+    const signal = options.signal || null;
+    if (signal && signal.aborted) {
+      return { ok: false, error: ErrorCode.CANCELLED, status: 0, detail: '请求已取消' };
+    }
+    const configured = typeof getConfiguredModel === 'function' ? getConfiguredModel() : DEFAULT_MODEL;
+    const cfg = getProjectConfig(options.hostConfig, configured);
+    if (!cfg.key) {
+      return { ok: false, error: ErrorCode.NO_KEY, status: 0, detail: '未配置 ZHIPU_API_KEY。' };
+    }
+    const requestedModel =
+      typeof options.model === 'string' && options.model.trim()
+        ? options.model.trim()
+        : cfg.model || DEFAULT_MODEL;
+    if (!isAllowedZhipuModel(requestedModel)) {
+      return {
+        ok: false,
+        error: 'INVALID_MODEL',
+        status: 0,
+        detail: `智谱模型不受支持：${requestedModel || '(空)'}`,
+      };
+    }
+    const urlCheck = isAllowedZhipuUrl(options.baseUrl || cfg.url);
+    if (!urlCheck.ok) {
+      return { ok: false, error: urlCheck.error, status: 0, detail: urlCheck.detail };
+    }
+
+    const payload = {
+      model: requestedModel,
+      messages: sanitizeToolMessages(messages),
+      stream: false,
+    };
+    if (Array.isArray(options.tools) && options.tools.length > 0) {
+      payload.tools = options.tools;
+      payload.tool_choice = options.toolChoice !== undefined ? options.toolChoice : 'auto';
+    }
+    if (typeof options.maxTokens === 'number' && Number.isFinite(options.maxTokens) && options.maxTokens > 0) {
+      payload.max_tokens = Math.floor(options.maxTokens);
+    }
+
+    const effectiveTimeout =
+      typeof options.timeoutMs === 'number' && options.timeoutMs > 0 ? options.timeoutMs : timeoutMs;
+    const controller = new AbortController();
+    let timedOut = false;
+    const onAbort = () => controller.abort();
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, effectiveTimeout);
+
+    const hadGlobalObserver = Boolean(getQuotaObserver());
+    const startedAt = notifyInferenceStart({ providerId: ID, channel: ID });
+    let outcome = null;
+    const fetchImpl = typeof options.fetchFn === 'function' ? options.fetchFn : fetchFn;
+
+    try {
+      const res = await fetchImpl(urlCheck.url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Authorization: 'Bearer ' + cfg.key,
+        },
+        body: JSON.stringify(payload),
+        redirect: 'error',
+        signal: controller.signal,
+      });
+
+      if (!res) {
+        outcome = { ok: false, error: ErrorCode.NETWORK, status: 0, detail: '智谱接口无响应。' };
+        return outcome;
+      }
+      if (res.redirected === true || res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) {
+        outcome = {
+          ok: false,
+          error: 'REDIRECT_BLOCKED',
+          status: typeof res.status === 'number' ? res.status : 0,
+          detail: '智谱接口拒绝重定向响应。',
+        };
+        return outcome;
+      }
+
+      const rawText = typeof res.text === 'function' ? await res.text().catch(() => '') : '';
+      let json = null;
+      if (rawText && !rawText.trim().startsWith('<')) {
+        try { json = JSON.parse(rawText); } catch (_) { json = null; }
+      }
+
+      if (!res.ok) {
+        if (
+          res.status === 400 &&
+          /(?:tool_calls?|tools?|function[_ ]?call(?:ing)?)\s+(?:is\s+|are\s+)?(?:not\s+supported|unsupported)|does\s+not\s+support\s+(?:tools?|function[_ ]?call(?:ing)?)|不支持\s*(?:工具调用|函数调用|tools?)/i.test(rawText)
+        ) {
+          outcome = {
+            ok: false,
+            error: ErrorCode.TOOLS_UNSUPPORTED,
+            status: res.status,
+            detail: redactZhipuSecret(rawText || '该智谱模型不支持工具调用。', cfg.key),
+            quotaRecorded: hadGlobalObserver,
+          };
+          return outcome;
+        }
+        const cls = classifyZhipuError(res.status, json, rawText, cfg.key);
+        const ra = parseRetryAfterHeader(res.headers);
+        outcome = {
+          ok: false,
+          error: cls.error,
+          status: res.status,
+          ...(cls.bizCode ? { bizCode: cls.bizCode } : {}),
+          detail: cls.detail,
+          ...(ra ? { retryAfterMs: ra.retryAfterMs, resetAtMs: ra.resetAtMs } : {}),
+          quotaRecorded: hadGlobalObserver,
+        };
+        return outcome;
+      }
+
+      if (!json || typeof json !== 'object' || !Array.isArray(json.choices) || json.choices.length === 0) {
+        outcome = {
+          ok: false,
+          error: ErrorCode.BAD_RESPONSE,
+          status: res.status,
+          detail: '智谱返回格式异常（缺少 choices）。',
+        };
+        return outcome;
+      }
+
+      const choice = json.choices[0] || {};
+      const msg = choice.message && typeof choice.message === 'object' ? choice.message : {};
+      const normCalls = normalizeZhipuToolCalls(msg.tool_calls);
+      if (!normCalls.ok) {
+        outcome = {
+          ok: false,
+          error: ErrorCode.BAD_RESPONSE,
+          status: res.status,
+          detail: normCalls.detail,
+        };
+        return outcome;
+      }
+
+      const content = typeof msg.content === 'string' ? msg.content : '';
+      if (!normCalls.toolCalls && !content.trim()) {
+        outcome = {
+          ok: false,
+          error: ErrorCode.BAD_RESPONSE,
+          status: res.status,
+          detail: '智谱返回内容与工具调用均为空。',
+        };
+        return outcome;
+      }
+
+      const echoedModel = typeof json.model === 'string' && json.model.trim() ? json.model.trim() : null;
+      const actualVendor = resolveZhipuVendor(echoedModel || '', requestedModel);
+      const u = json.usage && typeof json.usage === 'object' ? json.usage : {};
+      const inputTokens = Number(u.prompt_tokens || u.input_tokens) || 0;
+      const outputTokens = Number(u.completion_tokens || u.output_tokens) || 0;
+      const reasoning = typeof msg.reasoning_content === 'string' && msg.reasoning_content ? msg.reasoning_content : null;
+
+      const assistantMessage = normCalls.toolCalls
+        ? { role: 'assistant', content: content || null, tool_calls: normCalls.toolCalls }
+        : { role: 'assistant', content };
+
+      outcome = {
+        ok: true,
+        message: assistantMessage,
+        ...(reasoning ? { meta: { reasoning } } : {}),
+        usage: {
+          inputTokens,
+          outputTokens,
+          totalTokens: Number(u.total_tokens) || (inputTokens + outputTokens),
+        },
+        actualModel: echoedModel || requestedModel,
+        observedModel: echoedModel,
+        actualVendor,
+        quotaRecorded: hadGlobalObserver,
+      };
+      return outcome;
+    } catch (err) {
+      if (signal && signal.aborted) {
+        outcome = { ok: false, error: ErrorCode.CANCELLED, status: 0, detail: '请求已取消' };
+        return outcome;
+      }
+      if (timedOut || controller.signal.aborted) {
+        outcome = {
+          ok: false,
+          error: ErrorCode.TIMEOUT,
+          status: 0,
+          detail: `智谱请求超时（${Math.round(effectiveTimeout / 1000)}s）`,
+        };
+        return outcome;
+      }
+      const errMsg = `${(err && err.message) || ''} ${(err && err.cause && err.cause.message) || ''}`.trim();
+      if (/redirect/i.test(errMsg)) {
+        outcome = { ok: false, error: 'REDIRECT_BLOCKED', status: 0, detail: '智谱接口拒绝重定向。' };
+        return outcome;
+      }
+      outcome = {
+        ok: false,
+        error: ErrorCode.NETWORK,
+        status: 0,
+        detail: redactZhipuSecret(errMsg || '智谱接口连接失败', cfg.key),
+      };
+      return outcome;
+    } finally {
+      clearTimeout(timer);
+      if (signal) {
+        try { signal.removeEventListener('abort', onAbort); } catch (_) {}
+      }
+      notifyInferenceEnd({
+        providerId: ID,
+        channel: ID,
+        ok: Boolean(outcome && outcome.ok),
+        errorCode: outcome && !outcome.ok ? outcome.error : null,
+        status: outcome && typeof outcome.status === 'number' ? outcome.status : 0,
+        detail: outcome && !outcome.ok ? outcome.detail || '' : '',
+        retryAfterMs: outcome && typeof outcome.retryAfterMs === 'number' ? outcome.retryAfterMs : null,
+        resetAtMs: outcome && typeof outcome.resetAtMs === 'number' ? outcome.resetAtMs : null,
+        startedAt,
+      });
+    }
+  }
+
+  async function projectToolChat(messages, options = {}) {
+    return runSerialized(options.signal || null, () => executeToolRequest(messages, options));
+  }
+
+  return {
+    id: ID,
+    label: LABEL,
+    family: DEFAULT_FAMILY,
+    DEFAULT_MODEL,
+    MODEL_CONTEXT_WINDOWS,
+    defaultModel: DEFAULT_MODEL,
+    authKind: 'apiKey',
+    keyEnv: KEY_ENV,
+    modelEnv: MODEL_ENV,
+    supportsToolCalls: true,
+    getProjectConfig,
+    getProjectAvailability,
+    projectChat: projectToolChat,
+    chat: projectToolChat,
+    replayAssistant,
+  };
+}
+
+const defaultToolChat = createZhipuToolChat();
+
 module.exports = {
   ID,
   LABEL,
@@ -565,10 +938,12 @@ module.exports = {
   DEFAULT_FAMILY,
   DEFAULT_TIMEOUT_MS,
   ZHIPU_MODELS,
+  MODEL_CONTEXT_WINDOWS,
   AUTH_BIZ_CODES,
   QUOTA_BIZ_CODES,
   RATE_LIMIT_BIZ_CODES,
   OVERLOADED_BIZ_CODES,
+  supportsWriterToolCalls: true,
   isAllowedZhipuModel,
   getZhipuModelMeta,
   isAllowedZhipuUrl,
@@ -578,5 +953,9 @@ module.exports = {
   getProjectConfig,
   getProjectAvailability,
   createZhipuReviewer,
+  createZhipuToolChat,
+  projectToolChat: defaultToolChat.projectChat,
+  replayAssistant,
   defaultInstance,
+  defaultToolChat,
 };

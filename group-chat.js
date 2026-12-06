@@ -25,7 +25,7 @@ const SIGNATURE_RE = /^\[[^\]]+\] /;
 const FAILURE_REASON_TEXT = {
   RATE_LIMIT: '限流',
   QUOTA: '额度不足',
-  OVERLOADED: '繁忙，稍后再试（可在 .env 换模型）',
+  OVERLOADED: '繁忙，稍后再试',
   TIMEOUT: '超时',
   NO_KEY: '未配置 key',
   AUTH: 'key 无效',
@@ -738,6 +738,8 @@ function toPublicMessage(msg) {
     text: msg.text,
     status: msg.status,
   };
+  if (typeof msg.displayText === 'string') out.displayText = msg.displayText;
+  if (msg.attachments) out.attachments = msg.attachments;
   if (msg.errorCode) out.errorCode = msg.errorCode;
   if (typeof msg.errorStatus === 'number' && msg.errorStatus > 0) out.errorStatus = msg.errorStatus;
   if (typeof msg.errorDetail === 'string' && msg.errorDetail) out.errorDetail = msg.errorDetail;
@@ -750,6 +752,7 @@ function toPublicMessage(msg) {
 
 function createGroupChat(deps = {}) {
   const getProvider = deps.getProvider;
+  const callChat = deps.callChat || (({ prov, messages, options }) => prov.chat(messages, options));
   const getProviderStatus = deps.getProviderStatus;
   const availabilityOf = deps.availabilityOf;
   const quotaService = deps.quotaService || null;
@@ -828,6 +831,9 @@ function createGroupChat(deps = {}) {
       ...(typeof fields.errorStatus === 'number' && fields.errorStatus > 0 ? { errorStatus: fields.errorStatus } : {}),
       ...(fields.errorDetail ? { errorDetail: sanitizeErrorDetail(fields.errorDetail) } : {}),
       ...(fields.sources ? { sources: fields.sources } : {}),
+      ...(typeof fields.displayText === 'string' ? { displayText: fields.displayText } : {}),
+      ...(fields.attachments?.length ? { attachments: fields.attachments } : {}),
+      ...(fields.images?.length ? { images: fields.images } : {}),
       ...(fields.planId !== undefined ? { planId: fields.planId } : {}),
       ...(fields.taskId !== undefined ? { taskId: fields.taskId } : {}),
       ...(fields.attempt !== undefined ? { attempt: fields.attempt } : {}),
@@ -874,7 +880,13 @@ function createGroupChat(deps = {}) {
     return {
       sessionId,
       seq: msgSeq,
-      messages: messages.map(toPublicMessage),
+      messages: messages.map(message => {
+        const original = activeRun?.retryOriginal;
+        const entry = original?.id === message.id && message.status !== 'complete' ? original : message;
+        const publicEntry = toPublicMessage(entry);
+        if (entry.images) publicEntry.images = entry.images;
+        return publicEntry;
+      }),
       summary: summary ? { ...summary } : null,
       lastTopic,
       completedRounds,
@@ -1120,25 +1132,29 @@ function createGroupChat(deps = {}) {
 
   // 建气泡 + 从主进程存储重建该成员的历史（同轮 streaming 一律不进历史）。
   function openMemberMessage(run, providerId, flags) {
-    const msg = addMessage({
+    const msg = run.retryReply || addMessage({
       runId: run.runId,
       kind: 'reply',
       authorId: providerId,
       text: '',
       status: 'streaming',
     });
+    if (run.retryReply) {
+      run.retryOriginal = { ...msg };
+      Object.assign(msg, { runId: run.runId, text: '', status: 'streaming', sources: undefined });
+    }
     if (!run.parallel) {
       run.currentProviderId = providerId;
       run.currentMessageId = msg.id;
     }
-    emit({ type: 'message-add', runId: run.runId, message: toPublicMessage(msg) });
+    emit({ type: run.retryReply ? 'message-update' : 'message-add', runId: run.runId, message: toPublicMessage(msg) });
 
     const built = buildGroupMessagesWithMeta({
       targetId: providerId,
-      messages,
-      currentRunId: run.runId,
-      isContinue: run.kind === 'continue',
-      lastTopic: lastTopic || '',
+      messages: run.retryReply ? messages.filter(entry => entry.seq < msg.seq) : messages,
+      currentRunId: run.retryOriginal?.runId || run.runId,
+      isContinue: run.kind === 'continue' || Boolean(run.retryReply && !run.originalTurn),
+      lastTopic: run.originalTopic?.text || lastTopic || '',
       privateReplayMap,
       labels,
       historyBudget,
@@ -1165,6 +1181,12 @@ function createGroupChat(deps = {}) {
     const chatOptions = {
       mode: 'chat',
       signal: run.controller.signal,
+      ...(run.images?.length ? { images: run.images } : {}),
+      onReasoning: delta => {
+        if (delta && isRunActive(run) && msg.status === 'streaming') {
+          emit({ type: 'chunk', runId: run.runId, messageId: msg.id, authorId: providerId, text: delta, reasoning: true });
+        }
+      },
       onDelta: (delta) => {
         // 检查点 3：停止时该消息已被置为 cancelled，迟到流一律丢弃
         if (!delta || !isRunActive(run) || msg.status !== 'streaming') {
@@ -1191,7 +1213,7 @@ function createGroupChat(deps = {}) {
 
     let res;
     try {
-      res = await withCodexGate(providerId, () => prov.chat(modelMessages, chatOptions));
+      res = await withCodexGate(providerId, () => callChat({ providerId, prov, messages: modelMessages, options: chatOptions }));
     } catch (err) {
       res = { ok: false, error: ErrorCode.HTTP, detail: String((err && err.message) || err) };
     } finally {
@@ -1273,7 +1295,14 @@ function createGroupChat(deps = {}) {
 
   function finishRun(run) {
     const wasCancelled = run.cancelled;
-    if (!wasCancelled) {
+    if (run.retryReply && run.retryOriginal) {
+      const reply = run.retryReply;
+      if (reply.status !== 'complete') Object.assign(reply, run.retryOriginal, {
+        errorCode: run.retryOriginal.errorCode, errorStatus: run.retryOriginal.errorStatus, errorDetail: run.retryOriginal.errorDetail,
+      });
+      else reply.runId = run.retryOriginal.runId;
+      emit({ type: 'message-update', runId: run.runId, message: toPublicMessage(reply) });
+    } else if (!wasCancelled) {
       completedRounds++;
     }
     run.currentProviderId = null;
@@ -1368,18 +1397,24 @@ function createGroupChat(deps = {}) {
     if (!payload || typeof payload !== 'object') {
       return { ok: false, error: 'INVALID_INPUT', detail: '请求参数格式不正确。' };
     }
-    const text = typeof payload.text === 'string' ? payload.text.trim() : '';
+    const retryReply = payload.retryId && messages.find(msg =>
+      msg.id === payload.retryId && msg.kind === 'reply' && msg.status === 'complete' && !msg.planId);
+    if (payload.retryId && !retryReply) return { ok: false, error: 'CHAT_REPLY_NOT_FOUND', detail: '这条回复已无法重试。' };
+    const originalTopic = retryReply && messages.findLast(msg => msg.kind === 'user' && msg.seq < retryReply.seq);
+    if (retryReply && !originalTopic) return { ok: false, error: 'CHAT_REPLY_NOT_FOUND', detail: '找不到原消息。' };
+    const originalTurn = originalTopic && originalTopic.runId === retryReply.runId;
+    const text = originalTopic?.text || (typeof payload.text === 'string' ? payload.text.trim() : '');
     if (!text) {
       return { ok: false, error: 'EMPTY_TEXT', detail: '请输入要发送的内容。' };
     }
-    const memberIds = Array.isArray(payload.memberIds) ? payload.memberIds : [];
+    const memberIds = retryReply ? [retryReply.authorId] : Array.isArray(payload.memberIds) ? payload.memberIds : [];
     const selectedOrdered = filterAndOrderMembers(memberIds, null, providerOrder);
     if (selectedOrdered.length === 0) {
       return { ok: false, error: 'EMPTY_MEMBERS', detail: '请至少勾选一位可用的群成员。' };
     }
 
     // 同步先查 @ 语法：未知 @ 立即拒绝，避免占槽或触发全员花费
-    const parsed = parseMentions(text, { order: providerOrder, labels });
+    const parsed = parseMentions(retryReply ? '' : text, { order: providerOrder, labels });
     if (parsed.unknownMentions.length > 0) {
       const names = parsed.unknownMentions.map((n) => '@' + n).join('、');
       const validHint = providerOrder.map((id) => '@' + labelOf(id, labels)).join(' / ');
@@ -1403,7 +1438,9 @@ function createGroupChat(deps = {}) {
       status: 'running',
       cancelled: false,
       // 第一轮全员并行、各自独立作答；第二轮（continue）才顺序补充
-      parallel: true,
+      parallel: !retryReply,
+      retryReply, originalTopic, originalTurn,
+      images: retryReply ? originalTopic.images : payload.images,
       controller: new AbortController(),
       queue: [],
       currentProviderId: null,
@@ -1422,7 +1459,7 @@ function createGroupChat(deps = {}) {
         return { ok: false, error: ErrorCode.CANCELLED, detail: '已停止本轮讨论。', runId };
       }
 
-      const resolved = resolveRoundTargets({
+      const resolved = retryReply ? { ok: true, queue: selectedOrdered } : resolveRoundTargets({
         text,
         selectedIds: selectedOrdered,
         readyIds,
@@ -1442,40 +1479,46 @@ function createGroupChat(deps = {}) {
 
       // 固定本轮成员队列快照
       run.queue = resolved.queue.slice();
-      lastTopic = text;
+      if (!retryReply) {
+        lastTopic = text;
 
-      const userMsg = addMessage({
-        runId,
-        kind: 'user',
-        authorId: 'user',
-        text,
-        status: 'complete',
-      });
-      emit({ type: 'message-add', runId, message: toPublicMessage(userMsg) });
+        const userMsg = addMessage({
+          runId,
+          kind: 'user',
+          authorId: 'user',
+          text,
+          displayText: payload.displayText,
+          images: payload.images,
+          attachments: payload.attachments,
+          status: 'complete',
+        });
+        emit({ type: 'message-add', runId, message: toPublicMessage(userMsg) });
 
-      if (resolved.warnings && resolved.warnings.length > 0) {
-        for (const w of resolved.warnings) {
-          const warnMsg = addMessage({
+        if (resolved.warnings && resolved.warnings.length > 0) {
+          for (const w of resolved.warnings) {
+            const warnMsg = addMessage({
+              runId,
+              kind: 'notice',
+              authorId: 'system',
+              status: 'complete',
+              text: w,
+            });
+            emit({ type: 'message-add', runId, message: toPublicMessage(warnMsg) });
+          }
+        }
+
+        // 涉及本地文件请求时提示用户切回单聊；工具禁用仍独立于此检测
+        if (detectLocal(text)) {
+          const localNotice = addMessage({
             runId,
             kind: 'notice',
             authorId: 'system',
             status: 'complete',
-            text: w,
+            text: '群聊不直接改本地文件，想查文件切回单聊或交给负责人。',
           });
-          emit({ type: 'message-add', runId, message: toPublicMessage(warnMsg) });
+          emit({ type: 'message-add', runId, message: toPublicMessage(localNotice) });
         }
-      }
 
-      // 涉及本地文件请求时提示用户切回单聊；工具禁用仍独立于此检测
-      if (detectLocal(text)) {
-        const localNotice = addMessage({
-          runId,
-          kind: 'notice',
-          authorId: 'system',
-          status: 'complete',
-          text: '群聊模式不开启本地文件工具；如需读取本地文件，请切回单聊模式。',
-        });
-        emit({ type: 'message-add', runId, message: toPublicMessage(localNotice) });
       }
 
       launched = true;

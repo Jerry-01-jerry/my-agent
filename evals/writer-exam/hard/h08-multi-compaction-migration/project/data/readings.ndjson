@@ -1,0 +1,16 @@
+{"readingId":"R001","building":"OLD_LAB_A","hour":10,"kwh":220,"status":"ok"}
+{"readingId":"R002","building":"SCI-1","hour":23,"kwh":180,"status":"ok"}
+{"readingId":"R001","building":"OLD_LAB_A","hour":10,"kwh":220,"status":"ok"}
+{"readingId":"R003","building":"SCI-1","hour":14,"kwh":160,"status":"ok"}
+{"readingId":"R004","building":"OLD_LAB_B","hour":9,"kwh":300,"status":"ok"}
+{"readingId":"R005","building":"OLD_LAB_B","hour":4,"kwh":100,"status":"maintenance"}
+{bad-json-line
+{"readingId":"R006","building":"DORM_N1","hour":2,"kwh":420,"status":"ok"}
+{"readingId":"R007","building":"NORTH-1","hour":19,"kwh":120,"status":"ok"}
+{"readingId":"R008","building":"NORTH-1","hour":12,"kwh":-5,"status":"ok"}
+{"readingId":"R009","building":"LIB_MAIN","hour":15,"kwh":250,"status":"ok"}
+{"readingId":"R010","building":"LIBRARY","hour":6,"kwh":150,"status":"ok"}
+{"readingId":"R009","building":"LIB_MAIN","hour":15,"kwh":250,"status":"ok"}
+{"readingId":"R011","building":"GYM-1","hour":21,"kwh":110.5,"status":"ok"}
+{"readingId":"R012","building":"GYM-1","hour":7,"kwh":89.5,"status":"ok"}
+{"readingId":"R013","building":"SCI-2","hour":8,"kwh":250,"status":"ok"}

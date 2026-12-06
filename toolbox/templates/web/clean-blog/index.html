@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<!--
+  Template: clean-blog (极简博客与项目日志页)
+  Adapted from: https://github.com/StartBootstrap/startbootstrap-clean-blog
+  License: MIT (https://github.com/StartBootstrap/startbootstrap-clean-blog/blob/master/package.json)
+  Original Author: Start Bootstrap LLC (David Miller)
+-->
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{{pageTitle}}</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <header id="top" class="masthead">
+    <div class="nav-bar">
+      <div class="container nav-inner">
+        <a class="brand" href="#top">{{brand}}</a>
+        <nav class="nav-links" aria-label="博客导航">
+          {{navItemsHtml}}
+        </nav>
+      </div>
+    </div>
+    <div class="container masthead-body">
+      <h1>{{heroTitle}}</h1>
+      <p class="subheading">{{heroSubtitle}}</p>
+    </div>
+  </header>
+
+  <main class="container article-column">
+    <section id="posts" class="post-list">
+      {{postsHtml}}
+    </section>
+
+    <aside id="about" class="callout-box">
+      <h2>{{calloutTitle}}</h2>
+      <p>{{calloutBody}}</p>
+    </aside>
+  </main>
+
+  <footer class="blog-footer">
+    <div class="container">
+      <p>{{footerText}}</p>
+    </div>
+  </footer>
+</body>
+</html>

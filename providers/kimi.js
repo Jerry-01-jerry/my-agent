@@ -10,6 +10,12 @@ const KEY_ENV = 'MOONSHOT_API_KEY';
 const MODEL_ENV = 'MOONSHOT_MODEL';
 const DEFAULT_URL = 'https://api.moonshot.ai/v1/chat/completions';
 const DEFAULT_MODEL = 'kimi-k3.1-pro';
+// 模型上下文窗口（token），取自官方定价/文档与 docs/guide/02-keys-and-price.md（kimi-k3.1-pro = 1,048,576）
+const MODEL_CONTEXT_WINDOWS = Object.freeze({
+  'kimi-k3.1-pro': 1048576,
+  'kimi-k3': 262144,
+  'kimi-k2.5': 262144,
+});
 // max_tokens 同时覆盖推理和正文，太小会把正文挤没（架构 §2：至少 16000）
 const MIN_OUTPUT_TOKENS = 16000;
 
@@ -17,6 +23,8 @@ const MIN_OUTPUT_TOKENS = 16000;
 // 新群聊通过 options.enforceRateLimit 启用每分钟最多 3 次本地限额。
 const RATE_WINDOW_MS = 60 * 1000;
 const RATE_LIMIT_MAX = 3;
+// 红线：Kimi 多轮/写手调用间隔 ≥ 25 秒（防止 3次/分钟 限流被瞬间打爆）
+const MIN_CALL_INTERVAL_MS = 25 * 1000;
 const requestTimestamps = [];
 let clock = () => Date.now();
 
@@ -171,8 +179,12 @@ module.exports = {
   label: LABEL,
   keyEnv: KEY_ENV,
   modelEnv: MODEL_ENV,
+  DEFAULT_MODEL,
+  MODEL_CONTEXT_WINDOWS,
   RATE_WINDOW_MS,
   RATE_LIMIT_MAX,
+  MIN_CALL_INTERVAL_MS,
+  supportsToolCalls: true,
   chat,
   getApiKey,
   getChatModel,

@@ -1,0 +1,10 @@
+{
+  "id": "t01-slugify",
+  "kind": "add-feature",
+  "brief": "这是 lib/text.js，已有 trimTitle。请在同一文件里新增并导出 slugify(title)：先 trim，再转小写，把所有非 a-z0-9 的字符换成连字符，连续连字符合并成一个，去掉首尾连字符。不要改变 trimTitle 的现有行为。改完用 node test.js 自测。",
+  "testCommand": "node test.js",
+  "maxTurns": 8,
+  "maxToolCalls": 8,
+  "maxTotalTokens": 60000,
+  "budgetNote": "轮数下限 2026-12-04 统一提到 8（原 4 轮贴地，末轮常是工具调用被截停）；工具与 token 上限不变，8 轮是兜底不是配额。"
+}

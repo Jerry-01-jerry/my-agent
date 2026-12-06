@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>my-agent · 首次设置</title>
+<link rel="stylesheet" href="./fonts.css">
+<link rel="stylesheet" href="./onboarding.css">
+</head>
+<body>
+<div class="drag-bar"></div>
+
+<!-- 入场动画（定稿约 3.5 秒） -->
+<div id="intro" role="presentation">
+  <div class="glow" id="glow"></div>
+  <div class="hero" id="hero">
+    <div class="line" id="line"></div>
+    <div class="brand" id="brand">
+      <span class="dot" style="background:#ececf1"></span>
+      <span class="dot" style="background:#8b9cff"></span>
+      <span class="dot" style="background:#4d6bfe"></span>
+      <span class="dot" style="background:#d98a6c"></span>
+      <span class="dot" style="background:#b9c3d3"></span>
+      <span class="dot" style="background:#c38cff"></span>
+      <span class="name">my-agent</span>
+    </div>
+  </div>
+  <button class="skip" id="intro-skip" type="button">跳过</button>
+</div>
+
+<div class="wrap">
+  <div class="left">
+    <!-- Step 0：欢迎页 -->
+    <section class="step on" data-step="0">
+      <div class="eyebrow">MY-AGENT</div>
+      <h1>欢迎来到 my-agent</h1>
+      <p class="sub">你说一句话，一群 AI 组队干活。<br>一家写，另一家查，花钱和删除都等你点头。</p>
+      <div class="list">
+        <div class="item"><div><div class="t">异厂互查</div><div class="d">写代码和检查的不是同一家 AI，糊弄不了你</div></div></div>
+        <div class="item"><div><div class="t">用你已有的额度</div><div class="d">订阅和免费额度优先，每一笔花费都记账</div></div></div>
+        <div class="item"><div><div class="t">记忆在你电脑上</div><div class="d">换哪家当项目经理，它都记得你的项目</div></div></div>
+      </div>
+      <div class="actions">
+        <button class="ghost spacer" id="btn-skip-all" type="button">跳过引导</button>
+        <button class="pill light" data-go="1" type="button">开始设置</button>
+      </div>
+    </section>
+
+    <!-- Step 1：贴 Key / 接上账号 -->
+    <section class="step" data-step="1">
+      <div class="eyebrow">第 1 / 4 步</div>
+      <h1>贴上 API Key</h1>
+      <p class="sub">key 只存在这台电脑的钥匙串里，不上传，AI 也看不到。</p>
+
+      <div class="vendor-tabs" id="vendor-tabs"></div>
+
+      <div class="field">
+        <label>
+          <span id="key-label">DeepSeek API Key</span>
+          <span id="key-masked" style="font-family:ui-monospace,Menlo,monospace;font-size:12px;color:var(--ok)"></span>
+        </label>
+        <input id="key-input" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴 API Key（sk-...）">
+        <div class="key-row">
+          <button class="btn-sm pri" id="btn-save-key" type="button">保存并测试</button>
+          <button class="btn-sm" id="btn-chatgpt-login" type="button" style="display:none">用 ChatGPT 登录</button>
+          <button class="ghost" id="btn-toggle-guide" type="button">怎么获取</button>
+        </div>
+        <div class="status-line" id="key-status"></div>
+        <div class="guide-box" id="guide-box"></div>
+        <div class="hint" id="key-hint">建议至少接 2 家不同厂商，开启真正的异厂互查；其他成员也可以稍后在设置里补加。</div>
+      </div>
+
+      <div class="actions">
+        <button class="ghost" data-go="0" type="button">返回</button>
+        <button class="pill light" data-go="2" type="button">下一步</button>
+      </div>
+    </section>
+
+    <!-- Step 2：选成员与默认档位 -->
+    <section class="step" data-step="2">
+      <div class="eyebrow">第 2 / 4 步</div>
+      <h1>选成员与默认档位</h1>
+      <p class="sub">挑一位项目经理拆活、验收，再选参与干活的成员，之后随时能改。</p>
+
+      <div class="sec-label">
+        <span>参与成员（点卡片勾选，点右侧标签换项目经理）</span>
+        <span id="cross-vendor-badge" class="badge-ok">异厂互查已就绪</span>
+      </div>
+      <div class="member-grid" id="member-grid"></div>
+
+      <div class="sec-label" style="margin-top:22px">
+        <span>默认质量档位</span>
+      </div>
+      <div class="tier-row" id="tier-row">
+        <div class="tcard" data-tier="best"><b>最好</b><span>最强模型，每次计划都加异厂审查</span></div>
+        <div class="tcard sel" data-tier="balanced"><b>均衡（推荐）</b><span>大计划或涉删除/花钱时加审，日常够用</span></div>
+        <div class="tcard" data-tier="budget"><b>省钱</b><span>免费和便宜模型优先，异厂复核照样保留</span></div>
+      </div>
+
+      <div class="actions">
+        <button class="ghost" data-go="1" type="button">返回</button>
+        <button class="pill light" data-go="3" type="button">下一步</button>
+      </div>
+    </section>
+
+    <!-- Step 3：建第一个项目 -->
+    <section class="step" data-step="3">
+      <div class="eyebrow">第 3 / 4 步</div>
+      <h1>建第一个项目</h1>
+      <p class="sub">给项目起个名字，可以现在绑定本地文件夹，也可以先空着体验。</p>
+
+      <div class="field" style="margin-top:24px">
+        <label for="project-name">项目名称</label>
+        <input id="project-name" class="text-input" type="text" maxlength="80" placeholder="比如：我的个人主页、课程资料站" value="我的第一个项目">
+
+        <label style="margin-top:22px">本地文件夹（可选）</label>
+        <div class="folder-box">
+          <span class="folder-path" id="folder-path">未绑定文件夹（可稍后绑定）</span>
+          <button class="btn-sm" id="btn-pick-folder" type="button">选择文件夹</button>
+          <button class="ghost" id="btn-clear-folder" type="button" style="display:none">清除</button>
+        </div>
+
+        <label for="project-prompt" style="margin-top:22px">第一句想做的事（可选）</label>
+        <input id="project-prompt" class="text-input" type="text" maxlength="500" placeholder="比如：帮我做一个能显示今天日期和待办清单的网页">
+      </div>
+
+      <div class="actions">
+        <button class="ghost" data-go="2" type="button">返回</button>
+        <button class="pill light" data-go="4" type="button">下一步</button>
+      </div>
+    </section>
+
+    <!-- Step 4：怎么提需求（D3 新增） -->
+    <section class="step" data-step="4" id="step-how-to-ask">
+      <div class="eyebrow">第 4 / 4 步</div>
+      <h1>怎么提需求</h1>
+      <p class="sub">不用记命令，像在群里带团队一样直接说就行。</p>
+
+      <div class="list howto-list" id="howto-list">
+        <div class="item howto-item sel" data-scene="0" role="button" tabindex="0">
+          <span class="howto-badge">主群</span>
+          <div class="howto-body">
+            <div class="t">在主群说要什么</div>
+            <div class="d">项目经理拆活，派给工程师、测试工程师和评审专家一起做。</div>
+          </div>
+          <span class="howto-bar"><i></i></span>
+        </div>
+        <div class="item howto-item" data-scene="1" role="button" tabindex="0">
+          <span class="howto-badge">私聊</span>
+          <div class="howto-body">
+            <div class="t">想单独改某一块，私聊对应成员</div>
+            <div class="d">跟负责那块的成员说完，它会把想法转告项目经理，不用重出计划。</div>
+          </div>
+          <span class="howto-bar"><i></i></span>
+        </div>
+        <div class="item howto-item" data-scene="2" role="button" tabindex="0">
+          <span class="howto-badge">@</span>
+          <div class="howto-body">
+            <div class="t">@ 谁就是点名谁回</div>
+            <div class="d">在群里 @ 某个成员，就只有它接话，其他人安静看着。</div>
+          </div>
+          <span class="howto-bar"><i></i></span>
+        </div>
+      </div>
+
+      <div class="actions">
+        <button class="ghost" data-go="3" type="button">返回</button>
+        <button class="pill light" data-go="5" type="button">下一步</button>
+      </div>
+    </section>
+
+    <!-- Step 5：准备好了 -->
+    <section class="step" data-step="5">
+      <div class="done-mark">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#f7f8f8" stroke-width="1.6">
+          <path d="M5 12.5l4.5 4.5L19 7.5"/>
+        </svg>
+      </div>
+      <h1>准备好了，老板</h1>
+      <p class="sub">进到主窗口后，直接在主群说出你想做什么就行。</p>
+
+      <div class="summary">
+        <div><span>已接入账号</span><b id="sum-keys">稍后配置</b></div>
+        <div><span>项目经理</span><b id="sum-leader">DeepSeek</b></div>
+        <div><span>参与成员</span><b id="sum-members">DeepSeek、Gemini</b></div>
+        <div><span>默认档位</span><b id="sum-tier">均衡</b></div>
+        <div><span>第一个项目</span><b id="sum-project">我的第一个项目</b></div>
+      </div>
+
+      <div class="actions">
+        <button class="ghost" data-go="4" type="button">返回</button>
+        <button class="pill light" id="btn-enter-app" type="button">进入 my-agent</button>
+      </div>
+    </section>
+
+    <div class="dots hidden" id="dots" aria-label="设置进度">
+      <i class="on"></i><i></i><i></i><i></i>
+    </div>
+  </div>
+
+  <!-- 右侧动态群聊预览 & 「怎么提需求」动画示意 -->
+  <div class="right" id="right-pane" aria-hidden="true">
+    <div class="stage" id="stage"></div>
+    <div class="fade"></div>
+    <div class="card" id="preview-card">
+      <div class="h">计划 R1 待你批准</div>
+      <div class="b">改 4 个文件，工程师写、评审专家查，预计 ¥0.4</div>
+      <div class="bt"><span class="y">批准</span><span>查看详情</span></div>
+    </div>
+
+    <div class="howto-demo" id="howto-demo" aria-live="polite">
+      <div class="howto-demo-head">
+        <div class="howto-channel" id="howto-channel"># 主群</div>
+        <div class="howto-tabs" id="howto-tabs">
+          <button type="button" class="htab on" data-scene="0">主群提需求</button>
+          <button type="button" class="htab" data-scene="1">私聊单独改</button>
+          <button type="button" class="htab" data-scene="2">@ 点名</button>
+        </div>
+      </div>
+
+      <!-- 场景 0：主群说要什么，项目经理拆活派给大家 -->
+      <div class="howto-scene on" data-scene="0">
+        <div class="demo-bubble user anim-1">帮我做一个课程资料站，能按专业搜笔记</div>
+        <div class="demo-row anim-2">
+          <span class="demo-av logo-plate" data-logo="deepseek" data-fallback="D">D</span>
+          <div class="demo-msg">
+            <div class="demo-who">项目经理 · DeepSeek</div>
+            <div class="demo-bubble ai">明白，我拆成 3 块派下去</div>
+          </div>
+        </div>
+        <div class="demo-dispatch anim-3">
+          <div class="dispatch-chip chip-1">
+            <span class="chip-dot" style="background:#8b9cff"></span>
+            <b>工程师</b>
+            <span>写页面和搜索</span>
+          </div>
+          <div class="dispatch-chip chip-2">
+            <span class="chip-dot" style="background:#34c77b"></span>
+            <b>测试工程师</b>
+            <span>跑通搜索测试</span>
+          </div>
+          <div class="dispatch-chip chip-3">
+            <span class="chip-dot" style="background:#d98a6c"></span>
+            <b>评审专家</b>
+            <span>换一家 AI 逐条核对</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 场景 1：私聊负责那块的成员，它会转告项目经理 -->
+      <div class="howto-scene" data-scene="1">
+        <div class="demo-bubble user anim-1">首页标题有点长，帮我改短一点</div>
+        <div class="demo-row anim-2">
+          <span class="demo-av logo-plate" data-logo="gemini" data-fallback="G">G</span>
+          <div class="demo-msg">
+            <div class="demo-who">工程师 · Gemini（私聊）</div>
+            <div class="demo-bubble ai">收到，这就把你的想法转告项目经理</div>
+          </div>
+        </div>
+        <div class="demo-relay anim-3">
+          <span class="relay-node">工程师</span>
+          <span class="relay-track"><i></i></span>
+          <span class="relay-tag">转告项目经理</span>
+          <span class="relay-track"><i></i></span>
+          <span class="relay-node active">项目经理</span>
+        </div>
+        <div class="demo-row anim-4">
+          <span class="demo-av logo-plate" data-logo="deepseek" data-fallback="D">D</span>
+          <div class="demo-msg">
+            <div class="demo-who">项目经理 · DeepSeek</div>
+            <div class="demo-bubble ai ok">不冲突，直接接着改，不用重出计划</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 场景 2：@ 谁就是点名谁回 -->
+      <div class="howto-scene" data-scene="2">
+        <div class="demo-bubble user anim-1"><span class="at-pill">@评审专家</span> 这页的数字有来源吗？</div>
+        <div class="demo-quiet anim-2">工程师、测试工程师保持安静</div>
+        <div class="demo-row anim-3">
+          <span class="demo-av logo-plate" data-logo="openai" data-fallback="G">G</span>
+          <div class="demo-msg">
+            <div class="demo-who">评审专家 · GPT <em class="ping-tag">被点名</em></div>
+            <div class="demo-bubble ai">第 2 项数据缺来源链接，已标出来等你确认</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="../logos.js"></script>
+<script src="./onboarding.js"></script>
+</body>
+</html>

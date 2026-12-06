@@ -1,0 +1,7 @@
+{
+  "name": "my-agent-chat",
+  "version": "1.0.0",
+  "description": "my-agent 独立多模型聊天 App（只用 providers/）",
+  "main": "main.js",
+  "private": true
+}

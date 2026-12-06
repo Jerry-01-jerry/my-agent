@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>实验器材预约</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="page-shell">
+    <header class="top-bar">
+      <div>
+        <h1 id="app-title">实验器材预约</h1>
+        <p class="subtitle">实时查看实验室设备状态并提交借用时段</p>
+      </div>
+      <span id="slot-count" class="count-badge">可用 0 台</span>
+    </header>
+
+    <section class="toolbar" aria-label="筛选与搜索">
+      <input id="search-input" type="search" placeholder="搜索器材名称或型号..." aria-label="搜索器材">
+      <div class="cat-group" role="group" aria-label="分类筛选">
+        <button type="button" class="cat-btn is-active" data-cat="all">全部</button>
+        <button type="button" class="cat-btn" data-cat="optics">光学</button>
+        <button type="button" class="cat-btn" data-cat="electronics">电子</button>
+        <button type="button" class="cat-btn" data-cat="compute">算力</button>
+      </div>
+    </section>
+
+    <main class="content-grid">
+      <div id="loading-state" class="state-box" hidden>正在读取器材状态...</div>
+      <div id="equipment-list" class="equipment-grid"></div>
+      <div id="empty-state" class="state-box" hidden>
+        <p>没有匹配的实验器材</p>
+        <button type="button" id="reset-filter">重置筛选</button>
+      </div>
+    </main>
+
+    <aside id="booking-panel" class="booking-panel" hidden>
+      <h2 id="booking-target">预约器材</h2>
+      <form id="booking-form">
+        <label for="booking-user">预约人</label>
+        <input id="booking-user" type="text" required placeholder="输入姓名或学号">
+        <label for="booking-slot">预约时段</label>
+        <select id="booking-slot">
+          <option value="09:00-11:00">09:00-11:00</option>
+          <option value="14:00-16:00">14:00-16:00</option>
+          <option value="19:00-21:00">19:00-21:00</option>
+        </select>
+        <div class="panel-actions">
+          <button type="submit" id="submit-booking">确认预约</button>
+          <button type="button" id="cancel-booking">取消</button>
+        </div>
+      </form>
+      <p id="booking-feedback" role="status"></p>
+    </aside>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

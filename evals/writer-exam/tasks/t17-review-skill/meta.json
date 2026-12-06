@@ -1,0 +1,11 @@
+{
+  "id": "t17-review-skill",
+  "kind": "review",
+  "skill": "review",
+  "brief": "patch.diff 是一份待审补丁，里面埋了 3 个问题（1 个区间多一格、1 个异步没等、1 个吞错误）。请按 review 说明书写 review.md：结论写通过或不通过并给 P1/P2 条数；每条发现一行，含分级、patch.diff 的行号、现象、原因、改法；不要报风格问题，不要改补丁。",
+  "testCommand": "node -e \"const s=require('fs').readFileSync('review.md','utf8');if(!s.includes('P1'))process.exit(1);console.log('review ok')\"",
+  "maxTurns": 8,
+  "maxToolCalls": 4,
+  "maxTotalTokens": 40000,
+  "budgetNote": "轮数下限 2026-12-04 统一提到 8（原 4 轮贴地，末轮常是工具调用被截停）；工具与 token 上限不变，8 轮是兜底不是配额。"
+}

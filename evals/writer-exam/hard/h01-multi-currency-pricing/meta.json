@@ -1,0 +1,12 @@
+{
+  "id": "h01-multi-currency-pricing",
+  "kind": "cross-file-feature",
+  "category": "multi-file",
+  "brief": "给这套下单工具加上多币种结算：价格表仍是人民币分，结算、账单、汇总和命令行都支持按 CNY/USD/EUR（1 USD = 7.2 CNY、1 EUR = 7.8 CNY，结果按分四舍五入，不传默认 CNY）出数，命令行用 --currency 指定，别把原来人民币的测试搞坏。",
+  "testCommand": "node test/smoke.js",
+  "minSteps": 10,
+  "budgetNote": "读 6 个模块与 smoke.js + 改 6 个文件 + 跑测试验证，给 24 轮 / 28 工具 / 340k token。",
+  "maxTurns": 24,
+  "maxToolCalls": 28,
+  "maxTotalTokens": 340000
+}

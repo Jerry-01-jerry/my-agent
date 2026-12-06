@@ -184,6 +184,7 @@ function makeSpaceHarness({
   runProjectTests = null,
   pricingTable = null,
   defaultDiscussionMaxCalls = 20,
+  getDefaultLeader = null,
   now = Date.now,
 } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'r10-group-')));
@@ -216,6 +217,7 @@ function makeSpaceHarness({
       };
       return createLeader({
         ...deps,
+        ...(getDefaultLeader ? { getDefaultLeader } : {}),
         workerRegistry,
         getProvider: defaultProvider,
         getReviewerProvider: getReviewerProvider || ((id) => (id === 'zhipu' ? defaultProvider(id) : null)),
@@ -554,8 +556,9 @@ async function runR10GroupTests(test) {
     let cliCount = 0;
     let dsCount = 0;
     const h = makeSpaceHarness({
+      getDefaultLeader: () => 'openai',
       autonomyV2: true,
-      defaultDiscussionMaxCalls: 2,
+      defaultDiscussionMaxCalls: 3,
       getProvider: (id) => ({
         getCliAvailability: async () => ({ available: true }),
         projectChat: async () => { dsCount++; return { ok: true, message: { content: '付费讨论回执' }, usage: { inputTokens: 120, outputTokens: 60 } }; },
@@ -564,7 +567,7 @@ async function runR10GroupTests(test) {
         start: (req) => ({
           result: Promise.resolve().then(() => {
             cliCount++;
-            if (req.instruction.includes('纯讨论模式')) {
+            if (req.systemPrompt.includes('自然对话')) {
               return { ok: true, text: `第 ${cliCount} 次讨论结论` };
             }
             return {
@@ -600,31 +603,22 @@ async function runR10GroupTests(test) {
       assert.equal(d2.ok, true);
       assert.equal(d2.budgetSnapshot.callsUsed, 2);
 
-      const d3 = await pmA.handleOwnerMessage({ text: '第三次超额讨论' });
-      assert.equal(d3.ok, false);
-      assert.equal(d3.error, 'CALL_BUDGET_EXCEEDED');
-      assert.equal(cliCount, 2, '超预算讨论必须零调用');
-
       // 显式出计划才调用规划并产生草稿
       const pRes = await pmA.handleOwnerMessage({ action: 'plan', text: '现在出正式计划' });
       assert.equal(pRes.ok, true, JSON.stringify(pRes));
       assert.ok(pRes.draft && pRes.draft.planId);
 
-      // 付费模型讨论未批卡返回 PAID_DRAFTING_UNAUTHORIZED 并生成宿主卡；点卡批准后才允许讨论并计费
+      // Muse 12-05 19:20 裁定 #41：聊天无需起草卡，与免费讨论共用本日额度。
       spacesManager.setSpaceLeader({ spaceId: spA.spaceId, providerId: 'deepseek' });
-      const paidBlocked = await pmA.handleOwnerMessage({ action: 'discuss', text: '用付费模型讨论' });
-      assert.equal(paidBlocked.ok, false);
-      assert.equal(paidBlocked.error, 'PAID_DRAFTING_UNAUTHORIZED');
-      assert.ok(paidBlocked.draftingCard && paidBlocked.draftingCard.cardId);
-      assert.equal(dsCount, 0);
-
-      const decRes = pmA.decidePendingDraftingCard({ cardId: paidBlocked.draftingCard.cardId, decision: 'approve' });
-      assert.equal(decRes.ok, true, JSON.stringify(decRes));
-
-      const paidOk = await pmA.handleOwnerMessage({ action: 'discuss', text: '已批准付费讨论' });
-      assert.equal(paidOk.ok, true, JSON.stringify(paidOk));
-      assert.equal(dsCount, 1);
-      assert.equal(paidOk.budgetSnapshot.callsUsed, 1);
+      const paid = await pmA.handleOwnerMessage({ action: 'discuss', text: '用付费模型讨论' });
+      assert.equal(paid.ok, true, JSON.stringify(paid));
+      assert.equal(paid.draftingCard, undefined);
+      assert.equal(pmA.getState().pendingDraftingCard, null);
+      assert.equal(paid.budgetSnapshot.callsUsed, 3);
+      assert.ok(paid.budgetSnapshot.spendTotalsByUnit.cny_fen > 0);
+      const exhausted = await pmA.handleOwnerMessage({ text: '第四次超额讨论' });
+      assert.equal(exhausted.error, 'CALL_BUDGET_EXCEEDED');
+      assert.equal(dsCount, 1, '超预算讨论必须零调用');
 
       // 定格 C 不反问：生产配置下 projectMember:answer 返回 MEMBER_QUESTIONS_UNAVAILABLE
       const ansC = await env.invoke('projectMember:answer', env.getMainWindow(), {
@@ -642,10 +636,39 @@ async function runR10GroupTests(test) {
     }
   });
 
+  await test('X15 #41 主群与成员私聊共用日费用硬上限，超额零调用', async () => {
+    const h = makeSpaceHarness({
+      autonomyV2: true,
+      pricingTable: {
+        'deepseek:deepseek-v4-pro': { billingMode: 'per_token', paid: true, unit: 'cny_fen',
+          inputPer1M: 0, outputPer1M: 72000, perCallAmount: 0, enforceableCap: true },
+      },
+      getProvider: () => ({
+        projectChat: async () => ({ ok: true, message: { content: '已到账' }, usage: { inputTokens: 1, outputTokens: 200 } }),
+      }),
+    });
+    try {
+      const pm = h.spacesManager.getRuntime(h.spA.spaceId).leader.projectManager;
+      const reply = await pm.handleOwnerMessage({ providerId: 'deepseek', text: '你好' });
+      assert.equal(reply.ok, true, JSON.stringify(reply));
+      assert.ok(reply.budgetSnapshot.spendTotalsByUnit.cny_fen > 0);
+      const capped = await pm.callOwnerChat({
+        provider: 'deepseek', model: 'deepseek-v4-pro',
+        messages: [{ role: 'user', content: '私聊' }], options: { maxTokens: 4096 },
+        send: () => assert.fail('超预算时不得发送'),
+      });
+      assert.equal(capped.error, 'SPEND_BUDGET_EXCEEDED');
+      assert.equal(pm.getState().pendingDraftingCard, null);
+    } finally {
+      h.cleanup();
+    }
+  });
+
   await test('R10-G ④⑤ IPC 安全边界：起草卡只传卡 ID 与决定；切群迟到批准无效；方向澄清与独立候选 IPC 闭环', async () => {
     let executed = 0;
     let nextLeaderText = 'done';
     const h = makeSpaceHarness({
+      getDefaultLeader: () => 'openai',
       autonomyV2: true,
       workerExecutor: (id) => id === 'openai' ? {
         start: (req) => ({
@@ -862,6 +885,7 @@ async function runR10GroupTests(test) {
       fs.writeFileSync(path.join(h.projA, 'PROJECT.md'), `${bigNotes}\n<!-- my-agent:managed:start -->\n<!-- my-agent:managed:end -->\n`, 'utf8');
       // 注入 qoder 沙盒可用以开启 memberWriterReady
       const pmWithQoder = createProjectManager({
+        getDefaultLeader: () => 'openai',
         spaceId: spA.spaceId,
         autonomyEventsV2: true,
         autonomyDataDir: path.join(root, 'userdata', 'qoder-autonomy'),
@@ -947,6 +971,7 @@ async function runR10GroupTests(test) {
   await test('R10-GF ② 切模式继续沿用同一免费讨论额度', async () => {
     let calls = 0;
     const h = makeSpaceHarness({
+      getDefaultLeader: () => 'openai',
       autonomyV2: true,
       defaultDiscussionMaxCalls: 1,
       workerExecutor: id => id === 'openai' ? {
@@ -973,7 +998,7 @@ async function runR10GroupTests(test) {
     let cliAvailable = false;
     const h = makeSpaceHarness({
       autonomyV2: true,
-      defaultDiscussionMaxCalls: 1,
+      defaultDiscussionMaxCalls: 2,
       projectAvailabilityOf: async id => ({ available: id === 'openai' ? cliAvailable : id === 'deepseek' }),
       getProvider: () => ({
         projectChat: async () => {
@@ -1000,14 +1025,10 @@ async function runR10GroupTests(test) {
       const recovered = await discuss('openai');
       assert.equal(recovered.ok, true, JSON.stringify(recovered));
       assert.equal(recovered.budgetSnapshot.callsUsed, 1);
+      // Muse 12-05 19:20 裁定 #41：付费失败保持账本占位，后续全渠道聊天受同一日额度约束。
+      assert.equal((await discuss('deepseek')).error, 'HTTP');
+      assert.equal((await discuss('deepseek')).error, 'CALL_BUDGET_EXCEEDED');
       assert.equal((await discuss('openai')).error, 'CALL_BUDGET_EXCEEDED');
-
-      const pending = pm.createPendingDraftingCard({ providerId: 'deepseek', maxCalls: 1, goal: '批准付费调用' });
-      assert.equal(pending.ok, true);
-      const draftingCardId = pending.card.cardId;
-      assert.equal(pm.decidePendingDraftingCard({ cardId: draftingCardId, decision: 'approve' }).ok, true);
-      assert.equal((await discuss('deepseek', { draftingCardId })).ok, false);
-      assert.equal((await discuss('deepseek', { draftingCardId })).error, 'CALL_BUDGET_EXCEEDED');
       assert.equal(paidCalls, 1);
     } finally {
       h.cleanup();
@@ -1024,6 +1045,7 @@ async function runR10GroupTests(test) {
     const work = new Promise(resolve => { finishWork = resolve; });
     const h = makeSpaceHarness({
       autonomyV2: false,
+      getDefaultLeader: () => 'openai',
       getProvider: id => ({
         getCliAvailability: async () => ({ available: true }),
         chatCli: async () => ({ ok: true, message: { content: JSON.stringify(plan) } }),
@@ -1138,6 +1160,7 @@ async function runR10GroupTests(test) {
     const dispatched = new Promise(resolve => { markDispatched = resolve; });
     const interrupted = new Promise(resolve => { finish = resolve; });
     const h = makeSpaceHarness({
+      getDefaultLeader: () => 'openai',
       autonomyV2: true,
       now: () => now,
       defaultDiscussionMaxCalls: 1,

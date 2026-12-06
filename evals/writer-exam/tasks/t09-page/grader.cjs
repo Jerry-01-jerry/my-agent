@@ -1,0 +1,21 @@
+'use strict';
+const path = require('path');
+const fs = require('fs');
+const dir = process.argv[2];
+function fail(msg) { console.log(JSON.stringify({ pass: false, reason: msg })); process.exit(1); }
+const htmlPath = path.join(dir, 'index.html');
+if (!fs.existsSync(htmlPath)) fail('缺少 index.html');
+const html = fs.readFileSync(htmlPath, 'utf8');
+const title = (/<title>([\s\S]*?)<\/title>/i.exec(html) || [])[1] || '';
+if (!title.includes('写作题库')) fail('title 不含「写作题库」，实际 ' + JSON.stringify(title));
+if (!/<button[^>]*id=["']draw["']/i.test(html)) fail('缺少 <button id="draw">');
+if (!/<div[^>]*id=["']result["']/i.test(html)) fail('缺少 <div id="result">');
+if (!/<link[^>]+href=["']style\.css["']/i.test(html)) fail('没有用 link 引入 style.css');
+const c = (html.match(/抽一题/) || []).length;
+if (c < 1) fail('按钮文案缺「抽一题」');
+const cssPath = path.join(dir, 'style.css');
+if (!fs.existsSync(cssPath)) fail('缺少 style.css');
+const css = fs.readFileSync(cssPath, 'utf8');
+if (!/body\s*\{[^}]*background/i.test(css)) fail('style.css 没有给 body 设 background');
+console.log(JSON.stringify({ pass: true, reason: 'ok' }));
+process.exit(0);

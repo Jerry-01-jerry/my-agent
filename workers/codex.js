@@ -1567,6 +1567,12 @@ function createCodexWorker({
         }
       } else if (ev.type === 'turn.failed') {
         turnFailedError = (ev.error && ev.error.message) || 'Codex 执行失败';
+      } else if (ev.type === 'item.started' && ev.item?.type === 'command_execution') {
+        const command = String(ev.item.command || '');
+        const label = /\b(?:npm|pnpm|yarn|node)\s+(?:run\s+)?(?:--test|test)\b/.test(command)
+          ? '正在跑测试…'
+          : /\b(?:cat|sed|head|tail)\s/.test(command) ? '正在读文件…' : '正在运行命令…';
+        pushEvent({ type: 'tool_start', label });
       } else if (ev.type === 'item.completed' && ev.item) {
         if (ev.item.type === 'agent_message' && typeof ev.item.text === 'string') {
           lastText = ev.item.text;

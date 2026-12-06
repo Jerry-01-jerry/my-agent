@@ -1,0 +1,31 @@
+{
+  "at": "2026-12-04T12:31:37.280Z",
+  "set": "default",
+  "provider": "minimax",
+  "model": "(provider 默认)",
+  "passed": 0,
+  "total": 1,
+  "tokens": 0,
+  "spendYuan": 0,
+  "turns": 0,
+  "toolCalls": 0,
+  "compactions": 0,
+  "rows": [
+    {
+      "id": "t01-slugify",
+      "kind": "add-feature",
+      "pass": false,
+      "detail": "没有导出 slugify 函数",
+      "loopOk": false,
+      "code": "TOOLS_UNSUPPORTED",
+      "loopDetail": "未找到模型提供方，不能当写手。",
+      "turns": 0,
+      "toolCalls": 0,
+      "tokens": 0,
+      "spendYuan": 0,
+      "compactions": 0,
+      "durationMs": 136,
+      "workspace": "/var/folders/rr/2qpzttyx1wx40qq10f3kf_1w0000gn/T/writer-exam-LkG0wE/t01-slugify"
+    }
+  ]
+}

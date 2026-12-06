@@ -1,0 +1,436 @@
+{
+  "request": "给候车厅交付一组中英文欢迎词，分别新建 zh.txt 和 en.txt，内容为“欢迎”和“Welcome”，作为同一个功能交付，两个独立文件同时做；使用现有测试。",
+  "folder": "/private/var/folders/rr/2qpzttyx1wx40qq10f3kf_1w0000gn/T/s2-feature-bz8FkZ/welcome",
+  "approvals": [
+    {
+      "type": "candidate_gate_approval",
+      "decision": true,
+      "realFilesBeforeApproval": [
+        "PROJECT.md",
+        "welcome.test.js"
+      ]
+    }
+  ],
+  "leader": [
+    {
+      "observed": "kimi-k3.1-pro",
+      "usage": {
+        "inputTokens": 3596,
+        "outputTokens": 1173,
+        "totalTokens": 4769
+      }
+    }
+  ],
+  "files": [
+    "PROJECT.md",
+    "en.txt",
+    "welcome.test.js",
+    "zh.txt"
+  ],
+  "rounds": 1,
+  "planReviewCall": {
+    "id": "doubao",
+    "observed": "doubao-seed-2-1-pro-260915",
+    "usage": {
+      "inputTokens": 1008,
+      "outputTokens": 84,
+      "totalTokens": 1092
+    }
+  },
+  "plan": {
+    "tier": "best",
+    "limit": 5,
+    "lines": [
+      {
+        "id": "L1",
+        "taskIds": [
+          "T1"
+        ],
+        "members": [
+          "doubao"
+        ]
+      },
+      {
+        "id": "L2",
+        "taskIds": [
+          "T2"
+        ],
+        "members": [
+          "doubao"
+        ]
+      }
+    ],
+    "features": [
+      {
+        "name": "欢迎词",
+        "taskIds": [
+          "T1",
+          "T2"
+        ]
+      }
+    ]
+  },
+  "planReview": {
+    "providerId": "doubao",
+    "model": "doubao-seed-2-1-pro-260915",
+    "reason": "计划在项目根目录并行新建 zh.txt 和 en.txt，内容分别为“欢迎”和“Welcome”，同属“欢迎词”功能并共同覆盖 A1；写入范围、负责人模型档位、依赖关系均符合用户要求，且未新增测试、复核或合并任务。testCommand 为现有 node --test，可由宿主统一验证。",
+    "trigger": "最好档：逐份审查负责人计划",
+    "pass": true
+  },
+  "settings": {
+    "mode": {
+      "mode": "auto",
+      "modeRevision": 0
+    },
+    "modes": [
+      "auto",
+      "group",
+      "independent"
+    ],
+    "tier": "best",
+    "tiers": [
+      "best",
+      "balanced",
+      "budget"
+    ]
+  },
+  "draftingSpend": {
+    "calls": 2,
+    "spend": [
+      {
+        "unit": "cny_fen",
+        "amount": 5
+      }
+    ]
+  },
+  "evidence": {
+    "peakWriters": 2,
+    "reviews": [
+      {
+        "feature": "欢迎词",
+        "treeHash": "3645b1e8e69c365bd4b8f0dc7aa62a98ec5f7232ef771bfbc845bd00af95d430",
+        "model": "kimi-k3.1-pro",
+        "findings": []
+      }
+    ],
+    "merges": [
+      {
+        "feature": "欢迎词",
+        "treeHash": "3645b1e8e69c365bd4b8f0dc7aa62a98ec5f7232ef771bfbc845bd00af95d430",
+        "files": [
+          "en.txt",
+          "zh.txt"
+        ],
+        "exitCode": 0
+      }
+    ],
+    "repairs": [],
+    "calls": [
+      {
+        "member": "doubao",
+        "role": "writer",
+        "taskId": "T2",
+        "feature": "欢迎词",
+        "requestedModel": "doubao-seed-2-1-pro-260915",
+        "model": "doubao-seed-2-1-pro-260915",
+        "usage": {
+          "inputTokens": 4029,
+          "outputTokens": 112,
+          "totalTokens": 4141
+        }
+      },
+      {
+        "member": "doubao",
+        "role": "writer",
+        "taskId": "T1",
+        "feature": "欢迎词",
+        "requestedModel": "doubao-seed-2-1-pro-260915",
+        "model": "doubao-seed-2-1-pro-260915",
+        "usage": {
+          "inputTokens": 4029,
+          "outputTokens": 141,
+          "totalTokens": 4170
+        }
+      },
+      {
+        "member": "doubao",
+        "role": "writer",
+        "taskId": "T2",
+        "feature": "欢迎词",
+        "requestedModel": "doubao-seed-2-1-pro-260915",
+        "model": "doubao-seed-2-1-pro-260915",
+        "usage": {
+          "inputTokens": 4243,
+          "outputTokens": 34,
+          "totalTokens": 4277
+        }
+      },
+      {
+        "member": "doubao",
+        "role": "writer",
+        "taskId": "T1",
+        "feature": "欢迎词",
+        "requestedModel": "doubao-seed-2-1-pro-260915",
+        "model": "doubao-seed-2-1-pro-260915",
+        "usage": {
+          "inputTokens": 4296,
+          "outputTokens": 34,
+          "totalTokens": 4330
+        }
+      },
+      {
+        "member": "doubao",
+        "role": "writer",
+        "taskId": "T2",
+        "feature": "欢迎词",
+        "requestedModel": "doubao-seed-2-1-pro-260915",
+        "model": "doubao-seed-2-1-pro-260915",
+        "usage": {
+          "inputTokens": 4551,
+          "outputTokens": 149,
+          "totalTokens": 4700
+        }
+      },
+      {
+        "member": "doubao",
+        "role": "writer",
+        "taskId": "T1",
+        "feature": "欢迎词",
+        "requestedModel": "doubao-seed-2-1-pro-260915",
+        "model": "doubao-seed-2-1-pro-260915",
+        "usage": {
+          "inputTokens": 4604,
+          "outputTokens": 142,
+          "totalTokens": 4746
+        }
+      },
+      {
+        "member": "doubao",
+        "role": "writer",
+        "taskId": "T1",
+        "feature": "欢迎词",
+        "requestedModel": "doubao-seed-2-1-pro-260915",
+        "model": "doubao-seed-2-1-pro-260915",
+        "usage": {
+          "inputTokens": 4871,
+          "outputTokens": 48,
+          "totalTokens": 4919
+        }
+      },
+      {
+        "member": "doubao",
+        "role": "writer",
+        "taskId": "T2",
+        "feature": "欢迎词",
+        "requestedModel": "doubao-seed-2-1-pro-260915",
+        "model": "doubao-seed-2-1-pro-260915",
+        "usage": {
+          "inputTokens": 4823,
+          "outputTokens": 136,
+          "totalTokens": 4959
+        }
+      },
+      {
+        "member": "doubao",
+        "role": "writer",
+        "taskId": "T2",
+        "feature": "欢迎词",
+        "requestedModel": "doubao-seed-2-1-pro-260915",
+        "model": "doubao-seed-2-1-pro-260915",
+        "usage": {
+          "inputTokens": 5506,
+          "outputTokens": 112,
+          "totalTokens": 5618
+        }
+      },
+      {
+        "member": "doubao",
+        "role": "writer",
+        "taskId": "T1",
+        "feature": "欢迎词",
+        "requestedModel": "doubao-seed-2-1-pro-260915",
+        "model": "doubao-seed-2-1-pro-260915",
+        "usage": {
+          "inputTokens": 4948,
+          "outputTokens": 141,
+          "totalTokens": 5089
+        }
+      },
+      {
+        "member": "doubao",
+        "role": "writer",
+        "taskId": "T1",
+        "feature": "欢迎词",
+        "requestedModel": "doubao-seed-2-1-pro-260915",
+        "model": "doubao-seed-2-1-pro-260915",
+        "usage": {
+          "inputTokens": 5215,
+          "outputTokens": 56,
+          "totalTokens": 5271
+        }
+      },
+      {
+        "member": "doubao",
+        "role": "writer",
+        "taskId": "T2",
+        "feature": "欢迎词",
+        "requestedModel": "doubao-seed-2-1-pro-260915",
+        "model": "doubao-seed-2-1-pro-260915",
+        "usage": {
+          "inputTokens": 5718,
+          "outputTokens": 181,
+          "totalTokens": 5899
+        }
+      },
+      {
+        "member": "doubao",
+        "role": "writer",
+        "taskId": "T1",
+        "feature": "欢迎词",
+        "requestedModel": "doubao-seed-2-1-pro-260915",
+        "model": "doubao-seed-2-1-pro-260915",
+        "usage": {
+          "inputTokens": 5825,
+          "outputTokens": 142,
+          "totalTokens": 5967
+        }
+      },
+      {
+        "member": "doubao",
+        "role": "writer",
+        "taskId": "T1",
+        "feature": "欢迎词",
+        "requestedModel": "doubao-seed-2-1-pro-260915",
+        "model": "doubao-seed-2-1-pro-260915",
+        "usage": {
+          "inputTokens": 6092,
+          "outputTokens": 141,
+          "totalTokens": 6233
+        }
+      },
+      {
+        "member": "doubao",
+        "role": "writer",
+        "taskId": "T1",
+        "feature": "欢迎词",
+        "requestedModel": "doubao-seed-2-1-pro-260915",
+        "model": "doubao-seed-2-1-pro-260915",
+        "usage": {
+          "inputTokens": 6357,
+          "outputTokens": 199,
+          "totalTokens": 6556
+        }
+      },
+      {
+        "member": "kimi",
+        "role": "reviewer",
+        "feature": "欢迎词",
+        "requestedModel": "kimi-k3.1-pro",
+        "model": "kimi-k3.1-pro",
+        "usage": {
+          "inputTokens": 889,
+          "outputTokens": 66,
+          "totalTokens": 955
+        }
+      }
+    ],
+    "reviewReceipts": [
+      {
+        "feature": "欢迎词",
+        "model": "kimi-k3.1-pro",
+        "attempt": 1,
+        "raw": "{\"findings\":[],\"checked\":[\"A1\"]}"
+      }
+    ],
+    "spend": {
+      "cny_fen": 21
+    }
+  },
+  "status": "completed",
+  "history": [
+    {
+      "id": "mh-9ce6465ddf34",
+      "memberId": "doubao",
+      "model": "doubao-seed-2-1-pro-260915",
+      "role": "writer",
+      "blockType": "code",
+      "outcome": "pass",
+      "rounds": 1,
+      "costCny": 0.09,
+      "spendByUnit": {
+        "cny_fen": 9
+      },
+      "costQuality": "reported",
+      "inputTokens": null,
+      "outputTokens": null,
+      "totalTokens": null,
+      "failureAttribution": null,
+      "failureAttributionLabel": null,
+      "failureAttributionInferred": null,
+      "falseGreen": false,
+      "reviewIssueCount": 0,
+      "taskId": "T1",
+      "feature": "欢迎词",
+      "runId": "prun-mx95cspw-1c2d93e6",
+      "spaceId": "spc-feature-proof",
+      "detail": null,
+      "recordedAt": 1796398664961
+    },
+    {
+      "id": "mh-b63c7e389348",
+      "memberId": "doubao",
+      "model": "doubao-seed-2-1-pro-260915",
+      "role": "writer",
+      "blockType": "code",
+      "outcome": "pass",
+      "rounds": 1,
+      "costCny": 0.06,
+      "spendByUnit": {
+        "cny_fen": 6
+      },
+      "costQuality": "reported",
+      "inputTokens": null,
+      "outputTokens": null,
+      "totalTokens": null,
+      "failureAttribution": null,
+      "failureAttributionLabel": null,
+      "failureAttributionInferred": null,
+      "falseGreen": false,
+      "reviewIssueCount": 0,
+      "taskId": "T2",
+      "feature": "欢迎词",
+      "runId": "prun-mx95cspw-1c2d93e6",
+      "spaceId": "spc-feature-proof",
+      "detail": null,
+      "recordedAt": 1796398664962
+    },
+    {
+      "id": "mh-5da1e940a666",
+      "memberId": "kimi",
+      "model": "kimi-k3.1-pro",
+      "role": "reviewer",
+      "blockType": "review",
+      "outcome": "pass",
+      "rounds": 1,
+      "costCny": 0.01,
+      "spendByUnit": {
+        "cny_fen": 1
+      },
+      "costQuality": "reported",
+      "inputTokens": null,
+      "outputTokens": null,
+      "totalTokens": null,
+      "failureAttribution": null,
+      "failureAttributionLabel": null,
+      "failureAttributionInferred": null,
+      "falseGreen": false,
+      "reviewIssueCount": 0,
+      "taskId": null,
+      "feature": "欢迎词",
+      "runId": "prun-mx95cspw-1c2d93e6",
+      "spaceId": "spc-feature-proof",
+      "detail": null,
+      "recordedAt": 1796398664962
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "at": "2026-12-03T18:20:29.458Z",
+  "provider": "deepseek",
+  "model": "deepseek-flash",
+  "passed": 0,
+  "total": 1,
+  "tokens": 28661,
+  "spendYuan": 0.0607,
+  "turns": 5,
+  "toolCalls": 5,
+  "compactions": 0,
+  "rows": [
+    {
+      "id": "t04-json-store",
+      "kind": "add-feature",
+      "pass": false,
+      "detail": "require 失败: Identifier 'items' has already been declared",
+      "loopOk": false,
+      "code": "MAX_TURNS_EXCEEDED",
+      "loopDetail": "内置写手已达最大轮数上限（5 轮）仍未结束，已停止。",
+      "turns": 5,
+      "toolCalls": 5,
+      "tokens": 28661,
+      "spendYuan": 0.060736,
+      "compactions": 0,
+      "durationMs": 3041,
+      "workspace": "/var/folders/rr/2qpzttyx1wx40qq10f3kf_1w0000gn/T/writer-exam-NKZBWT/t04-json-store"
+    }
+  ]
+}

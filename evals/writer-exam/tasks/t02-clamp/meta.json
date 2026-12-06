@@ -1,0 +1,10 @@
+{
+  "id": "t02-clamp",
+  "kind": "add-feature",
+  "brief": "lib/num.js 现在只有 sum。请新增并导出 clamp(n, min, max)：n 小于 min 返回 min，大于 max 返回 max，否则返回 n；如果 min 比 max 大，先交换两者。不要改变 sum。",
+  "testCommand": "node -e \"console.log(require('./lib/num').sum([1,2]))\"",
+  "maxTurns": 8,
+  "maxToolCalls": 8,
+  "maxTotalTokens": 60000,
+  "budgetNote": "轮数下限 2026-12-04 统一提到 8（原 4 轮贴地，末轮常是工具调用被截停）；工具与 token 上限不变，8 轮是兜底不是配额。"
+}

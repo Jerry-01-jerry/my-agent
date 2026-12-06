@@ -1,0 +1,11 @@
+{
+  "id": "t18-permission-skill",
+  "kind": "plain-language",
+  "skill": "permission",
+  "brief": "request.md 是老板要确认的一次操作。请按 permission 说明书写 permission.md：四段「会发生什么 / 影响谁 / 不同意也可以继续吗 / 建议」按顺序；写清数量与分支名；术语换成人话；给出拒绝后的退路；建议只有一句。",
+  "testCommand": "node -e \"const s=require('fs').readFileSync('permission.md','utf8');if(!s.includes('会发生什么'))process.exit(1);console.log('permission ok')\"",
+  "maxTurns": 8,
+  "maxToolCalls": 4,
+  "maxTotalTokens": 40000,
+  "budgetNote": "轮数下限 2026-12-04 统一提到 8（原 4 轮贴地，末轮常是工具调用被截停）；工具与 token 上限不变，8 轮是兜底不是配额。"
+}

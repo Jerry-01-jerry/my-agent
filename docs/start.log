@@ -1,0 +1,5 @@
+
+> my-agent@1.0.0 start
+> electron .
+
+(electron) 'safeStorage.isEncryptionAvailable' is deprecated and will be removed. Please use 'safeStorage.isAsyncEncryptionAvailable' instead.

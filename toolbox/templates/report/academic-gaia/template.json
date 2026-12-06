@@ -1,0 +1,70 @@
+{
+  "id": "academic-gaia",
+  "kind": "report",
+  "name": "暖雅学术调研报告风",
+  "description": "学术深蓝配琥珀金分割线与暖象牙摘要框，层次清晰典雅，适合课程报告、文献综述、高校调研、实验分析与毕业论文初稿。",
+  "tags": ["学术", "调研", "论文", "课程", "学校", "大学", "实验", "研究", "综述", "教育", "academic", "research", "gaia"],
+  "source": {
+    "repo": "marp-team/marp-core",
+    "url": "https://github.com/marp-team/marp-core",
+    "license": "MIT",
+    "licenseUrl": "https://github.com/marp-team/marp-core/blob/main/LICENSE",
+    "author": "Marp team (Yuki Hattori)",
+    "adaptationNote": "借鉴 marp-core 官方 Gaia 主题的学术深蓝（#1E3A5F）、琥珀金（#D97706）与暖象牙底色（#FFF8E7），改写为适合长文阅读与打印的 Word/PDF 学术报告主题。"
+  },
+  "theme": {
+    "name": "academic-gaia",
+    "primary": "1E3A5F",
+    "secondary": "2B4C7E",
+    "accent": "D97706",
+    "text": "1F2937",
+    "muted": "64748B",
+    "lightBg": "FFF8E7",
+    "codeBg": "F8F5EE",
+    "border": "E6DAC3",
+    "tableHeaderBg": "1E3A5F",
+    "tableHeaderText": "FFFFFF",
+    "tableStripeBg": "FFFDF7",
+    "fontEa": "PingFang SC",
+    "fontLatin": "Georgia",
+    "fontMono": "Courier New"
+  },
+  "sampleReport": {
+    "title": "湖南科技大学学科建设与办学特色调研报告",
+    "subtitle": "基于公开办学数据的工师融合发展模式分析",
+    "author": "高等教育研究课程组",
+    "date": "2026-12-04",
+    "includeToc": true,
+    "abstract": "本报告系统梳理湖南科技大学（HNUST）的历史沿革、校园办学规模、学科门类布局及「工师融合」人才培养特色，为高校学科评估与课程调研提供结构化参考。",
+    "sections": [
+      {
+        "heading": "一、学校历史沿革与办学定位",
+        "level": 1,
+        "body": "湖南科技大学坐落于湖南省湘潭市，肇始于 1949 年成立的湘北建设学院；2003 年由原湘潭工学院与湘潭师范学院合并组建而成。学校秉承「唯实惟新，至诚致志」校训，入选湖南省「双一流」建设高校。",
+        "quote": "唯实惟新，至诚致志 —— 兼具工科严谨求实底蕴与师范人文育人传统。"
+      },
+      {
+        "heading": "二、核心办学指标概览",
+        "level": 1,
+        "table": {
+          "headers": ["指标维度", "公开数据", "备注说明"],
+          "rows": [
+            ["校园占地面积", "3003.88 亩", "建筑面积 120.05 万平方米"],
+            ["教学院与专业", "21 个教学院 / 95 个本科专业", "含 24 个国家级一流本科专业"],
+            ["高水平学科", "7 个 ESI 全球前 1% 学科", "覆盖工程学、计算机科学、化学等"],
+            ["师资结构", "专任教师 1840 人", "博士学位教师占比约 74%"]
+          ]
+        }
+      },
+      {
+        "heading": "三、主要结论与建议",
+        "level": 1,
+        "bullets": [
+          "持续深化深海深地矿产资源、智能制造与安全工程等传统优势工科方向。",
+          "发挥师范与艺术学院特色，推进新工科与新文科交叉融合育人。"
+        ]
+      }
+    ],
+    "closing": "数据来源参考湖南科技大学官方网站公开简介，仅供教学与模板样例演示使用。"
+  }
+}

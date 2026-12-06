@@ -1,0 +1,34 @@
+{
+  "candidateLabel": "codex",
+  "caseId": "P03",
+  "repeatIndex": 0,
+  "registeredModel": "gpt-6.2-sol",
+  "registeredVendor": "openai",
+  "registeredTier": "medium",
+  "actualModel": null,
+  "actualVendor": null,
+  "modelEchoMatched": false,
+  "scoreEligible": false,
+  "ok": false,
+  "errorCode": "AUTH",
+  "errorDetail": "Reconnecting... 2/5 (unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses, cf-ray: a63de9f9e8762e23-LAX, request id: req_e5c67d341fc74524bb94051dd514a606)",
+  "exitCode": null,
+  "signal": "SIGTERM",
+  "durationMs": 18179,
+  "promptBytes": 9007,
+  "promptSha256": "cae7cb4fc356584758216fc38fb8b40053f2d3ffab69ed03c269caf861e41c3f",
+  "rawAnswer": "",
+  "rawAnswerBytes": 0,
+  "rawAnswerSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "trimmedDiffers": false,
+  "toolCalls": [
+    {
+      "type": "error"
+    }
+  ],
+  "toolCallsCount": 1,
+  "usage": null,
+  "eventsCount": 9,
+  "isolatedCwd": "/private/var/folders/rr/2qpzttyx1wx40qq10f3kf_1w0000gn/T/prompt-exam-run-e6F4GX/work/prompt-exam-cand-codex-uiHqTz",
+  "timestamp": "2026-12-02T22:54:34.247Z"
+}

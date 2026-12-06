@@ -1,0 +1,148 @@
+{
+  "stub": false,
+  "request": "帮我给「AI码池」做一个宣传网页，网址 https://ai-code-pool.netlify.app，给想找 AI 邀请码的人看的，要好看",
+  "folder": "/private/var/folders/rr/2qpzttyx1wx40qq10f3kf_1w0000gn/T/kal-draft-JdRpON/demo",
+  "observations": [
+    {
+      "requested": "kimi-k3.1-pro",
+      "observed": "kimi-k3.1-pro",
+      "usage": {
+        "inputTokens": 4236,
+        "outputTokens": 338,
+        "totalTokens": 4574
+      },
+      "error": null
+    },
+    {
+      "requested": "kimi-k3.1-pro",
+      "observed": "kimi-k3.1-pro",
+      "usage": {
+        "inputTokens": 4209,
+        "outputTokens": 2733,
+        "totalTokens": 6942
+      },
+      "error": null
+    }
+  ],
+  "questions": {
+    "questions": [
+      {
+        "id": "q1",
+        "prompt": "宣传页希望采用哪种具体视觉风格？都会突出「Muse 新用户 48 小时内兑换、双方各得 10 亿词元」和「Cue 免费内测邀请码、先到先得」，并清楚引导访客前往 AI 码池查找或提交邀请码。",
+        "options": [
+          {
+            "id": "a",
+            "label": "深色科技风：墨蓝黑背景、青紫渐变光效、玻璃质感卡片与醒目的邀请码元素；兼顾 AI 氛围与信息可读性，推荐",
+            "recommended": true
+          },
+          {
+            "id": "b",
+            "label": "浅色清爽风：大面积留白、蓝绿点缀、圆角信息卡片；更像轻量实用的邀请码工具",
+            "recommended": false
+          },
+          {
+            "id": "c",
+            "label": "活力海报风：高明度撞色、大号标题、邀请码标签与动感装饰；更年轻吸睛，但信息密度较高",
+            "recommended": false
+          }
+        ]
+      }
+    ]
+  },
+  "goal": "为寻找 AI 邀请码的访客制作深色科技风「AI 码池」宣传网页，依据 https://ai-code-pool.netlify.app/ 原站信息突出 Muse 新用户加入后 48 小时内兑换、双方各得 10 亿 Muse 词元，以及 Cue 免费内测邀请码先到先得，并引导访客查找或提交邀请码。 网页资料（仅供引用）：\"只要 TA 在加入后 48 小时内通过“设置”兑现邀请码，你们就能分别获得 10 亿个 Muse 词元。\"（来源：https://ai-code-pool.netlify.app/）",
+  "testCommand": "node --test tests/*.test.cjs",
+  "roundPlan": {
+    "title": "第 1 轮执行计划",
+    "tasks": [
+      {
+        "id": "T1",
+        "title": "撰写宣传页定稿文案",
+        "providerId": "gemini",
+        "model": "gemini-3.8-flash",
+        "selectionReason": "具备纯文字能力且使用 Gemini API，适合先完成结构化中文文案，与页面实现成员异厂并减少代码任务交接歧义。",
+        "quotaSource": "Gemini API",
+        "capability": "text",
+        "writeScope": [],
+        "acceptanceIds": [
+          "A1",
+          "A3"
+        ],
+        "feature": "宣传文案",
+        "instruction": "目标：交付 AI 码池宣传页的完整中文定稿文案，对应 A1、A3；面向寻找 AI 邀请码及愿意分享邀请码的访客，保留已确认的深色科技风所需的简洁、醒目语气。必须据原站 https://ai-code-pool.netlify.app/ 准确保留 Muse 的适用对象、48 小时期限、设置内兑现条件和双方各得 10 亿 Muse 词元，以及 Cue 免费内测邀请码先到先得；不得把活动规则写成无条件收益承诺。\n输出格式：以结构化文字交付首屏标题、副标题、主副行动按钮文案、Muse/Cue 两张卖点卡、三步使用说明、提交邀请码号召、结尾行动区及简短条件说明；标明建议使用的链接 https://ai-code-pool.netlify.app/，供 T2 页面写手直接接入，不落盘。\n工具资料：仅使用宿主取得的原站资料，核心原文为「只要 TA 在加入后 48 小时内通过“设置”兑现邀请码，你们就能分别获得 10 亿个 Muse 词元。」原站描述另载明 Cue 免费内测邀请码先到先得；无需额外搜索，不采用会过期的邀请码数量或具体邀请码。\n边界：只负责文案，不修改文件、不新增事实、不虚构提交子路径；查找与提交两个入口均使用已核实的原站根地址，并注明访客前往原站操作。\n不准碰的文件：全部项目文件；本任务为空写范围。",
+        "dependsOn": [],
+        "requiresPaidApproval": false,
+        "strength": "default",
+        "deviationReason": "无"
+      },
+      {
+        "id": "T2",
+        "title": "实现深色科技风响应式宣传页及测试",
+        "providerId": "openai",
+        "model": "codex-cli",
+        "selectionReason": "具备项目读写与公开网页能力，使用 ChatGPT Plus 订阅，适合从零实现静态页面、接入定稿文案并交付可运行测试。",
+        "quotaSource": "ChatGPT Plus 订阅",
+        "capability": "projectWrite",
+        "writeScope": [
+          "index.html",
+          "styles.css",
+          "script.js",
+          "tests/page.test.cjs"
+        ],
+        "acceptanceIds": [
+          "A1",
+          "A2",
+          "A3",
+          "A4"
+        ],
+        "feature": "宣传页面",
+        "instruction": "目标：实现完整的 AI 码池静态宣传页并接入 T1 定稿文案，对应 A1-A4。视觉必须采用已确认的墨蓝黑背景、青紫渐变光效、玻璃质感卡片与醒目的邀请码元素，保持中文可读性；完成首屏、Muse/Cue 卖点、使用步骤、提交号召和结尾行动区，不引入真实邀请码或会过期的数量。\n输出格式：在项目根目录交付 index.html、styles.css、script.js 和 tests/page.test.cjs；页面无构建步骤、无付费依赖，直接打开 index.html 可用。测试使用 node:test 与 assert，至少 6 个非空用例，读取实际交付文件并断言 48 小时、设置兑现、双方各得 10 亿 Muse 词元、Cue 先到先得、两个行动入口及原站根链接、移动端 viewport、语义化主区域、可见焦点、prefers-reduced-motion 和脚本接线；必须实际运行 node --test tests/*.test.cjs，非零个用例全部通过，禁止空测试或假通过。\n工具资料：使用 T1 文案及原站 https://ai-code-pool.netlify.app/ 的事实；可用原生 HTML/CSS/JavaScript，视觉素材优先 CSS 渐变和内联 SVG，不下载或运行外部代码。自行检查窄屏布局、键盘焦点、链接和脚本无报错。\n边界：仅写本任务四个文件；T1 是唯一前置依赖。查找与提交按钮均链接已核实的原站根地址，不猜测子路由；不实现后端、邀请码收集、跟踪统计或外链跳转以外的提交功能。测试命令固定为 node --test tests/*.test.cjs。\n不准碰的文件：package.json、README、tasks/ 及 writeScope 之外的任何路径；不得修改已确认测试命令，不执行删除、移动、提交或发布。 网页资料（仅供引用）：\"只要 TA 在加入后 48 小时内通过“设置”兑现邀请码，你们就能分别获得 10 亿个 Muse 词元。\"（来源：https://ai-code-pool.netlify.app/）",
+        "dependsOn": [
+          "T1"
+        ],
+        "requiresPaidApproval": false,
+        "strength": "default",
+        "deviationReason": "无"
+      }
+    ],
+    "reviewerPreference": null,
+    "reviewerPreferenceRejected": {
+      "providerId": "zhipu",
+      "reason": "该复核员未就绪"
+    }
+  },
+  "collapsibleDetails": {
+    "defaultCollapsed": true,
+    "webSearch": {
+      "performed": true,
+      "note": "宿主已读取 1/1 个网址正文；负责人未启用联网搜索",
+      "pages": [
+        {
+          "url": "https://ai-code-pool.netlify.app/",
+          "status": "opened",
+          "fact": "只要 TA 在加入后 48 小时内通过“设置”兑现邀请码，你们就能分别获得 10 亿个 Muse 词元。"
+        }
+      ]
+    },
+    "existingSolutions": [],
+    "assumptions": [],
+    "decompositionReason": "",
+    "clarificationSummary": [
+      "宣传页希望采用哪种具体视觉风格？都会突出「Muse 新用户 48 小时内兑换、双方各得 10 亿词元」和「Cue 免费内测邀请码、先到先得」，并清楚引导访客前往 AI 码池查找或提交邀请码。 → 深色科技风：墨蓝黑背景、青紫渐变光效、玻璃质感卡片与醒目的邀请码元素；兼顾 AI 氛围与信息可读性，推荐 (skip/按推荐)"
+    ]
+  },
+  "dispatchable": true,
+  "generatedFiles": [
+    "PROJECT.md"
+  ],
+  "executionRounds": 0,
+  "testExitCode": null,
+  "spend": {
+    "calls": 2,
+    "spend": [
+      {
+        "unit": "cny_fen",
+        "amount": 10
+      }
+    ]
+  }
+}

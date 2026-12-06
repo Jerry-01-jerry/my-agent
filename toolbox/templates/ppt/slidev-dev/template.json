@@ -1,0 +1,88 @@
+{
+  "id": "slidev-dev",
+  "kind": "ppt",
+  "name": "开发者暗色科技风",
+  "description": "全套午夜深蓝底色配青碧与天蓝高亮，适合技术架构分享、开源项目路演与工程设计评审。",
+  "source": {
+    "repo": "slidevjs/slidev",
+    "url": "https://github.com/slidevjs/slidev",
+    "license": "MIT",
+    "licenseUrl": "https://github.com/slidevjs/slidev/blob/main/LICENSE",
+    "author": "Anthony Fu",
+    "adaptationNote": "借鉴 Slidev 开发者演示文稿的暗色画布、青蓝强调色与模块化卡片布局，改写为纯 OOXML 16:9 PPTX 模板配置。"
+  },
+  "theme": {
+    "name": "slidev-dev",
+    "coverStyle": "dev-dark",
+    "primary": "14B8A6",
+    "accent": "38BDF8",
+    "dark": "020617",
+    "text": "F1F5F9",
+    "muted": "94A3B8",
+    "bg": "0B1120",
+    "cardBg": "131C31",
+    "border": "1E293B",
+    "coverBg": "0B1120",
+    "coverText": "F8FAFC",
+    "coverSubtext": "94A3B8",
+    "fontEa": "PingFang SC",
+    "fontLatin": "Menlo"
+  },
+  "recommendedLayouts": ["cover", "cards", "metrics", "two-column", "closing"],
+  "sampleDeck": {
+    "title": "零依赖 OOXML 引擎与沙盒安全实践",
+    "subtitle": "纯 Node.js 生成 PPTX / DOCX / 网页模板的架构拆解",
+    "author": "核心工程组 · Tech Talk",
+    "date": "2026-12",
+    "tag": "DEV ARCHITECTURE · SLIDEV",
+    "footer": "slidev-dev · 改写自 slidevjs/slidev (MIT)",
+    "slides": [
+      {
+        "layout": "cover",
+        "tag": "TECH TALK // ARCHITECTURE",
+        "title": "零依赖文档与模板引擎",
+        "subtitle": "纯 Node.js 实现安全沙盒、先选模管线与跨端离线交付",
+        "meta": "Core Infra Team  |  2026-12"
+      },
+      {
+        "layout": "cards",
+        "title": "核心模块解耦设计",
+        "subtitle": "零第三方原生依赖，冷启动 < 30ms",
+        "cards": [
+          { "title": "templates.js", "bullets": ["统一加载 registry.json", "严格校验 MIT/Apache", "按意图自动匹配模板"] },
+          { "title": "pptx.js", "bullets": ["原生 ZIP + PresentationML", "支持 5 套暗/亮色主题", "内嵌来源元数据"] },
+          { "title": "web.js", "bullets": ["语义化 HTML/CSS 槽位", "全量 HTML 转义防 XSS", "离线零 CDN 依赖"] }
+        ]
+      },
+      {
+        "layout": "metrics",
+        "title": "运行时性能与体量指标",
+        "subtitle": "Apple Silicon 本地压测结果",
+        "metrics": [
+          { "value": "18 ms", "label": "单份 PPT 生成", "detail": "5 页 16:9 标准文件" },
+          { "value": "0 依赖", "label": "外部运行库", "detail": "纯 Node.js 标准模块" },
+          { "value": "100%", "label": "离线可用率", "detail": "无外部字体/CDN 请求" },
+          { "value": "24 KB", "label": "平均产物大小", "detail": "结构紧凑无冗余资源" }
+        ]
+      },
+      {
+        "layout": "two-column",
+        "title": "安全边界与红线防护",
+        "left": {
+          "title": "路径与沙盒守卫",
+          "bullets": ["逐段 lstat 拦截符号链接逃逸", "禁止写入 .git 与 .env 敏感路径", "严格限制在批准写集内"]
+        },
+        "right": {
+          "title": "产物质量保障",
+          "bullets": ["ZIP CRC32 与 XML 合法性校验", "网页自动转义杜绝脚本注入", "Electron 无头截图视觉验收"]
+        }
+      },
+      {
+        "layout": "closing",
+        "tag": "EOF // QUESTIONS",
+        "title": "源码已就绪，欢迎评审",
+        "subtitle": "运行 node test/d2-templates.js 查看完整回归结果"
+      }
+    ]
+  }
+}

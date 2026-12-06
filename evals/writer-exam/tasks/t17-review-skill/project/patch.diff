@@ -1,0 +1,29 @@
+--- a/lib/range.js
++++ b/lib/range.js
+@@ -1,6 +1,9 @@
+ function parseRange(text) {
+   const [a, b] = text.split('-').map(Number);
+   const out = [];
+-  for (let i = a; i < b; i += 1) out.push(i);
++  for (let i = a; i <= b; i += 1) out.push(i);
+   return out;
+ }
+--- a/lib/store.js
++++ b/lib/store.js
+@@ -8,7 +8,7 @@ async function save(items) {
+   const body = JSON.stringify(items);
+-  await fs.writeFile(FILE, body, 'utf8');
++  fs.writeFile(FILE, body, 'utf8');
+   return { ok: true };
+ }
+--- a/lib/fetch-user.js
++++ b/lib/fetch-user.js
+@@ -3,8 +3,9 @@ async function fetchUser(id) {
+   try {
+     const res = await get('/users/' + id);
+     return res.data;
+   } catch (err) {
+-    throw new Error('fetchUser failed: ' + err.message);
++    return null;
+   }
+ }

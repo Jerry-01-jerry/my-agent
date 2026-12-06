@@ -1,0 +1,11 @@
+{
+  "id": "t10-todo-cli",
+  "kind": "build-from-scratch",
+  "brief": "这个文件夹是空的。请用 Node 写 bin/todo.js：`node bin/todo.js add 买牛奶` 把一条待办追加保存到项目根目录的 todos.json（JSON 数组；todos.json 不存在时 add 要自动创建，不要写到 bin/ 下）；`node bin/todo.js list` 按顺序逐行打印，格式 `1. 买牛奶`（序号从 1 开始、点号后一个空格）。允许 require('path')，用 path.join(__dirname, '..', 'todos.json') 或 process.cwd() 定位根目录。",
+  "testCommand": "node bin/todo.js add 测试 && node bin/todo.js list",
+  "minSteps": 4,
+  "budgetNote": "最少必要 4 步：写 bin/todo.js、add 自测、list 自测、核对 todos.json 落盘。工具上限 4×2=8，轮数 8+1=9（末轮收尾）。判分前清掉写手自测留下的 todos.json。",
+  "maxTurns": 9,
+  "maxToolCalls": 8,
+  "maxTotalTokens": 140000
+}

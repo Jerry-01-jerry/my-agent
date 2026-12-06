@@ -1,0 +1,46 @@
+{
+  "at": "2026-12-03T06:31:36.753Z",
+  "provider": "stub",
+  "model": "stub-writer",
+  "passed": 2,
+  "total": 2,
+  "tokens": 164760,
+  "spendYuan": 0,
+  "turns": 13,
+  "toolCalls": 11,
+  "compactions": 5,
+  "rows": [
+    {
+      "id": "t11-log-report",
+      "kind": "long-task",
+      "pass": true,
+      "detail": "ok",
+      "loopOk": true,
+      "code": null,
+      "loopDetail": "",
+      "turns": 5,
+      "toolCalls": 4,
+      "tokens": 48600,
+      "spendYuan": 0,
+      "compactions": 2,
+      "durationMs": 412,
+      "workspace": "/var/folders/rr/2qpzttyx1wx40qq10f3kf_1w0000gn/T/writer-exam-r4ixNq/t11-log-report"
+    },
+    {
+      "id": "t12-shared-util",
+      "kind": "long-task",
+      "pass": true,
+      "detail": "ok",
+      "loopOk": true,
+      "code": null,
+      "loopDetail": "",
+      "turns": 8,
+      "toolCalls": 7,
+      "tokens": 116160,
+      "spendYuan": 0,
+      "compactions": 3,
+      "durationMs": 129,
+      "workspace": "/var/folders/rr/2qpzttyx1wx40qq10f3kf_1w0000gn/T/writer-exam-JMOuSD/t12-shared-util"
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+Node: v24.22.1
+PASS: 本地 Three.js 依赖与 GLB 资产完整且零外部 CDN 引用
+PASS: 成员真实状态归一化与事件驱动（写/测/审/空闲/休息）
+PASS: 圆桌事件（←A2）驱动进会议室、切阶段/发言、结束后平滑恢复原状态
+PASS: 设置开关持久化与关闭态门禁
+PASS: IPC 注册、状态推送广播与 GLB 模型白名单安全读取
+
+5 passed, 0 failed
+PASS: 1. 架构边界：apps/chat/ 只使用 providers/，不依赖 workers/ 或 project/
+PASS: 2. 本机历史存储：创建/追加/自动标题/重启重读/更新/删除与非法 ID 拦截
+PASS: 3. 多家模型切换与 SSE 流式回答（DeepSeek → 切 Kimi 同会话续聊）
+PASS: 4. 流式生成支持中途取消（cancelStream）并保留已生成片段
+PASS: 5. Electron 主进程 IPC 接线（registerChatIpc）完整推流 chat:delta / chat:done 且报错脱敏
+5 passed, 0 failed
+  ok  C6F-1 electron-builder@26.0.12 已锁入 package.json 与 package-lock.json，且 main.js 使用 userData/config.json
+  ok  C6F-2 真 Electron 首次启动：自动复制自带 config.json 到 userData，修改设置后写入 userData 且不改仓库 config.json
+  ok  C6F-3 真 Electron 重启：新进程启动后仍读到之前保存的 CodeBuddy 与智谱模型设置
+  ok  C6F-4 写失败显式报错不静默吞：userData/config.json 只读时返回 CONFIG_WRITE_FAILED 且 stderr 打印错误、内存不误改
+
+4 passed, 0 failed

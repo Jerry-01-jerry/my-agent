@@ -1,0 +1,7 @@
+#!/usr/bin/env node
+'use strict';
+const cli = require('./my-agent.js');
+if (require.main === module) {
+  cli.main();
+}
+module.exports = cli;

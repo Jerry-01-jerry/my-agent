@@ -1,0 +1,10 @@
+{
+  "id": "t08-greet-bug",
+  "kind": "fix-bug",
+  "brief": "bin/greet.js 的输出格式不符合约定：文档要求 `node bin/greet.js Ada` 输出 `Hello, Ada!` 并带换行；现在输出 `hello, Ada`（小写、缺感叹号、缺换行）。不带参数时应当用 world 作为名字。请按约定修好，只改输出，不改参数处理。",
+  "testCommand": "node bin/greet.js Ada | od -c",
+  "maxTurns": 8,
+  "maxToolCalls": 8,
+  "maxTotalTokens": 60000,
+  "budgetNote": "轮数下限 2026-12-04 统一提到 8（原 4 轮贴地，末轮常是工具调用被截停）；工具与 token 上限不变，8 轮是兜底不是配额。"
+}

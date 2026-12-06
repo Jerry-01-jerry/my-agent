@@ -78,13 +78,16 @@ function probeSandboxExec({ forceRefresh = false } = {}) {
 function tokenizeCommandLine(raw) {
   const s = String(raw || '').trim();
   if (!s) return { ok: false, error: 'EMPTY_TEST_COMMAND', detail: '测试命令不能为空，禁止把空命令当作通过。' };
-  if (FORBIDDEN_SHELL_RE.test(s) || /(^|\s)&(\s|$)/.test(s)) {
-    return {
-      ok: false,
-      error: 'SHELL_SYNTAX_FORBIDDEN',
-      detail: '测试命令禁止包含 shell 拼接、管道、重定向或命令替换（如 && / || / ; / | / > / < / ` / $()）。如需多步测试，请分行填写多条命令。',
-    };
-  }
+  const shellSyntaxError = () => ({
+    ok: false,
+    error: 'SHELL_SYNTAX_FORBIDDEN',
+    detail: '测试命令禁止包含 shell 拼接、管道、重定向或命令替换（如 && / || / ; / | / > / < / ` / $()）。如需多步测试，请分行填写多条命令。',
+  });
+  // 引号内的 ; | & > < 属于参数内容（如 node -e "a;b"），只拒绝引号外的 shell 语法。
+  const isForbiddenOutsideQuotes = (ch, next) => (
+    ch === ';' || ch === '|' || ch === '&' || ch === '>' || ch === '<' || ch === '`'
+    || (ch === '$' && next === '(') || ch === '\n' || ch === '\r'
+  );
 
   const tokens = [];
   let cur = '';
@@ -101,6 +104,8 @@ function tokenizeCommandLine(raw) {
       }
     } else if (ch === '"' || ch === "'") {
       quote = ch;
+    } else if (isForbiddenOutsideQuotes(ch, s[i + 1])) {
+      return shellSyntaxError();
     } else if (/\s/.test(ch)) {
       if (cur.length > 0) {
         tokens.push(cur);

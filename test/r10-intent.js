@@ -256,6 +256,7 @@ async function runR10IntentTests(test) {
         return null;
       };
       return createProjectManager({
+        getDefaultLeader: () => 'openai',
         spaceId: SPACE_ID,
         groupChat: createGroupChat({ spaceId: SPACE_ID, getProvider: prov, availabilityOf: async (id) => id === 'gemini' }),
         getProvider: prov,
@@ -490,6 +491,7 @@ async function runR10IntentTests(test) {
 
       const prov = (id) => id === 'gemini' ? { chat: async () => ({ ok: true, message: { content: 'ok' } }) } : null;
       const pm = createProjectManager({
+        getDefaultLeader: () => 'openai',
         spaceId: SPACE_ID,
         groupChat: createGroupChat({ spaceId: SPACE_ID, getProvider: prov, availabilityOf: async (id) => id === 'gemini' }),
         getProvider: prov,
@@ -590,6 +592,7 @@ async function runR10IntentTests(test) {
     } : null;
 
     const pm = createProjectManager({
+      getDefaultLeader: () => 'openai',
       spaceId: SPACE_ID,
       skillPath: largeSkill,
       leaderPromptMaxBytes: 16 * 1024,
@@ -735,6 +738,7 @@ async function runR10IntentTests(test) {
       };
       const availabilityOf = async (id) => ({ available: ['openai', 'deepseek', 'gemini'].includes(id) });
       const leader = createLeader({
+        autonomyPricingTable: { 'gemini:gemini-3.8-flash': { paid: false, unit: 'calls', enforceableCap: true } },
         spaceId: 'casual',
         autonomyEventsV2: true,
         autonomyDataDir: root,
@@ -1371,6 +1375,7 @@ async function runR10IntentTests(test) {
 
       let capturedTask = null;
       const pm = createProjectManager({
+        getDefaultLeader: () => 'openai',
         spaceId: SPACE_ID,
         skillPath: customSkill,
         groupChat: createGroupChat({ spaceId: SPACE_ID, getProvider: () => null, availabilityOf: async () => false }),
@@ -1492,6 +1497,7 @@ async function runR10IntentTests(test) {
         let capturedSys = '';
         let capturedInst = '';
         const pm = createProjectManager({
+          getDefaultLeader: () => 'openai',
           spaceId: SPACE_ID,
           groupChat: createGroupChat({ spaceId: SPACE_ID, getProvider: () => null, availabilityOf: async () => false }),
           getProvider: () => null,
@@ -1623,6 +1629,7 @@ async function runR10IntentTests(test) {
 
       let writerCalls = 0;
       const pm = createProjectManager({
+        getDefaultLeader: () => 'openai',
         spaceId: SPACE_ID,
         groupChat: createGroupChat({ spaceId: SPACE_ID, getProvider: () => null, availabilityOf: async () => false }),
         getProvider: () => null,
@@ -1768,6 +1775,7 @@ async function runR10IntentTests(test) {
         spaceId: 'casual',
         autonomyEventsV2: true,
         autonomyDataDir: plainData,
+        autonomyPricingTable: { 'gemini:gemini-3.8-flash': { paid: false, unit: 'calls', enforceableCap: true } },
         getProvider: plainGetProvider,
         groupChat: createGroupChat({ spaceId: 'casual', getProvider: plainGetProvider, availabilityOf: avail }),
         availabilityOf: avail,

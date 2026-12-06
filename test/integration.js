@@ -2,6 +2,7 @@
 //   npx electron test/integration.js
 // 覆盖：自动分派、缺 key 预检回退、请求失败回退（不占轮次）、工具调用回灌、
 // 联网回退、混合拆分、无效选择、Kimi 跨轮 reasoning 回灌、MAX_ROUNDS 上限。
+require('./_isolate-env');
 const assert = require('assert');
 const http = require('http');
 const fs = require('fs');
@@ -15,11 +16,15 @@ const TEST_USER_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'my-agent-integ-ud-
 app.setPath('userData', TEST_USER_DATA);
 process.env.MY_AGENT_TEST_MODE = '1';
 
-const NOTE_PATH = path.join(os.homedir(), 'Desktop', 'qoder-test-note.txt');
-fs.writeFileSync(NOTE_PATH, '测试内容：今天晴，适合出门。');
+const NOTE_DIR = fs.mkdtempSync(path.join(os.homedir(), 'Desktop', 'my-agent-integ-'));
+const NOTE_PATH = path.join(NOTE_DIR, 'qoder-test-note.txt');
+const NOTE_ALIAS = '~/Desktop/' + path.basename(NOTE_DIR) + '/qoder-test-note.txt';
+fs.writeFileSync(NOTE_PATH, '测试内容：今天晴，适合出门。', { flag: 'wx' });
 
 const requests = [];
 const interactionsRequests = [];
+const configOnlyDshKey = crypto.randomBytes(32).toString('hex');
+let testingConfigOnlyKey = true;
 let interactionsError = null;
 let chatCount = 0;
 
@@ -209,7 +214,7 @@ const server = http.createServer((req, res) => {
           schemaVersion: 1,
           title: '本地文件与公开检索协作计划 v2',
           tasks: [
-            { id: 'T1', title: '读本地天气笔记', providerId: 'deepseek', instruction: '请读一下 ~/Desktop/qoder-test-note.txt 并提取天气', kind: 'code', capability: 'localFiles', dependsOn: [] },
+            { id: 'T1', title: '读本地天气笔记', providerId: 'deepseek', instruction: '请读一下 ' + NOTE_ALIAS + ' 并提取天气', kind: 'code', capability: 'localFiles', dependsOn: [] },
             { id: 'T2', title: '整理出行建议', providerId: 'doubao', instruction: '根据 T1 的结果写一句简短出行建议', kind: 'chineseChat', capability: 'text', dependsOn: ['T1'] },
             { id: 'T3', title: '检索公开气象', providerId: 'gemini', instruction: '联网查一下公开气象指数', kind: 'research', capability: 'publicWeb', dependsOn: [] },
           ],
@@ -314,7 +319,7 @@ const server = http.createServer((req, res) => {
     if (user.includes('读一下') && body.tools) {
       writeChunked(res,
         deltaFrame({ role: 'assistant' }) +
-        deltaFrame({ tool_calls: [{ index: 0, id: 'call_read_1', function: { name: 'read_', arguments: '{"path":"~/Desktop/qoder-' } }] }) +
+        deltaFrame({ tool_calls: [{ index: 0, id: 'call_read_1', function: { name: 'read_', arguments: JSON.stringify({ path: NOTE_ALIAS }).split('test-note.txt')[0] } }] }) +
         deltaFrame({ tool_calls: [{ index: 0, function: { name: 'file', arguments: 'test-note.txt"}' } }] }, 'tool_calls') +
         'data: [DONE]\n\n');
       return;
@@ -342,13 +347,24 @@ async function test(name, fn) {
     console.log('FAIL  ' + name + '\n      ' + (err && err.message));
   }
 }
+async function testLegacyProject(name, fn) {
+  await test(name, async () => {
+    const previous = global.__TEST_SPACE_AUTONOMY_V2__;
+    global.__TEST_SPACE_AUTONOMY_V2__ = () => false;
+    try { await fn(); } finally {
+      if (previous) global.__TEST_SPACE_AUTONOMY_V2__ = previous;
+      else delete global.__TEST_SPACE_AUTONOMY_V2__;
+    }
+  });
+}
+
 function skipTest(name, reason) {
   skipped++;
   console.log(`skip  ${name} — ${reason}`);
 }
 
 function cleanup() {
-  try { fs.unlinkSync(NOTE_PATH); } catch (_) {}
+  try { fs.rmSync(NOTE_DIR, { recursive: true }); } catch (_) {}
   try { fs.rmSync(TEST_USER_DATA, { recursive: true, force: true }); } catch (_) {}
 }
 
@@ -366,9 +382,53 @@ app.whenReady().then(async () => {
   // 收集状态事件，验证 streamId 不撞号
   await wc.executeJavaScript(`window.__statuses = []; window.api.onStatus((s) => window.__statuses.push(s)); true`);
 
+  await test('R11-LNET2 普通配置的假 key 只进入 DSH 两工位的子进程环境', async () => {
+    const workers = require('../workers');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lnet2-child-'));
+    const cli = path.join(root, 'dsh');
+    const previousBin = process.env.DSH_CLI_BIN;
+    try {
+      assert.strictEqual(process.env.DEEPSEEK_API_KEY, undefined);
+      const directory = workers.listRoleSplitAdapters();
+      assert.ok(!JSON.stringify(directory).includes(configOnlyDshKey));
+      const digest = crypto.createHash('sha256').update(configOnlyDshKey).digest('hex');
+      fs.writeFileSync(cli, [
+        '#!/usr/bin/env node',
+        "const fs = require('node:fs');",
+        "const key = process.env.DEEPSEEK_API_KEY || '';",
+        `if (require('node:crypto').createHash('sha256').update(key).digest('hex') !== ${JSON.stringify(digest)}) process.exit(2);`,
+        "const input = fs.readFileSync(0, 'utf8');",
+        "if (process.argv.join(' ').includes(key) || input.includes(key)) process.exit(3);",
+        "if (input === 'echo-error') { process.stderr.write(key); process.exit(4); }",
+        "console.log(JSON.stringify({ model: 'deepseek-v4', files: [{ path: 'tests/demo.js', source: 'void 0' }] }));",
+      ].join('\n'), { mode: 0o755 });
+      process.env.DSH_CLI_BIN = cli;
+      for (const kind of ['writer', 'tester']) {
+        const adapter = workers.getRoleSplitAdapter(`cli-${kind}:dsh`);
+        assert.ok(adapter, kind);
+        const res = await adapter.invoke({ request: { sandboxDir: root, instruction: 'check', wire: 'check' } });
+        assert.ok(res.ok, res.code);
+        assert.strictEqual(res.meta.modelEchoed, true);
+        assert.ok(!JSON.stringify(res).includes(configOnlyDshKey));
+        const failure = await adapter.invoke({ request: { sandboxDir: root, instruction: 'echo-error', wire: 'echo-error' } });
+        assert.strictEqual(failure.ok, false);
+        assert.ok(!JSON.stringify(failure).includes(configOnlyDshKey));
+      }
+      assert.deepStrictEqual(fs.readdirSync(root), ['dsh']);
+      assert.ok(!fs.readFileSync(cli, 'utf8').includes(configOnlyDshKey));
+      assert.strictEqual(process.env.DEEPSEEK_API_KEY, undefined);
+    } finally {
+      testingConfigOnlyKey = false;
+      process.env.DEEPSEEK_API_KEY = 'integration-test-key';
+      if (previousBin === undefined) delete process.env.DSH_CLI_BIN;
+      else process.env.DSH_CLI_BIN = previousBin;
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   await test('provider 状态：deepseek/kimi 有 key，openai 无', async () => {
     const status = await wc.executeJavaScript('window.api.getProviderStatus()');
-    assert.strictEqual(status.length, 5);
+    assert.strictEqual(status.length, 6);
     assert.strictEqual(status.find((p) => p.id === 'deepseek').hasKey, true);
     assert.strictEqual(status.find((p) => p.id === 'kimi').hasKey, true);
     assert.strictEqual(status.find((p) => p.id === 'openai').hasKey, false);
@@ -391,7 +451,7 @@ app.whenReady().then(async () => {
 
   await test('手动 DeepSeek + 读文件 → 拆包 tool_call 执行并回灌，tool_call_id 对上', async () => {
     const before = requests.length;
-    const r = await call(user('读一下 ~/Desktop/qoder-test-note.txt，一句话总结'), 'deepseek', 't-tool');
+    const r = await call(user('读一下 ' + NOTE_ALIAS + '，一句话总结'), 'deepseek', 't-tool');
     assert.strictEqual(r.ok, true);
     assert.ok(r.steps.some((s) => s.name === 'read_file' && s.ok));
     assert.ok(r.text.includes('今天晴'));
@@ -420,7 +480,7 @@ app.whenReady().then(async () => {
 
   await test('混合任务 → 直接拆分提示，不发模型请求', async () => {
     const before = chatCount;
-    const r = await call(user('联网查一下最新版本，顺便读一下 ~/Desktop/qoder-test-note.txt'), 'auto', 't-mixed');
+    const r = await call(user('联网查一下最新版本，顺便读一下 ' + NOTE_ALIAS), 'auto', 't-mixed');
     assert.strictEqual(r.ok, true);
     assert.strictEqual(r.mode, 'mixed');
     assert.ok(r.text.includes('拆成两条'));
@@ -713,15 +773,16 @@ app.whenReady().then(async () => {
     delete process.env.DOUBAO_API_KEY;
   });
 
-  // ── 阶段② 负责人窗口两窗端到端集成测试 ─────────────────────────────
+  // ── 阶段② 负责人端到端集成测试（C1F：点击 #open-leader 与 leader:openWindow 改走单窗口内嵌私聊，不再弹第二窗；历史 leader.html 回归用例仅通过测试专用夹具加载参考页）──
   async function openAndGetLeaderWindow() {
     const existing = BrowserWindow.getAllWindows().find((w) => w !== win && !w.isDestroyed());
     if (existing) return existing;
-    const createdPromise = new Promise((resolve) =>
-      app.once('browser-window-created', (_e, w) => resolve(w))
-    );
-    await wc.executeJavaScript(`document.getElementById('open-leader').click(); true`);
-    const lw = await createdPromise;
+    const svc = global.__MY_AGENT_TEST_SERVICES__;
+    const res = svc && typeof svc.openLegacyLeaderWindowForTest === 'function'
+      ? svc.openLegacyLeaderWindowForTest()
+      : null;
+    const lw = (res && res.win) || BrowserWindow.getAllWindows().find((w) => w !== win && !w.isDestroyed());
+    assert.ok(lw, '测试专用夹具应能加载保留作参考的 leader.html');
     if (lw.webContents.isLoading()) {
       await new Promise((r) => lw.webContents.once('did-finish-load', r));
     }
@@ -732,16 +793,34 @@ app.whenReady().then(async () => {
   let draftV1 = null;
   let draftV2 = null;
 
-  await test('负责人两窗：打开/聚焦唯一窗口、GPT CLI 不可用回退 DeepSeek Pro、修改草案后旧版本不可派发且确认前零工人调用', async () => {
+  await test('负责人入口（C1F 单窗口内嵌）与计划起草：#open-leader / openLeaderWindow 不开第二窗、GPT CLI 不可用回退 DeepSeek Pro、修改草案后旧版本不可派发且确认前零工人调用', async () => {
     process.env.DOUBAO_API_KEY = 'integration-test-key';
     process.env.GEMINI_API_KEY = 'integration-test-key';
 
-    leaderWin = await openAndGetLeaderWindow();
-    assert.strictEqual(BrowserWindow.getAllWindows().length, 2, '应恰好打开两个窗口');
-    // 再次点击主窗口「负责人」按钮应聚焦已有窗口，不重复创建
+    // C1F 新行为：点击 #open-leader 与调用 window.api.openLeaderWindow 均切到主窗口内嵌「负责人」私聊，绝不开第二个窗口
     await wc.executeJavaScript(`document.getElementById('open-leader').click(); true`);
     await new Promise((r) => setTimeout(r, 80));
-    assert.strictEqual(BrowserWindow.getAllWindows().length, 2, '负责人窗口必须唯一');
+    assert.strictEqual(BrowserWindow.getAllWindows().length, 1, 'C1F：点击 #open-leader 不得打开第二个窗口');
+    const afterBtnClick = await wc.executeJavaScript(`({
+      activeView: window.V32Shell && window.V32Shell.getState().activeView,
+      leaderVisible: getComputedStyle(document.getElementById('leader-log')).display !== 'none',
+    })`);
+    assert.strictEqual(afterBtnClick.activeView, 'leader', '点击 #open-leader 应切入主窗口负责人私聊');
+    assert.strictEqual(afterBtnClick.leaderVisible, true, '负责人私聊流应可见');
+
+    // 切回主群后再直接调用旧 IPC window.api.openLeaderWindow()，仍只保留 1 个窗口并切回负责人私聊
+    await wc.executeJavaScript(`window.V32Shell.enterMainGroup(); document.querySelector('.mode-btn[data-provider="group"]').click(); window.V32Shell.refresh(); true`);
+    const ipcRes = await wc.executeJavaScript(`window.api.openLeaderWindow()`);
+    await new Promise((r) => setTimeout(r, 80));
+    assert.strictEqual(ipcRes && ipcRes.ok, true, 'leader:openWindow 应返回 ok:true');
+    assert.strictEqual(ipcRes && ipcRes.inline, true, 'leader:openWindow 应标记 inline:true');
+    assert.strictEqual(BrowserWindow.getAllWindows().length, 1, 'C1F：调用 leader:openWindow 不得打开第二个窗口');
+    const afterIpc = await wc.executeJavaScript(`window.V32Shell && window.V32Shell.getState().activeView`);
+    assert.strictEqual(afterIpc, 'leader', '调用 leader:openWindow 应通知主窗口切入负责人私聊');
+
+    // 切回群聊视图供后续群聊断言使用，并用测试夹具加载 leader.html 参考页继续核对历史起草/派发契约
+    await wc.executeJavaScript(`window.V32Shell.enterMainGroup(); document.querySelector('.mode-btn[data-provider="group"]').click(); window.V32Shell.refresh(); true`);
+    leaderWin = await openAndGetLeaderWindow();
 
     const lwc = leaderWin.webContents;
     await waitUntil(() =>
@@ -1330,7 +1409,7 @@ app.whenReady().then(async () => {
     }
   });
 
-  await test('R6 集成：项目模式完整两轮闭环（选目录→出草稿→确认派发→第1轮测试失败→复核→第2轮修复通过→两窗摘要一致→一键撤销）', async () => {
+  await testLegacyProject('R6 集成：项目模式完整两轮闭环（选目录→出草稿→确认派发→第1轮测试失败→复核→第2轮修复通过→两窗摘要一致→一键撤销）', async () => {
     const tmpRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'my-agent-r6-int-')));
     const projDir = path.join(tmpRoot, 'demo-calc');
     const stateFile = path.join(tmpRoot, 'codex-state.json');
@@ -1364,6 +1443,11 @@ app.whenReady().then(async () => {
         '    const payload = stdin.includes("准备进入第")',
         '      ? { title: "第 2 轮修复", tasks: [{ id: "T2", title: "修复加法", providerId: "openai", capability: "projectWrite", acceptanceIds: ["A1"], instruction: "fix calc.add", dependsOn: [] }] }',
         '      : { goal: "修复 calc.add 并通过测试", statusSummary: "当前 add 实现错误", acceptance: [{ id: "A1", text: "add(2,3)===5" }], testCommand: "node test.js", roundPlan: { title: "第 1 轮实现", tasks: [{ id: "T1", title: "修改 calc.js", providerId: "openai", capability: "projectWrite", acceptanceIds: ["A1"], instruction: "edit calc.js", dependsOn: [] }] } };',
+        '    if (payload.goal) {',
+        `      if (!args.includes('web_search="live"') || stdin.includes("严禁联网")) process.exit(2);`,
+        '      payload.webSearch = { performed: true, note: "查算例文档", pages: [{ url: "https://calc.example/demo", status: "opened", fact: "算例页列出负数相加" }, { url: "https://calc.example/down", status: "unavailable" }] };',
+        '      console.log(JSON.stringify({ type: "item.completed", item: { type: "web_search" } }));',
+        '    }',
         '    console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: JSON.stringify(payload) } }));',
         '    console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 100, output_tokens: 40 } }));',
         '    process.exit(0);',
@@ -1412,7 +1496,7 @@ app.whenReady().then(async () => {
 
       // 2) 输入目标点击生成草稿（确认前零工人写调用）
       await lwc.executeJavaScript(`
-        document.getElementById('box').value = '修复 calc.add';
+        document.getElementById('box').value = '修复 calc.add，参考 https://calc.example/demo 和 https://calc.example/down';
         document.getElementById('propose-btn').click();
         true
       `);
@@ -1432,6 +1516,20 @@ app.whenReady().then(async () => {
       })`);
       assert.ok(uiCard.writeBadge.includes('写入为事后拦截'), '界面应标明写入为事后拦截');
       assert.strictEqual(uiCard.testCmd, 'node test.js');
+      const researchUi = await lwc.executeJavaScript(`(() => {
+        const line = document.getElementById('proj-search-status');
+        const details = document.getElementById('proj-collapsible-details');
+        const collapsed = !details.open;
+        details.open = true;
+        return { collapsed, summary: line.innerText, visible: line.getClientRects().length > 0, details: details.innerText, url: details.querySelector('a')?.href };
+      })()`);
+      assert.ok(researchUi.visible && researchUi.collapsed);
+      assert.match(researchUi.summary, /联网：查了.*查算例文档/);
+      assert.match(researchUi.details, /算例页列出负数相加/);
+      assert.ok(researchUi.details.includes('https://calc.example/demo'));
+      assert.match(researchUi.details, /网址打不开/);
+      assert.strictEqual(researchUi.url, 'https://calc.example/demo');
+
 
       // 3) 点击确认并派发，自动跑 2 轮（第 1 轮测试失败 → 复核 → 第 2 轮修复通过）
       await lwc.executeJavaScript(`document.getElementById('dispatch-btn').click(); true`);
@@ -1515,7 +1613,7 @@ app.whenReady().then(async () => {
     }
   });
 
-  await test('R6-E 集成：P1 宿主注入无 process.env 完成、P2 确认卡实算明示、P3 改测试不暂停、P4/P5 独立暂停禁批准与时长结算、P6 绑 .env 即时提示', async () => {
+  await testLegacyProject('R6-E 集成：P1 宿主注入无 process.env 完成、P2 确认卡实算明示、P3 改测试不暂停、P4/P5 独立暂停禁批准与时长结算、P6 绑 .env 即时提示', async () => {
     const tmpRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'my-agent-r6e-int-')));
     const envProjDir = path.join(tmpRoot, 'env-proj');
     const projDir = path.join(tmpRoot, 'clean-proj');
@@ -1635,11 +1733,13 @@ app.whenReady().then(async () => {
         lwc.executeJavaScript(`document.getElementById('project-confirm-card').style.display !== 'none' && !document.getElementById('dispatch-btn').disabled`)
       );
       const p2Unavail = await lwc.executeJavaScript(`({
+        search: document.getElementById('proj-search-status').innerText,
         pillText: document.getElementById('proj-reviewer-pill').textContent,
         pillClass: document.getElementById('proj-reviewer-pill').className,
         issuesDisplay: document.getElementById('plan-issues').style.display,
         issuesText: document.getElementById('plan-issues').textContent,
       })`);
+      assert.match(p2Unavail.search, /联网：本次未联网/);
       assert.ok(p2Unavail.pillText.includes('独立复核不可用'), 'P2：无复核 key 时徽标必须明示不可用');
       assert.ok(p2Unavail.pillClass.includes('bad'), 'P2：无复核 key 时徽标应标红(bad)');
       assert.strictEqual(p2Unavail.issuesDisplay, 'flex');
@@ -1975,9 +2075,11 @@ app.whenReady().then(async () => {
         }
       })()`);
       assert.strictEqual(projOut.res.ok, true, JSON.stringify(projOut.res));
-      assert.ok(
+      // X10 #35：已移除 P1-5 项目群禁联网强制改写，此处不再要求输出禁用提示，仍验证 CATEGORY_MAP.live 不被污染
+      assert.strictEqual(
         projOut.events.some((s) => s.type === 'notice' && String(s.reason || '').includes('项目群内已禁用联网模式')),
-        '项目群内应提示禁用联网模式: ' + JSON.stringify(projOut.events)
+        false,
+        'X10 #35 后项目群不应再提示禁用联网模式: ' + JSON.stringify(projOut.events)
       );
       assert.deepStrictEqual(
         { provider: routerMod.CATEGORY_MAP.live.provider, mode: routerMod.CATEGORY_MAP.live.mode },
@@ -2313,7 +2415,7 @@ app.whenReady().then(async () => {
     skipTest(R7G_REAL_CODEX_NAME, '已跳过（设 RUN_REAL_CODEX=1 运行）');
   }
 
-  await test('R7B 集成：闲聊自动找目录建议卡 + 「换一个」「用这个」走 createSpace 自动出草稿 + Notion 假 fetch 写入与零 key 泄露', async () => {
+  await testLegacyProject('R7B 集成：闲聊自动找目录建议卡 + 「换一个」「用这个」走 createSpace 自动出草稿 + Notion 假 fetch 写入与零 key 泄露', async () => {
     const tmpRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'my-agent-r7b-int-')));
     const fakeHome = path.join(tmpRoot, 'home');
     const desktop = path.join(fakeHome, 'Desktop');
@@ -2587,7 +2689,7 @@ app.whenReady().then(async () => {
     }
   });
 
-  await test('R7C-D 集成：左侧栏 Kiro/AutoClaw/DSH 悬空链接文案 + O-1「状态未知」点刷新提示与项目草稿实算同步刷新面板', async () => {
+  await testLegacyProject('R7C-D 集成：左侧栏 Kiro/AutoClaw/DSH 悬空链接文案 + O-1「状态未知」点刷新提示与项目草稿实算同步刷新面板', async () => {
     const tmpRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'my-agent-r7d-int-')));
     const projDir = path.join(tmpRoot, 'r7d-o1-proj');
     const fakeCodexPath = path.join(tmpRoot, 'fake-codex-r7d.js');
@@ -2665,7 +2767,7 @@ app.whenReady().then(async () => {
       );
 
       // 2) 新建项目群并生成项目草稿 → 实算 Copilot 已就绪应自动同步刷新主窗左侧栏（O-1）；AutoClaw 硬停用保持「未启用」
-      const created = await wc.executeJavaScript(`window.api.spaceCreate({ name: 'R7D-O1同步验证' })`);
+      const created = await wc.executeJavaScript(`window.api.spaceCreate({ name: 'R7D-O1同步验证', leaderProviderId: 'openai' })`);
       assert.strictEqual(created.ok, true, JSON.stringify(created));
       createdSpaceId = created.space.spaceId;
       await wc.executeJavaScript(`window.api.spaceSelect(${JSON.stringify(createdSpaceId)})`);
@@ -2838,7 +2940,7 @@ app.whenReady().then(async () => {
     console.log(`SKIP  ${R7D_REAL_CLI_NAME}（默认跳过；设 RUN_REAL_CLI=1 运行）`);
   }
 
-  await test('R7C-G 集成（智谱复核面板未配置/就绪 + 模型下拉写 config.json + 确认卡复核链含智谱且零 key 泄露）', async () => {
+  await testLegacyProject('R7C-G 集成（智谱复核面板未配置/就绪 + 模型下拉写 config.json + 确认卡复核链含智谱且零 key 泄露）', async () => {
     const tmpRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'my-agent-r7cg-int-')));
     const tmpCfg = path.join(tmpRoot, 'config.json');
     fs.copyFileSync(path.join(__dirname, '..', 'config.json'), tmpCfg);
@@ -2939,7 +3041,7 @@ app.whenReady().then(async () => {
       );
 
       global.__TEST_CHOOSE_FOLDER_HOOK__ = async () => ({ ok: true, filePath: projDir });
-      const created = await wc.executeJavaScript(`window.api.spaceCreate({ name: 'R7CG-智谱复核验证' })`);
+      const created = await wc.executeJavaScript(`window.api.spaceCreate({ name: 'R7CG-智谱复核验证', leaderProviderId: 'openai' })`);
       assert.strictEqual(created.ok, true, JSON.stringify(created));
       createdSpaceId = created.space.spaceId;
       await wc.executeJavaScript(`window.api.spaceSelect(${JSON.stringify(createdSpaceId)})`);
@@ -4068,7 +4170,7 @@ app.whenReady().then(async () => {
     }
   });
 
-  await test('R10-G 集成：按群默认开关关闭、per-space 负责人/协作模式、两窗确认卡/N倍费用/选型/折叠细节/付费卡安全边界与纯文本防XSS', async () => {
+  await test('R10-G 集成：项目默认启用、旧版兼容、per-space 负责人/协作模式、两窗确认卡/N倍费用/选型/折叠细节/付费卡安全边界与纯文本防XSS', async () => {
     const { spacesManager } = global.__MY_AGENT_TEST_SERVICES__;
     const tmpRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'r10-g-int-')));
     const projOff = path.join(tmpRoot, 'proj-off');
@@ -4086,10 +4188,18 @@ app.whenReady().then(async () => {
       'utf8',
     );
 
-    // 1) 生产默认开关必须关闭，且讨论按钮隐藏
-    const spOff = spacesManager.createSpace({ rawDir: projOff, name: 'G默认关闭' });
+    // Normal project defaults and an explicitly selected legacy space are both covered.
+    const defaultDir = path.join(tmpRoot, 'default-project');
+    fs.mkdirSync(defaultDir);
+    const normal = spacesManager.createSpace({ rawDir: defaultDir, name: '默认项目' });
+    assert.ok(normal.ok);
+    assert.equal(spacesManager.isSpaceAutonomyV2Enabled(normal.spaceId), true);
+    assert.equal(spacesManager.getRuntime(normal.spaceId).leader.getState().project.autonomyEventsV2, true);
+    assert.equal(spacesManager.isSpaceAutonomyV2Enabled('casual'), false);
+    global.__TEST_SPACE_AUTONOMY_V2__ = () => false;
+    const spOff = spacesManager.createSpace({ rawDir: projOff, name: 'G旧版兼容' });
     assert.strictEqual(spOff.ok, true, JSON.stringify(spOff));
-    assert.strictEqual(spacesManager.isSpaceAutonomyV2Enabled(spOff.spaceId), false, '生产默认 autonomyEventsV2 必须关闭');
+    assert.strictEqual(spacesManager.isSpaceAutonomyV2Enabled(spOff.spaceId), false, '显式旧版项目保持旧界面');
 
     spacesManager.selectSpace(spOff.spaceId);
     await waitUntil(() => wc.executeJavaScript(`currentSpaceId === ${JSON.stringify(spOff.spaceId)}`));
@@ -4186,7 +4296,7 @@ app.whenReady().then(async () => {
       assert.strictEqual(layoutCheck[0].inComposer, true, 'leader.html 协作模式选择器必须位于输入框旁');
       assert.strictEqual(layoutCheck[0].leaderVal, 'deepseek');
       assert.notStrictEqual(layoutCheck[0].discussDisplay, 'none');
-      assert.strictEqual(layoutCheck[1].inComposer, true, 'index.html 协作模式选择器必须位于输入框旁');
+      assert.strictEqual(layoutCheck[1].inComposer, false, 'Muse 12-06 00:40 裁定 #64：主群输入框不显示协作模式选择器');
       assert.strictEqual(layoutCheck[1].spaceLeaderVal, 'deepseek');
 
       // 3) 付费起草卡安全边界：IPC 拒认金额/授权字段；负责人窗点卡批准成功
@@ -4286,7 +4396,7 @@ app.whenReady().then(async () => {
       assert.strictEqual(lateApproveA.error, 'STALE_CONTEXT');
     } finally {
       delete global.__TEST_SPACE_AUTONOMY_V2__;
-      for (const spId of [spOff.spaceId, spA?.spaceId, spB?.spaceId].filter(Boolean)) {
+      for (const spId of [normal.spaceId, spOff.spaceId, spA?.spaceId, spB?.spaceId].filter(Boolean)) {
         try { spacesManager.getRuntime(spId)?.leader?.closeMemberStores?.(); } catch (_) {}
       }
       spacesManager.selectSpace('casual');
@@ -4653,12 +4763,19 @@ app.whenReady().then(async () => {
       const bHash = roleInt.sha256Text('base');
       const fHash = roleInt.sha256Text('final');
       const mergeStaged = pmA.stageRoleSplitMergeCard({
+        modelEchoSummary: { requestValue: ['t1'], echoVerified: [], note: '请求值、未经回显' },
         baselineTreeHash: bHash,
         finalTreeHash: fHash,
         ops: [{ op: 'add', relPath: 'c.js', beforeHash: null, afterHash: roleInt.sha256Text('c') }],
         sensitiveOps: [{ id: 'op-1', path: 'c.js' }],
       });
       assert.strictEqual(mergeStaged.ok, true);
+      await Promise.all([lwc.executeJavaScript('loadLeaderMemberView()'), wc.executeJavaScript('loadMemberCollabView()')]);
+      for (const [view, prefix] of [[lwc, 'leader'], [wc, 'member']]) {
+        const rendered = await view.executeJavaScript(`document.getElementById('${prefix}-rolesplit-meta').innerText`);
+        assert.match(rendered, /模型：请求值、未经回显（t1）/);
+      }
+
 
       let applyCalls = 0;
       global.__TEST_ROLE_SPLIT_APPLY__ = async () => {
@@ -5667,7 +5784,7 @@ setTimeout(() => {
 server.listen(0, '127.0.0.1', () => {
   const base = 'http://127.0.0.1:' + server.address().port;
   const url = base + '/chat/completions';
-  process.env.DEEPSEEK_API_KEY = 'integration-test-key';
+  delete process.env.DEEPSEEK_API_KEY;
   process.env.MOONSHOT_API_KEY = 'integration-test-key';
   process.env.DEEPSEEK_BASE_URL = url;
   process.env.MOONSHOT_BASE_URL = url;
@@ -5680,6 +5797,7 @@ server.listen(0, '127.0.0.1', () => {
   global.__TEST_ORIG_ENV_GET__ = envMod.get.bind(envMod);
   global.__TEST_SAVED_ZHIPU_KEY__ = process.env.ZHIPU_API_KEY || '';
   envMod.get = (envName) => {
+    if (testingConfigOnlyKey && envName === 'DEEPSEEK_API_KEY') return configOnlyDshKey;
     const v = process.env[envName];
     return typeof v === 'string' && v.trim() ? v.trim() : '';
   };

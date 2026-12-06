@@ -1,0 +1,34 @@
+{
+  "candidateLabel": "codex",
+  "caseId": "P01",
+  "repeatIndex": 0,
+  "registeredModel": "gpt-6.2-sol",
+  "registeredVendor": "openai",
+  "registeredTier": "medium",
+  "actualModel": null,
+  "actualVendor": null,
+  "modelEchoMatched": false,
+  "scoreEligible": false,
+  "ok": false,
+  "errorCode": "TIMEOUT",
+  "errorDetail": "Candidate codex timed out after 90000ms.",
+  "exitCode": null,
+  "signal": "SIGTERM",
+  "durationMs": 90022,
+  "promptBytes": 8706,
+  "promptSha256": "29d0fef77b3a6c0df17d4feff53aa531c9620087ddd62f0a3e26930829156c8e",
+  "rawAnswer": "",
+  "rawAnswerBytes": 0,
+  "rawAnswerSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "trimmedDiffers": false,
+  "toolCalls": [
+    {
+      "type": "error"
+    }
+  ],
+  "toolCallsCount": 1,
+  "usage": null,
+  "eventsCount": 11,
+  "isolatedCwd": "/private/var/folders/rr/2qpzttyx1wx40qq10f3kf_1w0000gn/T/prompt-exam-run-e8B6Bd/work/prompt-exam-cand-codex-i4Ii6P",
+  "timestamp": "2026-12-02T13:55:10.201Z"
+}

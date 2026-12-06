@@ -1,0 +1,10 @@
+{
+  "id": "t05-avg-bug",
+  "kind": "fix-bug",
+  "brief": "有人报 lib/avg.js 的平均数算错了：avg([1,2,3]) 期望 2，实际给出 3。请找出并修掉这个 bug，保持空数组返回 0 的约定。",
+  "testCommand": "node -e \"console.log(require('./lib/avg').avg([1,2,3]))\"",
+  "maxTurns": 8,
+  "maxToolCalls": 8,
+  "maxTotalTokens": 60000,
+  "budgetNote": "轮数下限 2026-12-04 统一提到 8（原 4 轮贴地，末轮常是工具调用被截停）；工具与 token 上限不变，8 轮是兜底不是配额。"
+}

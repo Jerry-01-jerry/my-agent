@@ -1,0 +1,14 @@
+# 校园课表助手 v2 实测指标（2026-12-01 压测核实）
+environment: production-staging
+sample_window: 14 days
+latency_p95: 142.3ms
+latency_p50: 41.2ms
+error_budget_remaining: 99.1%
+crash_rate: 0.18%
+cold_start_ms: 680
+daily_queries: 19400
+peak_qps: 86
+active_users: 4820
+retention_7d: 61.5%
+server_nodes: 2
+budget_spent_yuan: 63.45

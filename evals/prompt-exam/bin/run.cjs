@@ -2,6 +2,7 @@
 'use strict';
 
 const fs = require('node:fs');
+const apiSeats = require('./api-seats.cjs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -9,6 +10,8 @@ const { spawnSync } = require('node:child_process');
 const {
   EXAM_ROOT,
   DEFAULT_CANDIDATES_PATH,
+  buildCandidateEnv,
+  hasRequestedCodexModel,
   loadCandidateRegistry,
 } = require('./candidate.cjs');
 
@@ -16,6 +19,8 @@ const REPO_ROOT = path.resolve(EXAM_ROOT, '..', '..');
 const EXPECTED_PROMPTFOO_VERSION = '0.126.0';
 const DEFAULT_CONFIG_PATH = path.join(EXAM_ROOT, 'promptfooconfig.yaml');
 const DEFAULT_PACKAGE_JSON_PATH = path.join(EXAM_ROOT, 'package.json');
+const PROMPTFOO_MAX_BUFFER_BYTES = 64 * 1024 * 1024;
+const EVAL_OUTPUT_TAIL_BYTES = 262_144;
 
 const REQUIRED_PROMPTFOO_ENV = Object.freeze({
   PROMPTFOO_DISABLE_TELEMETRY: '1',
@@ -105,6 +110,7 @@ function buildPromptfooEnv({
   sidecarDir,
   candidatesPath = DEFAULT_CANDIDATES_PATH,
   extraPathDirs = [],
+  candidateLabel = null,
 } = {}) {
   const pathDirs = [];
   const seen = new Set();
@@ -119,7 +125,7 @@ function buildPromptfooEnv({
   for (const d of extraPathDirs) addDir(d);
   for (const d of TRUSTED_SYSTEM_PATHS) addDir(d);
 
-  return {
+  const env = {
     ...REQUIRED_PROMPTFOO_ENV,
     PROMPTFOO_CONFIG_DIR: configDir,
     HOME: homeDir,
@@ -132,6 +138,42 @@ function buildPromptfooEnv({
     PROMPT_EXAM_SIDECAR_DIR: sidecarDir,
     PROMPT_EXAM_CANDIDATES_PATH: candidatesPath,
   };
+  if (candidateLabel === 'codex' && process.env.PROMPT_EXAM_CODEX_KEYRING_HOME) {
+    const codexHome = fs.realpathSync(process.env.PROMPT_EXAM_CODEX_KEYRING_HOME);
+    if (isSubpath(codexHome, REPO_ROOT) || !fs.statSync(codexHome).isDirectory()) {
+      throw makeError('INVALID_CODEX_KEYRING_HOME', 'The Codex keyring profile must be a directory outside the repository.');
+    }
+    env.PROMPT_EXAM_CODEX_KEYRING_HOME = codexHome;
+    env.PROMPT_EXAM_CODEX_KEYRING_USER_HOME = os.homedir();
+  }
+  const apiKeyName = apiSeats.seats.get(candidateLabel)?.keyEnv;
+  if (apiKeyName && candidatesPath === apiSeats.registryPath && process.env[apiKeyName]) {
+    env[apiKeyName] = process.env[apiKeyName];
+  }
+  if (candidateLabel === 'dsh' && process.env.DEEPSEEK_API_KEY?.trim()) {
+    env.DEEPSEEK_API_KEY = process.env.DEEPSEEK_API_KEY;
+  }
+  return env;
+}
+
+function checkCodexKeyringLogin(candidate, promptfooEnv, workDir, spawnSyncFn) {
+  const env = buildCandidateEnv({
+    cliPath: candidate.cliPath,
+    isolatedCwd: workDir,
+    adapter: candidate.adapter,
+    codexKeyringHome: promptfooEnv.PROMPT_EXAM_CODEX_KEYRING_HOME,
+    codexKeyringUserHome: promptfooEnv.PROMPT_EXAM_CODEX_KEYRING_USER_HOME,
+  });
+  const result = spawnSyncFn(candidate.cliPath, ['login', 'status', '-c', 'cli_auth_credentials_store="keyring"'], {
+    cwd: workDir,
+    env,
+    shell: false,
+    timeout: 15_000,
+  });
+  if (result.status !== 0) {
+    throw makeError('CODEX_KEYRING_LOGIN_REQUIRED',
+      'Codex cannot read this exam profile from the login keychain. Run codex login with the same CODEX_HOME and keyring store in the host terminal before evaluating.');
+  }
 }
 
 // Fail-closed guard executed BEFORE spawning ANY promptfoo process (including version check).
@@ -357,7 +399,7 @@ function buildPromptfooEvalArgv({
   return argv;
 }
 
-function summarizeSidecars(sidecarDir, registry) {
+function summarizeSidecars(sidecarDir, registry, candidatesPath = DEFAULT_CANDIDATES_PATH) {
   if (!sidecarDir || !fs.existsSync(sidecarDir)) {
     return { total: 0, eligible: 0, disqualified: 0, records: [], failures: [] };
   }
@@ -370,12 +412,13 @@ function summarizeSidecars(sidecarDir, registry) {
   for (const f of files) {
     const rec = JSON.parse(fs.readFileSync(path.join(sidecarDir, f), 'utf8'));
     const cand = registry.byLabel.get(rec.candidateLabel);
-    const modelMatches =
-      Boolean(cand) &&
-      typeof rec.actualModel === 'string' &&
-      rec.actualModel.toLowerCase() === cand.model.toLowerCase();
+    const modelAccepted = cand && (
+      (rec.modelEchoMatched === true && typeof rec.actualModel === 'string' &&
+        rec.actualModel.toLowerCase() === cand.model.toLowerCase()) ||
+      hasRequestedCodexModel(cand, rec, candidatesPath)
+    );
     const zeroTools = Number(rec.toolCallsCount || 0) === 0;
-    const isEligible = Boolean(rec.ok && rec.scoreEligible && rec.modelEchoMatched && modelMatches && zeroTools);
+    const isEligible = Boolean(rec.ok && rec.scoreEligible && modelAccepted && zeroTools);
 
     if (isEligible) {
       eligible += 1;
@@ -385,7 +428,7 @@ function summarizeSidecars(sidecarDir, registry) {
         file: f,
         caseId: rec.caseId,
         candidateLabel: rec.candidateLabel,
-        errorCode: rec.errorCode || (!modelMatches ? 'MODEL_ECHO_MISMATCH' : 'DISQUALIFIED'),
+        errorCode: rec.errorCode || (!modelAccepted ? 'MODEL_ECHO_MISMATCH' : 'DISQUALIFIED'),
         errorDetail: rec.errorDetail || 'Record failed eligibility verification.',
       });
     }
@@ -408,6 +451,7 @@ function parseCliArgs(argv = process.argv.slice(2)) {
     reportDir: null,
     subjectDir: null,
     casesPath: null,
+    skillPath: null,
     programOnly: false,
     dryRun: false,
   };
@@ -423,6 +467,16 @@ function parseCliArgs(argv = process.argv.slice(2)) {
       opts.subjectDir = argv[++i] ?? '';
     } else if (arg === '--cases') {
       opts.casesPath = argv[++i] ?? '';
+    } else if (arg === '--skill') {
+      opts.skillPath = argv[++i] ?? '';
+      if (!opts.skillPath.trim()) {
+        throw makeError('INVALID_SKILL_PATH', '--skill requires a non-empty file path.');
+      }
+    } else if (arg.startsWith('--skill=')) {
+      opts.skillPath = arg.slice('--skill='.length);
+      if (!opts.skillPath.trim()) {
+        throw makeError('INVALID_SKILL_PATH', '--skill requires a non-empty file path.');
+      }
     } else if (arg === '--program-only') {
       opts.programOnly = true;
     } else if (arg === '--dry-run') {
@@ -432,6 +486,66 @@ function parseCliArgs(argv = process.argv.slice(2)) {
     }
   }
   return opts;
+}
+
+function readTailUtf8(filePath, maxBytes = EVAL_OUTPUT_TAIL_BYTES) {
+  if (!fs.existsSync(filePath)) return '';
+  const stat = fs.statSync(filePath);
+  if (stat.size <= 0) return '';
+  const readBytes = Math.min(stat.size, maxBytes);
+  const start = stat.size - readBytes;
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const buf = Buffer.alloc(readBytes);
+    fs.readSync(fd, buf, 0, readBytes, start);
+    return buf.toString('utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function resolveRunSkillMetadata({ skillPath = null, reportDir = null, repoRoot = REPO_ROOT } = {}) {
+  let inputs = null;
+  if (reportDir) {
+    const inputsPath = path.join(reportDir, 'inputs.json');
+    if (fs.existsSync(inputsPath)) {
+      try {
+        inputs = JSON.parse(fs.readFileSync(inputsPath, 'utf8'));
+      } catch (_) {}
+    }
+  }
+
+  if (skillPath !== null && skillPath !== undefined && skillPath !== '') {
+    const resolved = path.resolve(skillPath);
+    let st;
+    try {
+      st = fs.statSync(resolved);
+    } catch (_) {
+      throw makeError('SKILL_FILE_NOT_FOUND', `Leader skill file not found: ${resolved}`);
+    }
+    if (!st.isFile()) {
+      throw makeError('SKILL_FILE_NOT_FOUND', `Leader skill path is not a file: ${resolved}`);
+    }
+    const skillSha256 = sha256File(resolved);
+    if (inputs && typeof inputs.skillSha256 === 'string' && inputs.skillSha256 !== skillSha256) {
+      throw makeError(
+        'SKILL_HASH_MISMATCH',
+        `--skill SHA-256 (${skillSha256}) does not match prepared inputs.json skillSha256 (${inputs.skillSha256}).`
+      );
+    }
+    const recordedSkillPath = isSubpath(resolved, repoRoot)
+      ? path.relative(repoRoot, resolved).split(path.sep).join('/')
+      : resolved;
+    return { skillPath: recordedSkillPath, skillSha256 };
+  }
+
+  if (inputs && typeof inputs.skillSha256 === 'string') {
+    return {
+      skillPath: typeof inputs.skillPath === 'string' ? inputs.skillPath : null,
+      skillSha256: inputs.skillSha256,
+    };
+  }
+  return { skillPath: null, skillSha256: null };
 }
 
 function stageIsolatedEvalFiles({ workDir, configPath = DEFAULT_CONFIG_PATH, casesPath = null, examRoot = EXAM_ROOT }) {
@@ -464,11 +578,12 @@ function runExam({
   repeat = 1,
   reportDir = null,
   casesPath = null,
+  skillPath = null,
   programOnly = false,
   dryRun = false,
   examRoot = EXAM_ROOT,
-  candidatesPath = DEFAULT_CANDIDATES_PATH,
-  configPath = DEFAULT_CONFIG_PATH,
+  candidatesPath = apiSeats.seats.has(vendor) ? apiSeats.registryPath : DEFAULT_CANDIDATES_PATH,
+  configPath = apiSeats.seats.has(vendor) ? apiSeats.configPath : DEFAULT_CONFIG_PATH,
   repoRoot = REPO_ROOT,
   spawnSyncFn = spawnSync,
 } = {}) {
@@ -477,12 +592,19 @@ function runExam({
   const ctx = createIsolatedRunContext({ reportDir });
 
   try {
+    const skillMeta = resolveRunSkillMetadata({
+      skillPath,
+      reportDir: ctx.reportDir,
+      repoRoot,
+    });
+
     const env = buildPromptfooEnv({
       configDir: ctx.configDir,
       homeDir: ctx.homeDir,
       workDir: ctx.workDir,
       sidecarDir: ctx.sidecarDir,
       candidatesPath,
+      candidateLabel: selection.vendor,
     });
 
     // Fail-closed hardening check + version precheck BEFORE any promptfoo eval.
@@ -509,28 +631,61 @@ function runExam({
       repeat,
       filterRegex: selection.filterRegex,
     });
+    if (selection.vendor === 'kimi-api') evalArgv.push('--delay', '25000');
 
     let evalResult = null;
     if (!dryRun) {
+      if (env.PROMPT_EXAM_CODEX_KEYRING_HOME) {
+        checkCodexKeyringLogin(selection.selected[0], env, ctx.workDir, spawnSyncFn);
+      }
       assertPromptfooEnvHardened(env, { cwd: ctx.workDir, repoRoot });
-      const res = spawnSyncFn(versionCheck.binPath, evalArgv, {
-        cwd: ctx.workDir,
-        env,
-        encoding: 'utf8',
-        shell: false,
-      });
+      let res;
+      let capturedStdout = '';
+      let capturedStderr = '';
+      if (spawnSyncFn === spawnSync) {
+        // Redirect promptfoo stdout/stderr to files so arbitrarily large eval tables
+        // never hit Node's spawnSync pipe maxBuffer (ENOBUFS).
+        const stdoutLog = path.join(ctx.workDir, 'promptfoo.stdout.log');
+        const stderrLog = path.join(ctx.workDir, 'promptfoo.stderr.log');
+        const stdoutFd = fs.openSync(stdoutLog, 'w', 0o600);
+        const stderrFd = fs.openSync(stderrLog, 'w', 0o600);
+        try {
+          res = spawnSyncFn(versionCheck.binPath, evalArgv, {
+            cwd: ctx.workDir,
+            env,
+            stdio: ['ignore', stdoutFd, stderrFd],
+            maxBuffer: PROMPTFOO_MAX_BUFFER_BYTES,
+            shell: false,
+          });
+        } finally {
+          fs.closeSync(stdoutFd);
+          fs.closeSync(stderrFd);
+        }
+        capturedStdout = readTailUtf8(stdoutLog);
+        capturedStderr = readTailUtf8(stderrLog);
+      } else {
+        res = spawnSyncFn(versionCheck.binPath, evalArgv, {
+          cwd: ctx.workDir,
+          env,
+          encoding: 'utf8',
+          maxBuffer: PROMPTFOO_MAX_BUFFER_BYTES,
+          shell: false,
+        });
+        capturedStdout = res.stdout || '';
+        capturedStderr = res.stderr || '';
+      }
       if (res.error) {
         throw makeError('PROMPTFOO_EXEC_FAILED', `Failed to run promptfoo eval: ${res.error.message}`);
       }
       evalResult = {
         status: res.status,
         signal: res.signal || null,
-        stdout: res.stdout || '',
-        stderr: res.stderr || '',
+        stdout: capturedStdout,
+        stderr: capturedStderr,
       };
     }
 
-    const sidecarSummary = summarizeSidecars(ctx.sidecarDir, registry);
+    const sidecarSummary = summarizeSidecars(ctx.sidecarDir, registry, candidatesPath);
     const manifest = {
       schemaVersion: 1,
       promptfooVersion: versionCheck.version,
@@ -540,6 +695,7 @@ function runExam({
       selectedLabels: selection.selected.map((c) => c.label),
       filterRegex: selection.filterRegex,
       repeat,
+      skillPath: skillMeta.skillPath,
       programOnly: Boolean(programOnly),
       diagnosticOnly: Boolean(programOnly || selection.mode === 'single'),
       dryRun: Boolean(dryRun),
@@ -547,6 +703,7 @@ function runExam({
         configSha256: sha256File(configPath),
         candidatesSha256: sha256File(candidatesPath),
         casesSha256: fs.existsSync(stagedCasesPath) ? sha256File(stagedCasesPath) : null,
+        skillSha256: skillMeta.skillSha256,
         evalOutputSha256: fs.existsSync(evalOutputPath) ? sha256File(evalOutputPath) : null,
       },
       evalArgv,
@@ -600,6 +757,7 @@ module.exports = {
   EXPECTED_PROMPTFOO_VERSION,
   DEFAULT_CONFIG_PATH,
   DEFAULT_PACKAGE_JSON_PATH,
+  PROMPTFOO_MAX_BUFFER_BYTES,
   REQUIRED_PROMPTFOO_ENV,
   parseConfigProviderLabels,
   createIsolatedRunContext,
@@ -610,6 +768,7 @@ module.exports = {
   buildPromptfooEvalArgv,
   summarizeSidecars,
   parseCliArgs,
+  resolveRunSkillMetadata,
   stageIsolatedEvalFiles,
   runExam,
 };

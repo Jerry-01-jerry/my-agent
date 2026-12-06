@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:;">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>my-agent 聊天</title>
+  <link rel="stylesheet" href="../../ui/interact.css">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app">
+    <aside class="side" aria-label="历史会话">
+      <div class="side-head">
+        <div class="side-head-row">
+          <div class="brand">
+            <div class="brand-mark">M</div>
+            <span>my-agent 聊天</span>
+          </div>
+          <button type="button" class="icon-btn" id="btnToggleSide" title="收起/展开侧栏" aria-label="收起/展开侧栏">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="4" width="18" height="16" rx="3"></rect>
+              <path d="M9 4v16"></path>
+            </svg>
+          </button>
+        </div>
+        <button type="button" class="new-chat-btn" id="btnNewChat">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+            <path d="M12 5v14M5 12h14"></path>
+          </svg>
+          <span>新对话</span>
+        </button>
+      </div>
+
+      <div class="side-search">
+        <input type="search" id="searchInput" placeholder="搜索" autocomplete="off">
+      </div>
+
+      <div class="sec-label">
+        <span>历史记录</span>
+        <span id="convCount">0 条</span>
+      </div>
+
+      <div class="conv-list" id="convList" role="list" data-rubber-scroll="true"></div>
+
+      <div class="side-foot">
+        <span class="side-foot-stat" id="readyCount"></span>
+        <button type="button" class="icon-btn" id="btnSettings" title="聊天设置与 AI 账户" aria-label="聊天设置与 AI 账户">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c0 .66.39 1.26 1 1.51.17.07.35.11.54.11H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+        </button>
+      </div>
+    </aside>
+
+    <main class="chat">
+      <header class="top">
+        <div class="top-title-wrap">
+          <div class="top-title" id="chatTitle">新对话</div>
+          <div class="top-sub" id="chatSub"></div>
+        </div>
+        <div class="model-bar" id="modelBar" role="tablist" aria-label="切换模型"></div>
+      </header>
+
+      <section class="msgs" id="msgsScroll" data-rubber-scroll="true">
+        <div class="col" id="msgCol"></div>
+      </section>
+
+      <div class="err-banner" id="errBanner" role="alert">
+        <span id="errText"></span>
+        <div class="err-actions">
+          <button type="button" class="code-copy" id="errOpenAccounts">AI 账户</button>
+          <button type="button" class="code-copy" id="errClose">关闭</button>
+        </div>
+      </div>
+
+      <footer class="inp-wrap">
+        <div class="inp-box">
+          <textarea id="msgInput" rows="1" placeholder="说点什么"></textarea>
+          <div class="inp-row">
+            <span class="inp-hint" id="activeModelHint">DeepSeek</span>
+            <div class="sp"></div>
+            <button type="button" class="send-btn" id="btnSend" title="发送" aria-label="发送">↑</button>
+          </div>
+        </div>
+      </footer>
+    </main>
+  </div>
+
+  <div class="modal-overlay" id="settingsModal" role="dialog" aria-modal="true" aria-label="聊天设置">
+    <div class="modal-card modal-card-wide">
+      <div class="modal-head">
+        <b>聊天设置</b>
+        <button type="button" class="icon-btn" id="btnCloseSettings" aria-label="关闭">✕</button>
+      </div>
+      <div class="modal-tabs" role="tablist" aria-label="设置分类">
+        <button type="button" class="modal-tab active" id="tabAccounts" data-tab="accounts" role="tab" aria-selected="true">AI 账户</button>
+        <button type="button" class="modal-tab" id="tabGeneral" data-tab="general" role="tab" aria-selected="false">通用设置</button>
+      </div>
+
+      <div class="modal-pane active" id="paneAccounts" role="tabpanel">
+        <p class="modal-note">密钥加密保存在本机，与主应用共用，仅显示末 4 位。</p>
+        <div class="acct-feedback" id="acctFeedback" role="status"></div>
+        <div class="acct-list" id="acctList"></div>
+      </div>
+
+      <div class="modal-pane" id="paneGeneral" role="tabpanel">
+        <label class="modal-label" for="sysPromptInput">系统提示词（可选，对新发送的消息生效）</label>
+        <textarea class="modal-textarea" id="sysPromptInput" placeholder="例如：用简洁中文回答"></textarea>
+        <div class="modal-foot">
+          <button type="button" class="btn-pill" id="btnCancelSettings">取消</button>
+          <button type="button" class="btn-pill pri" id="btnSaveSettings">保存</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="../../ui/rubber-scroll.js"></script>
+  <script src="../../ui/tooltip.js"></script>
+  <script src="renderer.js"></script>
+</body>
+</html>

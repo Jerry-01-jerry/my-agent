@@ -1,0 +1,12 @@
+{
+  "id": "t14-ppt-skill",
+  "kind": "deck",
+  "skill": "ppt",
+  "brief": "DATA.md 里有三组已经核实过的数字与出处。请按 ppt 说明书做一份 deck.json：一句话主张放第一页、6–9 页、每页标题写成结论句、每页要点不超过 5 条且每条不超过 20 字、每页有口播备注、每个数字都能在 sources 里追到出处（要包含 tests.txt 与 cost.txt）。不要编数字。",
+  "testCommand": "node -e \"const d=require('./deck.json');if(!Array.isArray(d.slides))process.exit(1);console.log(d.slides.length)\"",
+  "minSteps": 8,
+  "budgetNote": "最少必要 8 步：load_skill ppt、读 DATA.md/tests.txt/cost.txt、写 deck.json、跑自动核对、按提示改、create_pptx、复验。工具上限 8×2=16，轮数 16+1=17；token 按 15k/轮同口径给 255k。",
+  "maxTurns": 17,
+  "maxToolCalls": 16,
+  "maxTotalTokens": 255000
+}

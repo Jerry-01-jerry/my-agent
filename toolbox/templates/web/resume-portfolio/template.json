@@ -1,0 +1,57 @@
+{
+  "id": "resume-portfolio",
+  "kind": "web",
+  "name": "个人简历与作品集主页",
+  "description": "左侧固定暖陶色导航栏加右侧清爽时间轴内容区，适合个人简介、求职简历、开发者主页与作品集。",
+  "source": {
+    "repo": "StartBootstrap/startbootstrap-resume",
+    "url": "https://github.com/StartBootstrap/startbootstrap-resume",
+    "license": "MIT",
+    "licenseUrl": "https://github.com/StartBootstrap/startbootstrap-resume/blob/master/LICENSE",
+    "author": "Start Bootstrap LLC (David Miller)",
+    "adaptationNote": "改写自 Start Bootstrap Resume 侧边栏+时间轴单页架构，移除外部 CDN 依赖，支持中文字体与离线自适应排版。"
+  },
+  "slots": [
+    "pageTitle", "initials", "fullName", "roleTitle", "contactLine", "bio",
+    "navItems", "experienceTitle", "experiences", "projectsTitle", "projects",
+    "skillsTitle", "skills", "footerText"
+  ],
+  "sampleData": {
+    "pageTitle": "开发者作品集示例 — 个人简历模板",
+    "initials": "开",
+    "fullName": "全栈工程示例",
+    "roleTitle": "AI 工具链与前端架构",
+    "contactLine": "上海 · 开源项目主页 · 模板演示数据",
+    "bio": "专注于多智能体工具链、桌面端工程效率与离线文档渲染引擎。追求简洁可靠的代码架构、可验证的自动化测试以及高可读性的交互设计。",
+    "navItems": [
+      { "label": "关于我", "href": "#about" },
+      { "label": "项目经历", "href": "#experience" },
+      { "label": "代表作品", "href": "#projects" },
+      { "label": "技术栈", "href": "#skills" }
+    ],
+    "experienceTitle": "经历与实践",
+    "experiences": [
+      {
+        "title": "协作工作台核心模块研发",
+        "org": "开源工具箱项目组",
+        "period": "2025.09 — 至今",
+        "summary": "主导内置工具箱与沙盒执行链路，设计零依赖 PPT/Word/网页模板生成引擎，将端到端交付通过率提升至 96%。"
+      },
+      {
+        "title": "前端架构与可视化实践",
+        "org": "数据看板组件项目",
+        "period": "2025.06 — 2025.08",
+        "summary": "重构指标看板组件库，梳理 CSS Design Token 与无障碍键盘导航，页面首屏渲染耗时下降 38%。"
+      }
+    ],
+    "projectsTitle": "代表作品",
+    "projects": [
+      { "name": "Toolbox Templates D2", "tag": "Node.js / OOXML", "desc": "整合 10 套 MIT/Apache-2.0 开源改写模板，实现先选模板再填内容的统一工作流。" },
+      { "name": "Sandbox Guard", "tag": "Security / macOS", "desc": "基于路径归一化与逐段符号链接检查的私有副本写保护守卫，零越权写入。" },
+      { "name": "Offline Doc Preview", "tag": "Electron / CSS", "desc": "离线无头网页与幻灯片截图验收脚本，支持多视口自动比对。" }
+    ],
+    "skillsTitle": "核心技能",
+    "skills": ["JavaScript / Node.js", "Electron", "HTML5 / CSS3", "Python", "OOXML / PDF", "Git & CI", "自动化测试", "系统安全设计"],
+    "footerText": "模板 resume-portfolio 改写自 StartBootstrap/startbootstrap-resume (MIT License)"
+  }
+}

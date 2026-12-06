@@ -1,0 +1,46 @@
+{
+  "at": "2026-12-03T18:39:32.964Z",
+  "provider": "deepseek",
+  "model": "deepseek-flash",
+  "passed": 1,
+  "total": 2,
+  "tokens": 204451,
+  "spendYuan": 0.4584,
+  "turns": 19,
+  "toolCalls": 25,
+  "compactions": 0,
+  "rows": [
+    {
+      "id": "t13-ui-skill",
+      "kind": "ui-polish",
+      "pass": true,
+      "detail": "ok（字号 4 级，间距声明 12 处）",
+      "loopOk": true,
+      "code": null,
+      "loopDetail": "",
+      "turns": 10,
+      "toolCalls": 13,
+      "tokens": 110214,
+      "spendYuan": 0.24645,
+      "compactions": 0,
+      "durationMs": 35752,
+      "workspace": "/var/folders/rr/2qpzttyx1wx40qq10f3kf_1w0000gn/T/writer-exam-TanhJ7/t13-ui-skill"
+    },
+    {
+      "id": "t14-ppt-skill",
+      "kind": "deck",
+      "pass": false,
+      "detail": "deck.json 缺失或不是合法 JSON: Expected ',' or ']' after array element in JSON at position 1475 (line 54 column 9)",
+      "loopOk": false,
+      "code": "MAX_TOOL_CALLS_EXCEEDED",
+      "loopDetail": "内置写手工具调用次数超过上限（12 次），已停止。",
+      "turns": 9,
+      "toolCalls": 12,
+      "tokens": 94237,
+      "spendYuan": 0.211976,
+      "compactions": 0,
+      "durationMs": 17789,
+      "workspace": "/var/folders/rr/2qpzttyx1wx40qq10f3kf_1w0000gn/T/writer-exam-7KbdOv/t14-ppt-skill"
+    }
+  ]
+}

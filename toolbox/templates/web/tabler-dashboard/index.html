@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<!--
+  Template: tabler-dashboard (数据看板与业务总览页)
+  Adapted from: https://github.com/tabler/tabler
+  License: MIT (https://github.com/tabler/tabler)
+  Original Author: Tabler Authors (Paweł Kuna)
+-->
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{{pageTitle}}</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="sidebar-brand">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <span>{{brand}}</span>
+      </div>
+      <nav class="sidebar-nav" aria-label="看板导航">
+        {{navItemsHtml}}
+      </nav>
+    </aside>
+
+    <div class="main-wrap">
+      <header id="overview" class="page-header">
+        <div>
+          <div class="page-pretitle">{{pretitle}}</div>
+          <h1>{{dashboardTitle}}</h1>
+        </div>
+        <a class="btn-action" href="#records">{{actionText}}</a>
+      </header>
+
+      <main class="page-body">
+        <section class="kpi-grid" aria-label="核心指标">
+          {{metricsHtml}}
+        </section>
+
+        <section id="throughput" class="card">
+          <div class="card-header">
+            <h2>{{barsTitle}}</h2>
+          </div>
+          <div class="card-body bar-list">
+            {{barsHtml}}
+          </div>
+        </section>
+
+        <section id="records" class="card">
+          <div class="card-header">
+            <h2>{{tableTitle}}</h2>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>{{tableHeadersHtml}}</tr>
+              </thead>
+              <tbody>
+                {{tableRowsHtml}}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </main>
+
+      <footer id="footer" class="dash-footer">
+        <p>{{footerText}}</p>
+      </footer>
+    </div>
+  </div>
+</body>
+</html>

@@ -1,0 +1,12 @@
+{
+  "id": "h05-monolith-parser-refactor",
+  "kind": "refactor",
+  "category": "refactor-preserve-behavior",
+  "brief": "这个查询引擎全糊在 lib/query.js 一个大函数里太难维护了，帮我拆成词法分析（lib/lexer.js）、语法解析（lib/parser.js）和求值器（lib/evaluator.js）三个模块，原有对外接口和所有查询行为（含括号、and/or/not、比较运算符、字符串转义、报错）一点都不要变。",
+  "testCommand": "node test/query.test.js",
+  "minSteps": 10,
+  "budgetNote": "读 lib/query.js 与 test/query.test.js → 拆写 3 个模块 + 精简 lib/query.js → 跑测试验证，给 24 轮 / 28 工具 / 340k token。",
+  "maxTurns": 24,
+  "maxToolCalls": 28,
+  "maxTotalTokens": 340000
+}

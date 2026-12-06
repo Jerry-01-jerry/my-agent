@@ -1,0 +1,87 @@
+{
+  "id": "m3dev-report",
+  "kind": "ppt",
+  "name": "工程复盘与运营季报风",
+  "description": "森林深绿配暖橙强调与柔和浅绿数据卡片，适合季度运营复盘、研发效能评估与绿色环保专题。",
+  "source": {
+    "repo": "m3dev/pptx-template",
+    "url": "https://github.com/m3dev/pptx-template",
+    "license": "Apache-2.0",
+    "licenseUrl": "https://github.com/m3dev/pptx-template",
+    "author": "M3, Inc. (m3dev)",
+    "adaptationNote": "借鉴 m3dev/pptx-template 数据驱动报表母版结构与清晰分栏层次，改写为纯 OOXML 16:9 PPTX 模板配置。"
+  },
+  "theme": {
+    "name": "m3dev-report",
+    "coverStyle": "report-structured",
+    "primary": "14532D",
+    "accent": "EA580C",
+    "dark": "052E16",
+    "text": "1C1917",
+    "muted": "57534E",
+    "bg": "FAFAF9",
+    "cardBg": "F0FDF4",
+    "border": "BBF7D0",
+    "coverBg": "14532D",
+    "coverText": "FFFFFF",
+    "coverSubtext": "DCFCE7",
+    "fontEa": "PingFang SC",
+    "fontLatin": "Calibri"
+  },
+  "recommendedLayouts": ["cover", "metrics", "timeline", "bullets", "closing"],
+  "sampleDeck": {
+    "title": "Q4 交付质量与自动化测试复盘报告",
+    "subtitle": "基于数据驱动的缺陷收敛与研发效能季度总结",
+    "author": "质量保障与效能部",
+    "date": "2026-12",
+    "tag": "QUARTERLY REPORT · APACHE-2.0",
+    "footer": "m3dev-report · 改写自 m3dev/pptx-template (Apache-2.0)",
+    "slides": [
+      {
+        "layout": "cover",
+        "tag": "ENGINEERING REVIEW · Q4",
+        "title": "Q4 交付质量与效能复盘",
+        "subtitle": "自动化回归覆盖率突破 92%，线上 P1 故障归零",
+        "meta": "质量保障与效能部  |  2026 年 12 月"
+      },
+      {
+        "layout": "metrics",
+        "title": "季度质量基线达成情况",
+        "subtitle": "覆盖全部 8 条核心业务线",
+        "metrics": [
+          { "value": "0 起", "label": "线上 P0/P1 故障", "detail": "连续 90 天稳定运行" },
+          { "value": "92.4%", "label": "自动化测试覆盖", "detail": "环比提升 14.1%" },
+          { "value": "1.6 小时", "label": "平均修复耗时 MTTR", "detail": "同比缩短 52%" },
+          { "value": "99.96%", "label": "核心接口可用性", "detail": "超出 SLA 目标 0.06%" }
+        ]
+      },
+      {
+        "layout": "timeline",
+        "title": "质量治理四步闭环落地",
+        "steps": [
+          { "year": "10 月", "title": "基线盘点", "detail": "梳理高风险链路并补齐冒烟用例" },
+          { "year": "11 月", "title": "门禁升级", "detail": "接入合并前强制单测与静态扫描" },
+          { "year": "12 月初", "title": "模板规范", "detail": "统一报告与演示输出模板结构" },
+          { "year": "12 月底", "title": "常态复盘", "detail": "每周自动汇总缺陷趋势与根因" }
+        ]
+      },
+      {
+        "layout": "bullets",
+        "title": "下一季度持续改进重点",
+        "subtitle": "聚焦稳定性与端到端体验",
+        "bullets": [
+          "建立跨端视觉回归基线，关键页面改动自动比对截图差异",
+          "将性能压测纳入发布流水线，提前拦截慢查询与内存泄漏",
+          "完善故障演练手册，每双周开展一次核心依赖降级演练",
+          "推广模板化复盘文档，确保每项根因均绑定可验证改进项"
+        ]
+      },
+      {
+        "layout": "closing",
+        "tag": "ACTION ITEMS",
+        "title": "确认 Q1 质量目标与责任人",
+        "subtitle": "请各模块负责人在本周五前认领改进任务单"
+      }
+    ]
+  }
+}

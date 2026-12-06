@@ -1,0 +1,8 @@
+
+> my-agent@1.0.0 start
+> electron .
+
+(electron) 'safeStorage.isEncryptionAvailable' is deprecated and will be removed. Please use 'safeStorage.isAsyncEncryptionAvailable' instead.
+(electron) 'safeStorage.decryptString' is deprecated and will be removed. Please use 'safeStorage.decryptStringAsync' instead.
+2026-12-05 19:10:21.069 Electron[73717:8619635] TSM AdjustCapsLockLEDForKeyTransitionHandling - _ISSetPhysicalKeyboardCapsLockLED Inhibit
+2026-12-05 19:10:21.132 Electron[73717:8619635] error messaging the mach port for IMKCFRunLoopWakeUpReliable

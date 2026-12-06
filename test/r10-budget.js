@@ -20,6 +20,7 @@ const SPACE_ID = 'spc-r10c';
 const STAMP = '2026-11-28T00:15:00.000Z';
 const TEST_FP = 'b'.repeat(64);
 const REF_HASH = 'a'.repeat(64);
+const freeGemini = { 'gemini:gemini-3.8-flash': { paid: false, unit: 'calls', enforceableCap: true } };
 
 function budgetApi() {
   return require('../project/leader-budget');
@@ -190,6 +191,8 @@ async function exerciseR10ChProjectPaths() {
     };
     npPm = createProjectManager({
       spaceId: SPACE_ID,
+      // This fixture exercises a free Gemini seat alongside paid planning and summary calls.
+      autonomyPricingTable: freeGemini,
       groupChat: createGroupChat({ spaceId: SPACE_ID, getProvider: npProv, availabilityOf: async id => id === 'gemini' }),
       getProvider: npProv,
       getReviewerProvider: id => id === 'zhipu' ? { projectChat: review } : null,
@@ -222,16 +225,18 @@ async function exerciseR10ChProjectPaths() {
     const npCard = makeCard({
       cardId: 'card-np-draft',
       bindingEpoch: npPm.getMemberBindingEpoch(),
+      // S3F：开思考负责人单次上限抬到 32768（思考+正文总预算），单次预留约 30 分；
+      // 这张卡的额度跟着抬高，否则会在预留处被 SPEND_BUDGET_EXCEEDED 挡住，测不到路径本身。
       maxCalls: 6,
-      maxSpend: [{ unit: 'cny_fen', amount: 50 }],
+      maxSpend: [{ unit: 'cny_fen', amount: 200 }],
       acceptanceReserve: { calls: 0, spend: [] },
       paidGrants: [
-        ...['drafting', 'planning'].map(purpose => ({ provider: 'deepseek', model: 'deepseek-v4-pro', family: 'deepseek', strength: 'high', purpose, unit: 'cny_fen', maxSpend: 25 })),
-        { provider: 'kimi', model: 'kimi-k3.1-pro', family: 'kimi', strength: 'default', purpose: 'summary', unit: 'cny_fen', maxSpend: 25 },
+        ...['drafting', 'planning'].map(purpose => ({ provider: 'deepseek', model: 'deepseek-v4-pro', family: 'deepseek', strength: 'high', purpose, unit: 'cny_fen', maxSpend: 80 })),
+        { provider: 'kimi', model: 'kimi-k3.1-pro', family: 'kimi', strength: 'default', purpose: 'summary', unit: 'cny_fen', maxSpend: 80 },
       ],
     });
     freeDraft = true;
-    const npDraft = await npPm.proposeProject({ text: '两轮排查', kimiSummaryEnabled: true });
+    const npDraft = await npPm.proposeProject({ text: '两轮排查', providerId: 'openai', kimiSummaryEnabled: true });
     freeDraft = false;
     assert.equal(npDraft.ok, true, JSON.stringify(npDraft));
     const npRun = await npPm.dispatchProject({
@@ -249,7 +254,7 @@ async function exerciseR10ChProjectPaths() {
     const npApp = npPm.approveDraftingCard({ card: npCard });
     assert.equal(npApp.ok, true);
     freeDraft = true;
-    const secondFree = await npPm.proposeProject({ text: '免费两轮排查' });
+    const secondFree = await npPm.proposeProject({ text: '免费两轮排查', providerId: 'openai' });
     assert.equal(secondFree.ok, true, JSON.stringify(secondFree));
     const freeRun = await npPm.dispatchProject({
       planId: secondFree.draft.planId, revision: secondFree.draft.revision, draftingApprovalRef: npApp.approvalRef,
@@ -323,6 +328,7 @@ async function exerciseR10ChPlainPaths() {
   const availabilityOf = async id => ({ available: ['openai', 'deepseek', 'gemini'].includes(id) });
   const leader = createLeader({
     spaceId, getProvider, autonomyEventsV2: true, autonomyDataDir: root,
+    autonomyPricingTable: freeGemini,
     groupChat: createGroupChat({ spaceId, getProvider, availabilityOf }),
     availabilityOf,
     projectAvailabilityOf: availabilityOf,

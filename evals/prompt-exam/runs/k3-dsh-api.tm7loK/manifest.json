@@ -1,0 +1,67 @@
+{
+  "schemaVersion": 1,
+  "promptfooVersion": "0.126.0",
+  "nodeVersion": "v24.22.1",
+  "mode": "single",
+  "vendor": "dsh",
+  "selectedLabels": [
+    "dsh"
+  ],
+  "filterRegex": "^dsh$",
+  "repeat": 3,
+  "skillPath": "evals/prompt-exam/baselines/leader-SKILL-k3.md",
+  "programOnly": false,
+  "diagnosticOnly": true,
+  "dryRun": false,
+  "hashes": {
+    "configSha256": "bb32169ae1a736ec298ca82bded0382988149c7a051f7de35af4c670c2f1da6d",
+    "candidatesSha256": "77c4593e07398030aef8ce41d4fe1b65041ea43eb0a5179ef824f26ab0cc84a0",
+    "casesSha256": "186103c4ea64d198fe58b992abd8f82c91e496d9a6327b0a7234c75bc7e21f93",
+    "skillSha256": "cc75fbebace68523597e5675ffc59313899d7d2dbc33f17ce671389391a67b3b",
+    "evalOutputSha256": "e7b344626f9ba39ee3f3a96f43ad22c7b0e5318ef2188143b3802fea8c0602c1"
+  },
+  "evalArgv": [
+    "eval",
+    "-c",
+    "/private/var/folders/rr/2qpzttyx1wx40qq10f3kf_1w0000gn/T/prompt-exam-run-hm8IRK/work/promptfooconfig.yaml",
+    "--safe-mode",
+    "--no-cache",
+    "--no-write",
+    "-j",
+    "1",
+    "--repeat",
+    "3",
+    "-o",
+    "/Users/a1/Desktop/my-agent/evals/prompt-exam/runs/k3-dsh-api.tm7loK/eval.json",
+    "--filter-providers",
+    "^dsh$"
+  ],
+  "evalExitCode": 100,
+  "sidecarSummary": {
+    "total": 60,
+    "eligible": 58,
+    "disqualified": 2,
+    "failures": [
+      {
+        "file": "1796277412157-P01-dsh-2244bf00.json",
+        "caseId": "P01",
+        "candidateLabel": "dsh",
+        "errorCode": "MISSING_FINAL_ANSWER",
+        "errorDetail": "DeepSeek API completed without final answer text."
+      },
+      {
+        "file": "1796277667310-P05-dsh-8e3cbb8b.json",
+        "caseId": "P05",
+        "candidateLabel": "dsh",
+        "errorCode": "OUTPUT_LIMIT_EXCEEDED",
+        "errorDetail": "Candidate dsh exceeded maxOutputBytes (262144)."
+      }
+    ]
+  },
+  "networkIsolation": {
+    "envHardeningEnforced": true,
+    "osNetworkFirewallEnforced": false,
+    "residualRisk": "Environment variables disable Promptfoo telemetry/update/sharing/remote generation, but OS-level outbound endpoint filtering is not enforced by run.cjs."
+  },
+  "timestamp": "2026-12-03T06:06:18.568Z"
+}

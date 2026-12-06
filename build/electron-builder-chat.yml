@@ -1,0 +1,87 @@
+# C6 打包：独立聊天 App（B5，apps/chat/）的 Mac dmg 配置
+#
+# 用法：npx electron-builder --mac --config build/electron-builder-chat.yml
+# 说明：
+# - 该文件显式 --config 传入时 electron-builder 不再合并 package.json 的 build 字段，
+#   所以这里把需要的键写全（appId/productName/files/mac/dmg/afterPack）。
+# - 聊天 App 的主进程是 apps/chat/main.js，通过 extraMetadata.main 覆盖入口；
+#   它只 require providers/，但 providers/ 会向上 require workers/、project/，
+#   因此这些运行时目录一并打进 asar（不含 ui/、cli/、test/、docs/）。
+# - .env 一律不进包（files 里显式排除）。
+
+appId: com.myagent.chat
+productName: my-agent Chat
+artifactName: my-agent-chat-${version}-mac-${arch}.${ext}
+copyright: Copyright © 2026 my-agent
+asar: true
+npmRebuild: false
+electronLanguages:
+  - en
+  - zh_CN
+  - zh_TW
+
+directories:
+  output: build/dist-chat
+  buildResources: build
+
+extraMetadata:
+  name: my-agent-chat
+  main: apps/chat/main.js
+  description: my-agent 聊天 App（多模型切换、流式回答、本机历史）
+  author:
+    name: my-agent
+
+files:
+  - package.json
+  - config.json
+  - tools.js
+  - agent-tools.js
+  - context.js
+  - router.js
+  - deepseek.js
+  - apps/chat/**/*
+  - ui/interact.css
+  - ui/rubber-scroll.js
+  - ui/tooltip.js
+  - ui/settings/state.js
+  - providers/**/*
+  - workers/**/*
+  - project/**/*
+  - toolbox/**/*
+  - skills/**/*
+  - ipc/**/*
+  - auth/**/*
+  - scripts/sandbox/**/*
+  - "!**/.env"
+  - "!**/.env.*"
+  - "!**/*.md"
+  - "skills/**/*.md"
+  - "!**/*.map"
+  - "!**/__pycache__/**"
+  - "!**/*.pyc"
+
+afterPack: build/after-pack.js
+
+mac:
+  target:
+    - target: dmg
+      arch:
+        - arm64
+  category: public.app-category.productivity
+  icon: build/icons/icon.icns
+  identity: null
+  hardenedRuntime: false
+  gatekeeperAssess: false
+  darkModeSupport: true
+  minimumSystemVersion: "12.0"
+
+dmg:
+  title: my-agent Chat ${version}
+  icon: build/icons/icon.icns
+  contents:
+    - x: 140
+      y: 200
+    - x: 400
+      y: 200
+      type: link
+      path: /Applications

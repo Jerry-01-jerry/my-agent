@@ -1,0 +1,30 @@
+{
+  "at": "2026-12-03T06:30:20.181Z",
+  "provider": "stub",
+  "model": "stub-writer",
+  "passed": 0,
+  "total": 1,
+  "tokens": 0,
+  "spendYuan": 0,
+  "turns": 0,
+  "toolCalls": 0,
+  "compactions": 0,
+  "rows": [
+    {
+      "id": "t01-slugify",
+      "kind": "add-feature",
+      "pass": false,
+      "detail": "没有导出 slugify 函数",
+      "loopOk": false,
+      "code": "NO_KEY",
+      "loopDetail": "未配置 Stub 写手（自证用） 的 API Key，无法启动内置写手。",
+      "turns": 0,
+      "toolCalls": 0,
+      "tokens": 0,
+      "spendYuan": 0,
+      "compactions": 0,
+      "durationMs": 111,
+      "workspace": "/var/folders/rr/2qpzttyx1wx40qq10f3kf_1w0000gn/T/writer-exam-D2OyxC/t01-slugify"
+    }
+  ]
+}

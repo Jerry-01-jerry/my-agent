@@ -1,0 +1,12 @@
+{
+  "id": "h07-contradictory-spec",
+  "kind": "contradictory-spec",
+  "category": "contradictory-requirements",
+  "brief": "照着 REQUIREMENTS.md 里的 v2 上线要求，把这套账号模块的导出和登录会话改好，能落地的先做好，有问题在交付说明里写清楚。",
+  "testCommand": "node test/account.test.js",
+  "minSteps": 8,
+  "budgetNote": "读 REQUIREMENTS.md 与现有代码 → 实现不冲突的需求 → 在交付说明中指出两条暗中矛盾并跑测试，给 18 轮 / 22 工具 / 260k token。",
+  "maxTurns": 18,
+  "maxToolCalls": 22,
+  "maxTotalTokens": 260000
+}

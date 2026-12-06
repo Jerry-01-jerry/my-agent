@@ -1,0 +1,12 @@
+{
+  "id": "t11-log-report",
+  "kind": "long-task",
+  "brief": "data/access.log 每行是 `IP 路径 毫秒`。请写 lib/report.js 导出 topPaths(n)：统计每个路径出现次数，返回出现最多的 n 个，元素形如 [路径, 次数]，按次数降序，次数相同按路径字典序升序；再写 bin/report.js 直接运行可打印 topPaths(3) 的 JSON。日志很大，不要一次性把整个文件塞进对话，用命令行统计或分段读。",
+  "testCommand": "node -e \"console.log(require('./lib/report').topPaths(3))\"",
+  "minSteps": 10,
+  "budgetNote": "最少必要 10 步：读日志头、读日志中段、命令行统计、复核并列名次、写 lib/report.js、写 bin/report.js、跑 testCommand、跑 bin/report.js 复核、按结果修正、再验证。工具上限 10×2=20，轮数 20+1=21；token 按 15k/轮同口径给 320k。",
+  "maxTurns": 21,
+  "maxToolCalls": 20,
+  "maxTotalTokens": 320000,
+  "compactThresholdTokens": 3000
+}

@@ -20,6 +20,13 @@ const MODEL_ENV = 'GEMINI_MODEL';
 const DEFAULT_URL = 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions';
 const DEFAULT_INTERACTIONS_URL = 'https://generativelanguage.googleapis.com/v1beta/interactions';
 const DEFAULT_MODEL = 'gemini-3.8-flash';
+// 模型上下文窗口（token），取自 Google AI Studio 官方文档
+const MODEL_CONTEXT_WINDOWS = Object.freeze({
+  'gemini-3.8-flash': 1048576,
+  'gemini-3.6-flash': 1048576,
+  'gemini-2.5-flash': 1048576,
+  'gemini-2.5-pro': 1048576,
+});
 
 function getApiKey() {
   return env.get(KEY_ENV);
@@ -35,6 +42,45 @@ function interactionsUrl() {
 
 function model() {
   return env.get(MODEL_ENV) || DEFAULT_MODEL;
+}
+
+// 项目专用配置读取：仅取宿主注入配置或进程环境变量，严禁触发 providers/env.js 的 .env 兜底。
+function getProjectConfig(hostConfig = null) {
+  const cfg = hostConfig && typeof hostConfig === 'object' ? hostConfig : {};
+  const rawKey = typeof cfg.apiKey === 'string' && cfg.apiKey.trim()
+    ? cfg.apiKey.trim()
+    : (typeof process.env[KEY_ENV] === 'string' ? process.env[KEY_ENV].trim() : '');
+  const rawUrl = typeof cfg.baseUrl === 'string' && cfg.baseUrl.trim()
+    ? cfg.baseUrl.trim()
+    : (typeof process.env.GEMINI_BASE_URL === 'string' && process.env.GEMINI_BASE_URL.trim()
+      ? process.env.GEMINI_BASE_URL.trim()
+      : DEFAULT_URL);
+  const rawModel = typeof cfg.model === 'string' && cfg.model.trim()
+    ? cfg.model.trim()
+    : (typeof process.env[MODEL_ENV] === 'string' && process.env[MODEL_ENV].trim()
+      ? process.env[MODEL_ENV].trim()
+      : DEFAULT_MODEL);
+  return { key: rawKey, url: rawUrl, model: rawModel };
+}
+
+function getProjectAvailability(hostConfig = null) {
+  const { key } = getProjectConfig(hostConfig);
+  return { authKind: 'apiKey', available: Boolean(key) };
+}
+
+async function projectChat(messages, options = {}) {
+  if (options.signal && options.signal.aborted) {
+    return { ok: false, error: ErrorCode.CANCELLED };
+  }
+  const { key, url, model: resolvedModel } = getProjectConfig(options.hostConfig);
+  if (!key) {
+    return { ok: false, error: ErrorCode.NO_KEY };
+  }
+  return chatCompletions(
+    { providerId: ID, channel: ID, url, key, model: resolvedModel },
+    messages,
+    options
+  );
 }
 
 async function chat(messages, options = {}) {
@@ -253,8 +299,14 @@ module.exports = {
   label: LABEL,
   keyEnv: KEY_ENV,
   modelEnv: MODEL_ENV,
+  DEFAULT_MODEL,
+  MODEL_CONTEXT_WINDOWS,
+  supportsToolCalls: true,
   chat,
   getApiKey,
+  getProjectConfig,
+  getProjectAvailability,
+  projectChat,
   replayAssistant,
   webSearch,
 };

@@ -39,6 +39,7 @@ contextBridge.exposeInMainWorld('leaderApi', {
   decideDraftingCard: (payload) => ipcRenderer.invoke('leader:decideDraftingCard', payload),
   dispatch: (payload) => ipcRenderer.invoke('leader:dispatch', payload),
   resolveAction: (payload) => ipcRenderer.invoke('leader:resolveAction', payload),
+  resumeWriter: (payload) => ipcRenderer.invoke('leader:resumeWriter', payload),
   previewUndo: (payload) => ipcRenderer.invoke('leader:previewUndo', payload),
   undoRound: (payload) => ipcRenderer.invoke('leader:undoRound', payload),
   stop: (payload) => ipcRenderer.invoke('leader:stop', payload),

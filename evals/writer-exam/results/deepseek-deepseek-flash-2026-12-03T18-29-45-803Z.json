@@ -1,0 +1,30 @@
+{
+  "at": "2026-12-03T18:29:45.803Z",
+  "provider": "deepseek",
+  "model": "deepseek-flash",
+  "passed": 0,
+  "total": 1,
+  "tokens": 74607,
+  "spendYuan": 0.1647,
+  "turns": 8,
+  "toolCalls": 12,
+  "compactions": 0,
+  "rows": [
+    {
+      "id": "t14-ppt-skill",
+      "kind": "deck",
+      "pass": false,
+      "detail": "第 1 页要点「单测 933 条全部通过（tests.txt:12）」有 26 字，超过 20",
+      "loopOk": false,
+      "code": "MAX_TOOL_CALLS_EXCEEDED",
+      "loopDetail": "内置写手工具调用次数超过上限（12 次），已停止。",
+      "turns": 8,
+      "toolCalls": 12,
+      "tokens": 74607,
+      "spendYuan": 0.1647,
+      "compactions": 0,
+      "durationMs": 12964,
+      "workspace": "/var/folders/rr/2qpzttyx1wx40qq10f3kf_1w0000gn/T/writer-exam-GVTQ4X/t14-ppt-skill"
+    }
+  ]
+}

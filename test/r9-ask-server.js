@@ -137,7 +137,8 @@ function makeFakeNetwork({ fakeIp = false } = {}) {
 
 function makeFakeAcpChild({ handler }) {
   const child = new EventEmitter();
-  child.pid = 44000 + Math.floor(Math.random() * 1000);
+  // Fake handles still reach the host process-group probes. Stay outside the OS PID range.
+  child.pid = 2_147_483_647;
   child.exitCode = null;
   child.signalCode = null;
   child.killed = false;

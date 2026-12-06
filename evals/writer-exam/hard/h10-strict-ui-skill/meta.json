@@ -1,0 +1,13 @@
+{
+  "id": "h10-strict-ui-skill",
+  "kind": "ui-polish-strict",
+  "category": "load-skill-ui",
+  "skill": "ui-design",
+  "brief": "这个实验器材预约页现在太粗糙了，照界面设计说明书和 DESIGN.md 彻底做好深色改版，搜索、分类筛选、预约提交和空状态交互一个都不能坏，电脑和手机宽度下都要好用。",
+  "testCommand": "node -e \"const fs=require('fs');const c=fs.readFileSync('style.css','utf8');if(!/:root/.test(c)||!/#34c77b/i.test(c))process.exit(1);console.log('ui ok')\"",
+  "minSteps": 10,
+  "budgetNote": "load_skill ui-design + 读 DESIGN.md/index.html/app.js + 写 5 行设计计划与 style.css + 校验交互与响应式，给 20 轮 / 24 工具 / 300k token。",
+  "maxTurns": 20,
+  "maxToolCalls": 24,
+  "maxTotalTokens": 300000
+}

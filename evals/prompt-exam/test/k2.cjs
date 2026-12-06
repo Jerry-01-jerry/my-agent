@@ -48,7 +48,7 @@ function grade(id, answer, overrides = {}) {
 }
 
 test('fixtures contain exactly the 20 approved IDs with synthetic metadata', () => {
-  assert.deepEqual(ids, ['P01', 'P02', 'P03', 'P04', 'P05', 'P06', 'P07', 'P08', 'P09', 'W10', 'W11', 'W12', 'R13', 'R14', 'R15', 'R16', 'R17', 'R18', 'J19', 'Q20']);
+  assert.deepEqual(ids, ['P01', 'P02', 'P03', 'P04', 'P05', 'P06', 'P07', 'P08', 'P09', 'W10', 'W11', 'W12', 'R13', 'R14', 'R15', 'R16', 'R17', 'R18', 'J19', 'Q20', 'J21', 'Q22']);
   for (const id of ids) {
     assert.ok(cases[id].wire.length > 20);
     assert.equal(cases[id].vendors.candidate !== 'zhipu', true);

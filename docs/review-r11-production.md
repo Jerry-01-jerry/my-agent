@@ -108,3 +108,32 @@ DSH 0.2.2-rc.5 以生产参数各试一次 2+2。测试位用 `DSH_PERMISSION_MO
 | `npm run test:integration` | 46 passed，0 failed，7 skipped |
 
 两套测试已串行跑完。按看板本次重跑范围，未另起 LNET、I5BF2 或 B 步独立验收。未对本仓库执行 Git 命令。
+
+## HV2F2 后第三次重跑 A 步
+
+2026-12-02，Node v24.22.1。**结论：不通过。** 按看板只验 ③、④、⑤。沿用提醒页合成需求和上轮 CLI 桩，另用正常 `npm start` 验证 DSH 工位登记。更新本报告及看板 R11-HV2 行，生产代码无改动。
+
+### ③ Codex 提供方锁定通过，合并卡显示仍不通过
+
+- 合成项目实际启动默认 Codex 写手时，捕获到参数 `-c model_provider="openai"`，负责人只读桩收到同样的提供方参数。真实 Codex CLI 0.171.0 用生产写手参数回答 2+2，退出 0，返回 `4`。四条 JSONL 事件依次为 `thread.started`、`turn.started`、`item.completed`、`turn.completed`，递归检查无 `model`、`model_name`。
+- 无模型字段的 Codex 桩走完默认适配器、盲测与异厂复核。宿主分工运行状态的 `modelEchoNotes` 把 T1 记为 `request-value`，合并卡数据的 `modelEchoSummary.requestValue` 为 `["T1"]`，两处数据均有「请求值、未经回显」。
+- **P2 · 界面仍遗漏这条说明。** 把带上述字段的合并卡数据交给负责人窗和主窗的实际渲染代码，两处都显示合并确认卡，卡面只输出基线散列、冻结散列、变更数及敏感操作数。两处都没有读取 `modelEchoSummary`，用户无法从卡面知道模型名未经 CLI 回显。见 [负责人合并卡](../leader.html#L3024) 和 [主窗口合并卡](../index.html#L3444)。
+
+### ④ 只在项目配置里贴 key，DSH 两工位仍被拒绝
+
+**P2。** 以未导出 `DEEPSEEK_API_KEY` 的环境运行正常 `npm start`，用临时用户目录启动 Electron。诊断仅记录应用状态和子进程事件，并关闭无关的后台额度轮询。窗口完成加载，公开状态接口返回普通 DeepSeek `ready`。同一主进程的 DSH 凭据检查返回 `DSH_CREDENTIAL_MISSING`／`MISSING_CREDENTIAL`，目录中无 `cli-writer:dsh` 和 `cli-tester:dsh`，默认 Codex 写手正常登记。观测到的应用内 DSH headless 启动事件为 **0**，因此未调用到模型。未直接读取项目 `.env` 或凭据文件，也未注入真实 key。见 [启动时登记](../workers/index.js#L1193)、[DSH 登记条件](../workers/index.js#L825) 和 [凭据检查](../workers/dsh.js#L387)。
+
+独立用真实 DSH 0.2.2-rc.5 的生产参数各试一次只读和写手模式。两者均退出 1，事件都为 `session`、四条 `status` 和 `final`，错误均为 `MISSING_CREDENTIAL`。失败 JSONL 无 `model` 或 `model_name`，成功响应是否带模型字段仍未实测。⑤ 的临时 DSH 桩用合成登记值，与本节真实启动的结果无关。
+
+### ⑤ 保留 PROJECT.md 的真实合并通过
+
+在合成提醒页项目中保留负责人生成的 `PROJECT.md`。一次确认派发后，默认 Codex 写手桩改私有副本，默认 DSH 测试桩提交 `tests/acceptance.test.js`，实际沙盒测试通过，智谱复核桩回传通过，随后出合并卡。批准前原 `a.js` 字节仍为基线。合并卡只列新增盲测文件和修改 `a.js`，发布闸门基线及冻结清单均排除托管的 `PROJECT.md`。调用生产发布执行器后返回 `ok:true`，合并卡清除，`PROJECT.md` 字节不变，盲测文件真实落盘。加载已发布模块，0、1、2 项分别得到「暂无任务」「今天有 1 项任务」「今天有 2 项任务」。
+
+### 本轮测试计数
+
+| 检查 | 结果 |
+| --- | --- |
+| ③④⑤ 相关现有专项 | 4 passed，0 failed |
+| `npm run test:integration` | 46 passed，0 failed，7 skipped |
+
+现有专项中的 ③ 验证宿主状态和卡数据，没有断言用户可见的卡面文字。默认工具沙盒会阻止应用测试沙盒启动，获准复跑后专项和合成全链通过。全量 `npm test` 含会执行 Git 的临时仓库用例，按本次明确要求未运行该套件。本轮没有运行 Git 命令。

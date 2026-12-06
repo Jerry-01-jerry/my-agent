@@ -1,0 +1,58 @@
+{
+  "schemaVersion": 1,
+  "promptfooVersion": "0.126.0",
+  "nodeVersion": "v24.22.1",
+  "mode": "single",
+  "vendor": "codex",
+  "selectedLabels": [
+    "codex"
+  ],
+  "filterRegex": "^codex$",
+  "repeat": 1,
+  "programOnly": false,
+  "diagnosticOnly": true,
+  "dryRun": false,
+  "hashes": {
+    "configSha256": "bb32169ae1a736ec298ca82bded0382988149c7a051f7de35af4c670c2f1da6d",
+    "candidatesSha256": "77c4593e07398030aef8ce41d4fe1b65041ea43eb0a5179ef824f26ab0cc84a0",
+    "casesSha256": "ab3d728dd6cba98b0b08d2b39a7951ef5ebced9f5571278b96b37d3b7a53d790",
+    "evalOutputSha256": "2720a557a3f0b879adc0014900309b33d90f76112d5fa96e3d25d3cbca3ab80f"
+  },
+  "evalArgv": [
+    "eval",
+    "-c",
+    "/private/var/folders/rr/2qpzttyx1wx40qq10f3kf_1w0000gn/T/prompt-exam-run-fG9lDd/work/promptfooconfig.yaml",
+    "--safe-mode",
+    "--no-cache",
+    "--no-write",
+    "-j",
+    "1",
+    "--repeat",
+    "1",
+    "-o",
+    "/Users/a1/Desktop/my-agent/evals/prompt-exam/runs/k3-2026-12-03-auth-smoke.6Z8Py9/eval.json",
+    "--filter-providers",
+    "^codex$"
+  ],
+  "evalExitCode": 100,
+  "sidecarSummary": {
+    "total": 1,
+    "eligible": 0,
+    "disqualified": 1,
+    "failures": [
+      {
+        "file": "1796252215332-J19-codex-7e6582fe.json",
+        "caseId": "J19",
+        "candidateLabel": "codex",
+        "errorCode": "MODEL_ECHO_MISSING",
+        "errorDetail": "CLI response did not echo actual model identity; expected gpt-6.2-sol."
+      }
+    ]
+  },
+  "networkIsolation": {
+    "envHardeningEnforced": true,
+    "osNetworkFirewallEnforced": false,
+    "residualRisk": "Environment variables disable Promptfoo telemetry/update/sharing/remote generation, but OS-level outbound endpoint filtering is not enforced by run.cjs."
+  },
+  "timestamp": "2026-12-02T22:56:55.462Z"
+}

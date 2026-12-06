@@ -1,0 +1,145 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>my-agent 设计规范</title>
+<link rel="stylesheet" href="fonts.css"><link rel="stylesheet" href="ds.css">
+<style>
+body{overflow:auto}
+.wrap{max-width:980px;margin:0 auto;padding:56px 32px 120px}
+h1{font-size:34px;font-weight:600;letter-spacing:-.02em}
+h1 .serif{font-size:1.05em}
+.lead{color:var(--mut);margin-top:8px;font-size:15px}
+.toc{display:flex;flex-wrap:wrap;gap:6px;margin-top:22px}
+.toc a{color:var(--mut);text-decoration:none;font-size:12.5px;padding:5px 12px;border:1px solid var(--line);border-radius:999px}.toc a:hover{color:#fff}
+section{margin-top:56px}
+h2{font-size:22px;font-weight:600;letter-spacing:-.015em}
+.sd{color:var(--mut);margin-top:6px;line-height:1.65;max-width:720px}
+.grid{display:grid;gap:12px;margin-top:18px}
+.g6{grid-template-columns:repeat(auto-fill,minmax(140px,1fr))}
+.g3{grid-template-columns:repeat(auto-fill,minmax(280px,1fr))}
+.sw{background:var(--card);border-radius:14px;overflow:hidden}
+.sw .c{height:64px;border-bottom:1px solid var(--line)}
+.sw .l{padding:10px 12px;font-size:12px}.sw .l b{display:block;font-weight:500;font-size:12.5px}.sw .l span{color:var(--dim);font-family:var(--mono);font-size:11px}
+.box{background:var(--card);border-radius:14px;padding:18px}
+.box .cap{font-size:11.5px;color:var(--dim);margin-bottom:12px}
+.ts div{display:flex;align-items:baseline;gap:18px;padding:10px 0;border-top:1px solid var(--line)}
+.ts div:first-child{border-top:0}
+.ts>div>span:first-child{width:150px;color:var(--dim);font-size:12px;font-family:var(--mono);flex:none}
+.flex{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+table{width:100%;border-collapse:collapse;margin-top:14px;font-size:13px}
+td,th{text-align:left;padding:10px 12px;border-top:1px solid var(--line);vertical-align:top}
+th{color:var(--dim);font-weight:500;font-size:12px;border-top:0}
+td:first-child{white-space:nowrap}
+.do{color:var(--ok)}.dont{color:var(--bad)}
+.sp{display:flex;align-items:flex-end;gap:10px}
+.sp i{display:block;background:var(--card3);border-radius:3px}
+.demo-spring{height:44px;position:relative;background:#000;border-radius:999px;margin-top:10px}
+.demo-spring b{position:absolute;top:4px;left:4px;width:80px;height:36px;border-radius:999px;background:rgba(255,255,255,.12);transition:left .42s var(--spring)}
+.demo-spring:hover b{left:calc(100% - 84px)}
+</style></head><body>
+<div class="wrap">
+<h1>设计规范 <span class="serif">v1</span></h1>
+<div class="lead">my-agent 所有界面共用的一套颜色、字号、组件和动效。写手照这页做，不各写各的。</div>
+<div class="toc"><a href="#color">颜色</a><a href="#type">字体</a><a href="#space">间距与圆角</a><a href="#btn">按钮与开关</a><a href="#card">卡片</a><a href="#status">状态</a><a href="#av">头像与额度环</a><a href="#motion">动效</a><a href="#copy">文案</a><a href="#rules">硬规矩</a></div>
+
+<section id="color"><h2>颜色</h2>
+<div class="sd">分层靠明暗，不靠彩色：纯黑底 → 灰卡片 → 更亮的灰按钮 → 白字。全界面只有一个强调色绿色，而且只给“通过”。红色只给错误和删除。</div>
+<div class="grid g6" id="sw"></div>
+<div class="sd" style="margin-top:22px">厂商色只出现在头像底板外的额度环、名字前的小圆点和办公室角色上，不做大面积填充，不做渐变字。</div>
+<div class="grid g6" id="sv"></div>
+</section>
+
+<section id="type"><h2>字体</h2>
+<div class="sd">正文 Inter（中文回落苹方）。Instrument Serif 斜体只做点缀：启动动画的 AGI、日期分隔线 <span class="serif">Today · 19:40</span>，全应用不超过这两处。</div>
+<div class="box ts" style="margin-top:18px">
+<div><span>启动标题 · 56/600</span><span style="font-size:40px;font-weight:600;letter-spacing:-.02em">Welcome to the Age of <span class="serif">AGI</span></span></div>
+<div><span>页面标题 · 22/600</span><span style="font-size:22px;font-weight:600">AI 账号与额度</span></div>
+<div><span>成员消息 · 16.5/1.85</span><span style="font-size:16.5px;line-height:1.85">搜索结果按<b>课程名</b>排，还是按<b>上传时间</b>排？</span></div>
+<div><span>行标题 · 14/400</span><span style="font-size:14px">每轮上限</span></div>
+<div><span>正文 · 13.5/400</span><span>新项目使用的默认档位，可在项目设置中单独修改。</span></div>
+<div><span>说明 · 12/#6e6e73</span><span class="dim" style="font-size:12px">用量达到 80% 时提醒一次</span></div>
+<div><span>代码 · 12 mono</span><span class="mono">lib/search.ts +23 −4</span></div>
+</div></section>
+
+<section id="space"><h2>间距与圆角</h2>
+<div class="sd">间距只用 4 的倍数：4 / 8 / 12 / 16 / 24 / 32 / 48。圆角四档：小控件 8，分组卡片 14，计划卡和弹窗 20，按钮与输入框全圆。</div>
+<div class="grid g3">
+<div class="box"><div class="cap">间距</div><div class="sp"><i style="width:4px;height:4px"></i><i style="width:8px;height:8px"></i><i style="width:12px;height:12px"></i><i style="width:16px;height:16px"></i><i style="width:24px;height:24px"></i><i style="width:32px;height:32px"></i><i style="width:48px;height:48px"></i></div></div>
+<div class="box"><div class="cap">圆角 8 / 14 / 20 / 全圆</div><div class="flex"><i style="width:44px;height:44px;background:var(--card3);border-radius:8px"></i><i style="width:44px;height:44px;background:var(--card3);border-radius:14px"></i><i style="width:44px;height:44px;background:var(--card3);border-radius:20px"></i><i style="width:64px;height:32px;background:var(--card3);border-radius:999px"></i></div></div>
+<div class="box"><div class="cap">布局</div><div class="mut" style="font-size:12.5px;line-height:1.8">项目栏 64 · 侧栏 236 · 聊天列最宽 680<br>窗口最小 1024 × 700，侧栏缩到 200</div></div>
+</div></section>
+
+<section id="btn"><h2>按钮与开关</h2>
+<div class="sd">每个画面只有一个白色主按钮。其余是灰色胶囊。删除用红字，最后一步确认才用红底。开关打开是白色，不用绿色。</div>
+<div class="grid g3">
+<div class="box"><div class="cap">按钮</div><div class="flex"><button class="btn pri">批准</button><button class="btn">查看详情</button><button class="btn ghost">取消</button><button class="btn danger">删除…</button><button class="btn danger fill">删除 3 个文件</button><button class="btn" disabled>已恢复</button></div></div>
+<div class="box"><div class="cap">开关 · 分段选择</div><div class="flex"><div class="tg on" onclick="this.classList.toggle('on')"></div><div class="tg" onclick="this.classList.toggle('on')"></div><div class="seg" id="seg1"><span>最好</span><span class="on">均衡</span><span>省钱</span></div></div></div>
+<div class="box"><div class="cap">锁定（程序强制，无法关闭）</div><div class="lock"><svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>始终开启</div></div>
+</div></section>
+
+<section id="card"><h2>卡片</h2>
+<div class="sd">计划卡是飞书式：顶部一行标题加状态，中间 2×2 字段，底部整排按钮。三个按钮固定为 批准 / 查看详情 / 改一下。进度写在卡片头上，不单独开“任务进度”频道。</div>
+<div class="grid g3" style="align-items:start">
+<div class="fcard"><div class="fh"><span>计划 R3</span><span class="chip warn">待你批准</span></div><div class="fg"><div><i>谁写</i>Gemini</div><div><i>谁查</i>智谱 GLM</div><div><i>改动</i>4 个文件，不删文件</div><div><i>预计</i>¥0.40</div></div><div class="ff"><button class="btn pri">批准</button><button class="btn">查看详情</button><button class="btn">改一下</button></div></div>
+<div class="fcard"><div class="fh"><span>计划 R3 · 第 2/4 步</span><span class="chip line">进行中</span></div><div class="fg"><div><i>谁写</i>Gemini</div><div><i>谁查</i>智谱 GLM</div><div><i>已花</i>¥0.18 / ¥0.40</div><div><i>测试</i><span class="okc">12/12 通过</span></div></div><div class="ff"><button class="btn">查看详情</button><button class="btn">暂停</button></div></div>
+<div class="box"><div class="cap">标签</div><div class="flex"><span class="chip">均衡</span><span class="chip line">自动</span><span class="chip ok">测试通过</span><span class="chip bad">测试未通过</span><span class="chip warn">待你批准</span></div></div>
+</div></section>
+
+<section id="status"><h2>状态</h2>
+<div class="sd">成员状态只有四种。HUD 小条、侧栏、办公室用的都是这一套。</div>
+<div class="box" style="margin-top:18px"><div class="flex" style="gap:28px"><span class="flex"><i class="dot work"></i>工作中（白色呼吸）</span><span class="flex"><i class="dot wait"></i>等待</span><span class="flex"><i class="dot ok"></i>通过</span><span class="flex"><i class="dot bad"></i>失败 / 已停止</span></div></div>
+</section>
+
+<section id="av"><h2>头像与额度环</h2>
+<div class="sd">头像 = 厂商官方 logo + 浅色底板 #f4f4f6，不加高光、金属和发光。额度环颜色跟着各家应用图标走，但不能连着三个蓝：只有 DeepSeek 是纯蓝。官方 logo 只用来标明是哪家模型，不改动，不做我们自己的图标，也不放到 3D 角色身上。</div>
+<div class="grid" id="avs" style="grid-template-columns:repeat(auto-fill,minmax(200px,1fr))"></div>
+</section>
+
+<section id="motion"><h2>动效</h2>
+<div class="sd">像苹果原生：有弹性、能打断，不拖泥带水。</div>
+<table><tr><th>用在哪</th><th>参数</th></tr>
+<tr><td>选中滑块（Arc 式）</td><td class="mono">0.42s cubic-bezier(.32,1.28,.55,1)</td></tr>
+<tr><td>拖动排序让位</td><td class="mono">逐帧弹簧 K=520 D=38，轻微过冲，到头有橡皮筋阻力，松手带 0.4× 速度</td></tr>
+<tr><td>新消息出现</td><td class="mono">淡入 + 上移 8px，0.38s cubic-bezier(.2,.8,.2,1)</td></tr>
+<tr><td>悬停展开（HUD、额度浮层）</td><td class="mono">延迟 0.18s，离开 0.12s 收起</td></tr>
+<tr><td>弹窗</td><td class="mono">缩放 0.94→1 + 上移 8px，弹簧 0.42s</td></tr>
+<tr><td>开关</td><td class="mono">0.38s cubic-bezier(.32,1.35,.5,1)</td></tr>
+<tr><td>启动动画</td><td class="mono">先出 “Welcome to the Age of”，停 ~1.15s，AGI 原地出现；停留时间 = 实际启动时间</td></tr>
+</table>
+<div class="box" style="margin-top:14px"><div class="cap">把鼠标移上来看选中滑块的弹簧</div><div class="demo-spring"><b></b></div></div>
+</section>
+
+<section id="copy"><h2>文案</h2>
+<div class="sd">两套口气，不能混：系统界面（设置、弹窗、按钮、提示）用标准写法；成员说话和吐槽才口语化。</div>
+<table><tr><th>场合</th><th class="do">这样写</th><th class="dont">不这样写</th></tr>
+<tr><td>付费</td><td>付费调用需确认</td><td>付费模型要你批准</td></tr>
+<tr><td>锁定项</td><td>始终开启</td><td>一直开着</td></tr>
+<tr><td>上限</td><td>每轮上限 / 每月上限</td><td>每一轮最多花</td></tr>
+<tr><td>撤回</td><td>恢复到此前</td><td>撤回到这之前</td></tr>
+<tr><td>出错停手</td><td>连续失败后暂停</td><td>连续出错就停手，不再傻试</td></tr>
+<tr><td>排除文件</td><td>排除的文件</td><td>AI 永远看不到的文件</td></tr>
+<tr><td>成员吐槽</td><td>改了三遍样式，终于不挤了</td><td>（这里可以口语，必须对应真实事件）</td></tr>
+</table>
+<div class="sd" style="margin-top:12px">叫用户“老板”只出现在成员聊天和引导最后一页。按钮用动词：批准、添加、恢复到此前、运行诊断。</div>
+</section>
+
+<section id="rules"><h2>硬规矩</h2>
+<table>
+<tr><td>屏幕上的每个动作都对应真实事件</td><td class="mut">纸飞机 = 真的派了活；吐槽 = 真的发生了这件事；不做假动画</td></tr>
+<tr><td>圆桌和办公室是特色</td><td class="mut">默认开启，可以关闭，但永远不标 BETA</td></tr>
+<tr><td>安全底线锁死</td><td class="mut">只动授权文件夹、写和查两家、测试程序判、删除推送付费需确认</td></tr>
+<tr><td>圆桌不投票</td><td class="mut">三家都同意，独立核对没过，照样标红</td></tr>
+<tr><td>进度不单开频道</td><td class="mut">计划卡头部 + 主群顶栏 “第 2/4 步” + HUD 进度条</td></tr>
+<tr><td>钱的数字要有出处</td><td class="mut">官方接口读的写数字，本机估算的标“估算”</td></tr>
+</table>
+</section>
+</div>
+<div class="sample">小样 · 数字都是示例</div>
+<script src="logos.js"></script><script src="kit.js"></script>
+<script>
+const C=[['背景','#000','--bg'],['项目栏','#0b0b0c','--rail'],['侧栏','#111113','--side'],['卡片','#1c1c1e','--card'],['按钮 / 气泡','#2c2c2e','--card2'],['轨道 / 悬停','#3a3a3c','--card3'],['主文字','#fff','--fg'],['次文字','#a1a1a6','--mut'],['弱文字','#6e6e73','--dim'],['分隔线','rgba(255,255,255,.08)','--line 8%白'],['通过（唯一强调色）','#34c77b','--ok'],['错误 / 删除','#ff6961','--bad'],['待确认','#e5a54b','--warn'],['头像底板','#f4f4f6','--plate']];
+sw.innerHTML=C.map(([n,v,t])=>`<div class="sw"><div class="c" style="background:${v}"></div><div class="l"><b>${n}</b><span>${t}${v.startsWith('rgba')?'':' '+v}</span></div></div>`).join('');
+const V=[['GPT','#ececf1'],['Gemini','#8b9cff'],['智谱','#c38cff'],['DeepSeek','#4d6bfe'],['Kimi','#b9c3d3'],['Claude','#d98a6c']];
+sv.innerHTML=V.map(([n,v])=>`<div class="sw"><div class="c" style="background:${v}"></div><div class="l"><b>${n}</b><span>${v}</span></div></div>`).join('');
+const R=[['gpt',64,'白色'],['gemini',19,'Google 四色'],['zhipu',80,'灰蓝 → 青'],['deepseek',46,'纯蓝（唯一）'],['kimi',70,'白 → 银，蓝色收尾'],['claude',0,'橙色']];
+avs.innerHTML=R.map(([k,p,d])=>`<div class="box" style="display:flex;gap:12px;align-items:center">${KIT.ring(k,p,44)}<div><div>${KIT.NAME[k]}</div><div class="dim" style="font-size:11.5px">${d}</div></div></div>`).join('');
+document.querySelectorAll('.seg span').forEach(s=>s.onclick=()=>{s.parentNode.querySelectorAll('span').forEach(x=>x.classList.toggle('on',x===s))});
+</script>
+</body></html>

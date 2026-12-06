@@ -1,0 +1,1146 @@
+
+> my-agent@1.0.0 test
+> node test/unit.js
+
+— SSE 解码与 tool_calls 拆包 —
+  ok  汉字跨包 + 两条交错 tool_calls + 用量帧 + CRLF + 注释行
+  ok  两条交错调用按 index 分别拼完整（名字和参数都切碎）
+  ok  缺 index：按已知 ID 归位；无 ID 片段在唯一调用时归位
+  ok  缺 index 且多条调用时无 ID 片段 → 协议错误
+  ok  参数 JSON 截断 / 缺 ID / 索引有洞 → 协议错误
+— chatCompletions 协议与错误归一化 —
+  ok  完整流：正文增量只含 content，reasoning 不进正文
+  ok  缺终止信号的断流 → BAD_RESPONSE，半个回答不算成功
+  ok  完整事件 JSON 损坏 → BAD_RESPONSE
+  ok  非 SSE 的成功响应 → BAD_RESPONSE
+  ok  流内显式错误帧 → 可回退错误
+  ok  401→AUTH 402→QUOTA 429+quota→QUOTA 裸429→RATE_LIMIT 500→HTTP
+  ok  P1-2：Gemini 400+INVALID_ARGUMENT+API key → AUTH；数组错误体解包
+  ok  无 key → NO_KEY；超时 → TIMEOUT；主动取消 → CANCELLED
+  ok  R5：503 / UNAVAILABLE → OVERLOADED；429 + quota/exceeded/billing → QUOTA；detail 去 key/链接参数且限 200 字
+  ok  R5-B 回归：sanitizeErrorDetail 不得被裸 key/token/password/client_secret/access_key/Basic 认证绕过
+  ok  R5-B 回归：429 归类用原始文本，额度关键词只在 URL 参数里也归 QUOTA 且 detail 已脱敏
+— .env / 环境变量覆盖 —
+  ok  .env 里的 DEEPSEEK_MODEL / DEEPSEEK_BASE_URL 生效，环境变量优先
+— 路由 —
+  ok  手动：无效 ID → invalid；GPT/Gemini+联网词 → web；其他家+联网词 → webRequested
+  ok  自动：明确联网词直通 openai/web；混合直通 mixed；代码题里的「最新」不误判；research 也派 openai/web
+  ok  R5：联网触发词正反例（新词全覆盖，代码题与本地新闻稿不误伤）
+  ok  R5-B 回归：「消息队列」「动态规划」编程术语不触发联网，原触发词不受影响
+  ok  分类失败 / 类别不认识 → 回退 deepseek 并带 routeError
+— Gemini 签名回灌与 Interactions —
+  ok  extra_content 在 tc 顶层 → 回灌仍在顶层；function 内扩展回 function 内
+  ok  Interactions：step.delta 正文 + completed 注解来源；缺 completed → WEB_UNAVAILABLE
+  ok  R5：Gemini webSearch 非 200 按规则归类并保留 status/detail（429 quota→QUOTA、503→OVERLOADED、不含 key）
+— 工具安全边界 —
+  ok  .env 原路径 / 符号链接 / 硬链接 / .. 拼接都读不到；白名单外拒绝
+  ok  白名单内正常读；200KB 截断仍生效
+  ok  Codex CLI：成功取最后一条 agent_message，stdin 角色顺序正确，半行 JSONL 正确解析
+  ok  Codex CLI：turn.failed 带 401 → AUTH（退出码 0 也判失败）
+  ok  Codex CLI：带 tools → TOOLS_UNSUPPORTED（不发请求）
+  ok  Codex CLI：找不到二进制 → CLI_NOT_FOUND
+  ok  Codex CLI：超时 → TIMEOUT（进程被回收）
+  ok  Codex CLI：getAvailability 登录态 + index.hasKey/getProviderStatus 异步
+  ok  C2：login status 输出「Not logged in」且退出码 0 → 仍判未登录（AUTH）
+  ok  C2：CLI 提前退出 + 大 stdin → EPIPE 被接住，正常结算不崩进程
+  ok  C2：超时按进程组回收，codex 的孙进程一起被杀
+  ok  R5：Codex CLI web 模式传 web_search="live" 并保持 read-only/关 shell；普通模式为 disabled；web 带 tools 仍拒
+— 群聊（阶段①）：成员过滤、@ 解析与队列 —
+  ok  群聊：成员过滤只留 ready、按固定顺序排列并去重；空选拒绝
+  ok  群聊：多个 @ 去重与固定顺序、大小写不敏感、中文紧跟动词、英文后接字母数字不匹配
+  ok  群聊：未知 @ 拒绝发送不触发全员；邮箱 @ 当普通字符；全部/部分无效目标处理
+  ok  群聊：模型回复里的 @ 不触发新调用；上一轮 @ 不影响继续讨论
+— 群聊（阶段①）：历史投影、Kimi 回灌与预算裁剪 —
+  ok  群聊：每家收到正确角色和署名历史，第一轮并行互不可见，尾部自己 assistant 后补 user 提示
+  ok  群聊：首位发言者 system 提示不提“前面的人”，后续发言与继续讨论保留前文衔接提示（R4-A）
+  ok  群聊：Kimi reasoning 仅对 Kimi 回灌，不泄漏给其他模型或快照；缺回灌字段降级为讨论材料
+  ok  群聊：预算裁剪优先裁完整旧轮、保留议题与新发言、本轮超长带截断标记，UI 保留原文；Kimi 回灌整段保留或丢弃
+  ok  群聊：连续 assistant 回灌的 [继续讨论] 分隔计入预算，正文不超配置预算（R3-C 回归）
+  ok  群聊：小预算裁剪优先保留议题、署名前缀不被截坏、截断标记完整（R3-C 回归）
+  ok  群聊：出错/工具调用/失效成员继续队列，中断片段与 notice 不进后续模型历史；不传 tools 并提示本地文件切回单聊
+  ok  R5 群聊：503 OVERLOADED 与 429 QUOTA 失败说明行保留 errorStatus/errorDetail 且脱敏不含 key
+— 群聊（阶段①）：并发防重入、停止取消与 Kimi 60s 滑窗 —
+  ok  群聊：双击仅一轮（预检期即占槽返回 BUSY）；继续仅一轮不自动循环
+  ok  群聊：停止发生在预检期 → 零调用、返回 CANCELLED 并释放槽
+  ok  群聊：停止发生在流中与结算前 → 中止所有在途 signal、拦截迟到流与迟到结算、退栈前保持占用
+  ok  群聊：Kimi 60 秒滑动窗口（单聊计入配额、群聊第 4 次本地限流跳过并继续、过窗恢复）
+— 负责人（阶段②）：计划 JSON 校验、能力与偏好 —
+  ok  负责人：草案 JSON 严格校验（非法 JSON、未知字段、任务数上限、未知/重复/自依赖、环）
+  ok  负责人：config.json 偏好、能力过滤、无合格人选及 localFiles → publicWeb 数据流禁止
+— 负责人（阶段②）：模型默认/回退、手动切换与旧 Flash 分类隔离 —
+  ok  负责人：GPT CLI 不可用自动回退 DeepSeek Pro（deepseek-v4-pro），运行中仅对 AUTH/CLI_NOT_FOUND 切一次；手动切换不回退；旧 Flash 分类不变
+  ok  负责人：非法 providerId 不污染 selectedLeaderProvider，缺省起草/派发不被锁死（R3-F 回归）
+— 负责人（阶段②）：派发门槛、并发互斥与拓扑执行 —
+  ok  负责人：确认前零工人调用、旧版本与重复派发拒绝、派发时 availability 变化拦截
+  ok  负责人：群聊与计划共用运行槽并发互斥；草案生成独立于群聊；关闭负责人窗只停草案不停计划
+  ok  负责人：稳定拓扑顺序、前置失败跳过依赖分支、独立分支继续、限流与固定指派、不转发无关群聊上下文
+— 负责人（阶段②）：返工上限、依赖版本变更、无效审查与汇总降级 —
+  ok  负责人：最多一次返工、上游版本变更标「基于旧版依赖，需复核」、上游返工失败保留 v1 并跳过下游返工
+  ok  负责人：无效审核输出零自动返工；最终汇总生成失败降级为事实清单；两窗汇总文本一致且只结算一次
+  ok  负责人：本地文件工具循环（Kimi 内部回灌不泄露 + 6 轮上限）与公开检索（Gemini web）
+  ok  R5 负责人：publicWeb 派给 openai 走 mode:web、无 tools 且保留 sources
+  ok  负责人：阶段② assignment/summary 接入群聊历史投影时 bodyCostOf 与预算裁剪严格守恒
+  ok  负责人：审核校验函数严格性（缺任务、重复任务、未知字段、非法 verdict）
+  ok  负责人：计划运行中停止 → 中止在途任务、剩余标 cancelled、零审核与模型汇总调用、事实清单结算一次
+  ok  agent-tools：固定 provider 工具循环支持 6 轮封顶与工具执行前 signal 取消
+— 第六轮项目模式：文件夹黑名单、文件边界、PROJECT.md 与目录锁 —
+  ok  R6 文件：文件夹黑名单（根/家/系统/应用祖先自身子树/凭证子树/外置git/子目录拒，正常项目可选）
+  ok  R6 文件：安全读写边界（软硬链接/.. /敏感文件零泄漏/目录替换/PROJECT.md保护与管理段/目录锁）
+— 第六轮项目模式：Git/非Git 快照、Diff、冲突撤销与事后拦截 —
+  ok  R6 快照：Git（脏暂存/脏未暂存/未跟踪/模式）与非Git 撤销逐字节一致且不改 HEAD/index，敏感内容零泄露
+— 第六轮项目模式：测试解析、指纹变化与沙箱隔离/降级 —
+  ok  R6 测试执行器：禁 shell 语法、指纹变化检测、sandbox-exec 禁网/禁读家目录/禁写外部与降级标注
+— 第六轮项目模式：Codex 适配、文件服务、独立复核、Skill 热读与多轮状态机 —
+  ok  R6 适配与文件服务：argv/cwd/沙箱/禁搜索/纯净环境、半包、turn.failed+exit0、超时杀孙进程、只结算一次
+  ok  R6 独立复核与无 .env 兜底：Kimi → DeepSeek Pro 切换、不回 GPT、测试 exit=1 不可推翻
+  ok  R6 调度与状态机：确认前零调用、非法计划/预算拒绝、Skill热读、多轮+2轮卡停+8轮上限+审批与撤销
+  ok  R6 状态机边界：8轮上限、连续2轮同问题停、测试定义变化暂停、outside_folder 不可扩根与停止保留部分 diff
+— R6-C 复核回归：事后拦截绕过、派发门禁、中断续做与指纹/结论边界 —
+  ok  R6-C 回归：事后拦截 — 敏感文件删除/改名、权限位篡改逐字节还原、深层新建敏感、.git hooks 指纹、还原失败措辞
+  ok  R6-C 回归：派发前敏感文件门禁 — 项目含 .env 拒绝理解（零负责人调用）、草稿后新增敏感文件派发再拦
+  ok  R6-C 回归：子任务中途被停 — 已删文件仍自动还原后再结算取消
+  ok  R6-C 回归：npm 脚本递归指纹 — 改间接脚本 test:unit 必须触发变化，循环引用不死循环
+  ok  R6-C 回归：复核 verdict=fail（即使 unmet 为空）绝不得标「已验收」
+  ok  R6-C 回归：撤销中断后管理器层按日志自动续做（预览不误报冲突）
+  ok  R6-C 回归：已删路径被符号链接替换时撤销预览必须报冲突而非盲目覆盖
+  ok  R6-C 回归：负责人项目路径兜底可用性绝不读 .env
+  ok  R6-C 回归：家目录可执行文件读权限按组件匹配，同前缀兄弟目录不得误开
+  ok  R6-C 回归：目录被替换致 diff 失败必须以 failed 结束，不得带 null diff 继续复核
+— R6-E 回归：P1–P6（宿主注入零泄漏、复核实算徽标、P3 规则、暂停时长结算、独立暂停类型、绑定即提示）—
+  ok  R6-E 回归 P1：主进程 hostConfig 注入项目复核，key 仅进 HTTP 请求，绝不进 codex/测试进程环境、日志、报告、PROJECT.md 与 renderer
+  ok  R6-E 回归 P2：确认卡复核状态按实算可用性生成，不可用时明示，重新检查后实时刷新
+  ok  R6-E 回归 P3：Skill 写明写手无暂停机制；仅 package.json test/pre/post 脚本、runner 配置、锁文件变化暂停，改测试文件不暂停且进 diff 给复核
+  ok  R6-E 回归 P4 & P5：NO_INDEPENDENT_REVIEWER 独立类型且禁批准；各暂停路径停止均结算 durationMs 与 cancelled
+  ok  R6-E 回归 P6：绑定含 .env 目录时即返回敏感文件提示（零内容读取），移除后理解成功并清除提示
+— R7-A：多群聊隔离、持久化、嵌套目录与并发锁 —
+  ok  R7-A 空间隔离、持久化重启、P1-4 嵌套目录拒绑、P2-1 2000条上限、P2-3 dev变化确认、P3-2 隐藏realPath/dev/ino、P3-3 归档定位
+— R7-A：上下文清空、预算压缩、P0-1 授权、P2-9 估算、P2-10 不可信包裹 —
+  ok  R7-A 上下文压缩（deepseek-flash 无工具关思考）、P0-1 无DeepSeek成员零发请求、P2-9/P2-10、并发去重、清空隔离与 publicWeb 过滤
+— R7-A：额度冷却、P1-6/7/8 限速与探恢复、P2-5 单调序号、余额面板与零泄漏 —
+  ok  R7-A 额度状态机：402/QUOTA/P1-6短退避与逐级429/P1-7 API探恢复/P2-5单调序号/P2-7主机白名单/P2-8美元提示/阈值边界/跨重启与零泄漏
+— R7-A：P1-5 项目群禁联网、P1-8 瞬时重试改派、异厂复核中途换家从块 0 重审 —
+  ok  R7-A P1-5 项目群禁联网 + P1-8 503 重试2次后改派 + 复核块2耗尽异厂从块0重审（零同厂调用）
+— R7-A：写手中途耗尽回滚、P1-1 三选一冲突出口、P1-2/P1-9/P0-2/O1/O3/P3-6/P3-7 —
+  ok  R7-A 写手中途耗尽回滚事件序、备用写手滞后启动、P1-1 三选一立即释锁、P1-9 30秒超时与 O1/O3/P0-2/P3-6/P3-7
+— R7-A：P1-10 静态安全断言（产品代码不含 ~/.codex 或凭证路径）—
+  ok  R7-A P1-10 静态断言：产品代码绝不引用 ~/.codex 或 ~/.kimi-code 路径
+— R7-C 复核回归：R1 复核成功不得无序号清冷却 / Q6 短退避封顶后升级 / S12 写盘拒绝不崩主进程 / S3 移动后重选拒嵌套 —
+  ok  R7-C R1：复核成功清冷却只按请求序号，较新耗尽不被抹掉
+  ok  R7-C Q6：短退避第 4 次连续 429 升级到 5 分钟阶梯
+  ok  R7-C S12：串行写盘失败被吞掉，不产生 unhandledRejection
+  ok  R7-C S3：已存在非归档绑定重选时仍校验嵌套目录
+— R7-E 回归：P1-1 路由副本 / P1-2 无原生弹窗 / O1 跨日日期 / O2 过滤独立复核测试子任务 / O3 闲聊徽标 —
+  ok  R7-E P1-1：router.selectProvider 对 live/mixed 返回副本，改写返回值不污染 CATEGORY_MAP
+  ok  R7-E P1-2：渲染层 HTML 不含 prompt()/alert()/confirm()，且具备应用内改名弹窗
+  ok  R7-E O1：额度 tooltip 非当天重置时间补 MM-DD，当天保持 HH:MM
+  ok  R7-E O2：Skill 写明禁拆独立复核/测试子任务；程序侧过滤 review/test 子任务并在确认卡提示（每轮约 1 次口径不变）
+  ok  R7-E O3：负责人窗口在闲聊空间徽标文案为「闲聊（不绑目录）」
+— R7-G 回归：写手 permissions profile、Node 路径动态探测、写手提示词与自检降级确认卡 —
+  ok  R7-G 单测：argv/permissions profile 内容、降级 workspace-write、read-only 与写手提示词
+  ok  R7-G 单测：probeNodeRuntimePaths 动态探测（标准/Homebrew/nvm/Electron 排除与安全边界）
+  ok  R7-G 单测：启动前自检通过与失败降级 → 写手 argv 与确认卡文案/风险行切换
+— R8-D 回归：写手联网搜索（命令行仍断网）+ 自查 + 自检自动降级 + 确认卡联动 —
+  ok  R8-D 单测：argv/profile 联网与断网共存、禁止 --yolo/bypass、提示词正反态与换行清洗
+  ok  R8-D 单测：probeCodexPermissionsProfile 三态自检（全过 / 仅联网降级 / 仅自查降级 / 全量降级）
+  ok  R8-D 单测：自检状态驱动写手 argv/stdin 提示词与确认卡文案联动（含部分降级与全降级）
+  ok  R8-D2 B1 回归：forceRefresh 自检必须更新缓存——确认卡沙箱状态与派发写手 argv 一致（防旧缓存把已收紧的确认误派成 workspace-write）
+  ok  R8-D2 重点②回归：buildWriterCliEnv 补 PATH 只放行安全 Node bin（nvm/fnm/volta），禁读目录不入 PATH，零新增环境变量名、零 key/代理
+— R8-E 回归：写手经代理按域名放行装包（仅 registry.npmjs.org）+ 强制 --ignore-scripts + 新增依赖单列交复核 —
+  ok  R8-E 单测 1：network_proxy 仅放行 registry.npmjs.org、强制 allow_local_binding=false 与 mode=limited、禁 --yolo/bypass、提示词正反态
+  ok  R8-E 单测 2：probeCodexPermissionsProfile 域名放行四态自检（通过 / 配置拒绝 / Fake-IP 403 退回 / 泄漏拦截退回）
+  ok  R8-E 单测 3：项目级 .npmrc + npm_config_ignore_scripts 强制 --ignore-scripts、自动清理不触敏感拦截、本地合成包验证脚本不执行
+  ok  R8-E 单测 4：新增依赖在每轮变更清单/总结/PROJECT.md 中单列，并进入独立复核提示词与锁文件变更确认明细
+
+— 第七轮 B 步：负责人找文件夹 + Notion 工作日志 —
+  ok  R7B-T1 扫描不读文件内容（拦截 fs.open/readFile 断言未打开任何非目录文件）+ 禁读清单/my-agent/符号链接跳过
+  ok  R7B-T1 目录扫描严格遵守 200 条上限
+  ok  R7B-T1 项目意图识别 + 确认前零写入/零工人调用 + 普通闲聊不触发扫描 + 「用这个」走 createSpace 全校验
+  ok  R7B-T2 Notion 工作日志（假 fetch）：四种终态 + 2025-09-03 data_source_id 缓存 + 字段映射与 <=2000 截断 + 无 diff/无 key
+  ok  R7B-T2 非白名单主机与重定向被拒 + 重试策略（5xx/网络重试1次；401/403/404不重试）+ 缺 key 跳过
+  ok  R7B-T2 项目运行集成 Notion：失败不改运行结果 + 假 key 不泄露到 renderer/事件/日志/磁盘/子进程 env
+  ok  R7B-B 回归⑦：isProjectWorkIntent 误报 5 句与漏判 5 句修复 + 既有判定不回归
+  ok  R7B-B 回归⑧：负责人中途回退 DeepSeek Pro 时请求体只有目标+目录名单，无 realPath、无文件内容
+
+— 第七轮 C 步：Qoder / CodeBuddy / Copilot 复核适配器 + 复核池 + O-A 提示 —
+  ok  R7C-T1 三个 CLI 适配器安全约束：空临时目录、stdin 输入、零密钥 env 白名单、禁 MCP 与工具、超时清理
+  ok  R7C-T2 复核者池顺序（Kimi→Qoder→豆包→DeepSeek→CodeBuddy→Copilot）、异厂硬校验与 Copilot Auto OpenAI 拒收
+  ok  R7C-T3 可用性检测（未安装/未登录/已就绪）与 quota 冷却/本地估算集成
+  ok  R7C-T4 CodeBuddy 模型列表、倍率、厂商映射与禁用 space-bunny 校验
+  ok  R7C-T5 R7B-C O-A：闲聊已有未派发草案时命中项目任务 → 修订附带提示，点「找文件夹」直达建议卡且零写入
+  ok  R7C-T6 Qoder 复核（R7C-B）：MCP 状态缺失/工具暴露/工具调用必拒收；GPT 写手调用前跳过 Copilot 不浪费额度
+
+— 第七轮 C 步（R7C-D）：DSH 草案检测 + AutoClaw 网关复核 + Kiro 复核骨架 + O-1 —
+  ok  R7C-D1 DSH 悬空符号链接识别（不改不删）+ 应用包内路径回退 + 临时 DSH_HOME 零密钥 + 写手草案与未启用拦截
+  ok  R7C-D2 AutoClaw 网关复核（Muse 裁定 11-24 21:20 暂不接入）：入口硬停用零调用 + 白名单/厂商纯函数 + token 零泄露
+  ok  R7C-D3 Kiro CLI 复核骨架：未安装跳过、拒 IDE kiro、禁 trust-all、假输出解析与拒收工具调用
+  ok  R8-K Kiro 适配器补完（kiro-cli 3.6.0）：ACP stream-json 解析 + 工具/权限拒收 + QUOTA/RATE_LIMIT/地区映射 + 假 CLI 端到端
+  ok  R8-K2 Kiro 加固：--model 唯一固定值 + 事件流 fail-closed + MCP 预检零调用拒绝 + 独立脚本探活必 resolve
+  ok  R7C-D4 复核池八家顺序（Kimi→Qoder→豆包→DeepSeek→CodeBuddy→智谱→Kiro→Copilot）+ AutoClaw 硬停用零调用 + 额度估算 + O-1 回调同步
+
+— 第七轮 C 步复核（R7C-E）：Kiro 厂商/工具事件修正 + AutoClaw 硬停用 —
+  ok  R7C-E1 AutoClaw 入口硬停用：填了 token（hostConfig/process.env）也零 HTTP 请求
+  ok  R7C-E2 AutoClaw 移出复核池 + 确认卡/面板/.env.example/DSH 草案池同步修正
+  ok  R7C-E3 Kiro 固定模型 Claude Sonnet 4.5：拒绝 auto/他厂模型（B1 回归）
+  ok  R7C-E4 Kiro 回显 auto/未知模型时厂商保持 uncertain，复核池拒收（B1 回归）
+  ok  R7C-E5 Kiro camelCase/带分隔符工具事件一律拒收（B2 回归）
+
+— 第七轮 C 步（R7C-G）：智谱 GLM 纯文本复核者（路 A） —
+  ok  R7C-G1 主机白名单（仅 open.bigmodel.cn）+ 拒重定向/3xx + 超时
+  ok  R7C-G2 无 key 零请求 + 请求不带 tools + tool_calls/function_call 拒收 + 纯文本解析
+  ok  R7C-G3 错误码分类（1302/1113/1305/401）+ 并发=1 串行 + quota.js 短退避与 1113 耗尽换人
+  ok  R7C-G4 七家复核池顺序 + 异厂规则（智谱写手跳过智谱与 glm* CodeBuddy）+ 禁派写手
+  ok  R7C-G5 key 零泄露（脱敏/子进程 env 白名单/quota.json/hostConfig）+ 模型清单与配置校验
+
+— 第七轮 C 步（R7C-I）：智谱 429 退避时序修复 + O-A 已完成项目提示 —
+  ok  R7C-I1 分类回归：429+1305 归 RATE_LIMIT 走退避，503+1305 仍 OVERLOADED，1302/1113 口径不变
+  ok  R7C-I2 时序回归：429(1305/1302) 后零立即重发，只走 quota.js 30s 短退避，池空按 paused_quota 暂停
+  ok  R7C-I3 Retry-After 有就按它：45s/300s 原样生效；瞬时错误带 Retry-After 也不立即重发
+  ok  R7C-I4 单次复核对智谱最多 2 发（含重试与多分块），仍失败换下一家
+  ok  R7C-I5 冷却期内瞬时错误绝不重发：退避唯一权威是 quota.js
+  ok  R7C-I6 超时不算成功也不误标耗尽：TIMEOUT 零冷却、复核失败且不标 quotaExhausted
+  ok  R7C-I7 O-A：已完成项目再发同目标且负责人返回 0 子任务 → 专门提示；未完成/正常计划不误报
+
+— 第八轮 A 步（R8-A）：员工实测脚本（判分/节制/脱敏/门禁） —
+  ok  R8A-1 题库合规：6 道复核题 + 2 道文案题 + 负责人合成项目无秘密无 .env
+  ok  R8A-2 RUN_BAKEOFF 门禁：未设 RUN_BAKEOFF=1 时直接跳过、零外部调用、不写结果文件
+  ok  R8A-3 自动判分：命中问题、答非所问、漏判、误报（C5）与非法 JSON
+  ok  R8A-4 节制：严格串行 + Kimi 相邻调用间隔 ≥25 秒
+  ok  R8A-5 节制：智谱 429 按 R7C-I quota.js 退避且单题最多 2 发、超长 Retry-After 不卡死、TIMEOUT 不标耗尽
+  ok  R8A-6 节制：连续 2 题失败停测 + 中间成功清零 + 不就绪零调用跳过
+  ok  R8A-7 全流程假适配器演练 + 密钥全量脱敏 + JSON/MD 输出 + 负责人只出计划不派发
+  ok  R8A3-1 根因复现：仅靠 unref 定时器解决的 promise 会让独立脚本静默 exit 0
+  ok  R8A3-2 回归：真实 Qoder 可用性探测 + 假 CLI（后台孙进程）在 keepalive 下正常解决
+  ok  R8A3-3 回归：runBakeoff 端到端不再静默退出（DeepSeek/Kimi 假适配器 + Qoder 真实探测假 CLI）
+  ok  R8A3-4 增量落盘：每家跑完即写快照；中途异常时已测结果保留且异常向上抛
+  ok  R8A3-5 BAKEOFF_ONLY：只跑指定参测者、结果写单独文件、未知参测者报错
+  ok  R8A3-6 看门狗：可用性探测/适配器调用挂起时按失败记录，绝不无限等待
+  ok  R8A3-7 异常非 0 退出：main 失败路径 exit 1；keepalive 失效时 beforeExit 守卫拦截静默退出
+  ok  R8A2-1 Copilot 移出排除名单并纳入候选复核者（不改正式池）
+  ok  R8-K bakeoff 允许 BAKEOFF_ONLY=kiro：kiro 跑 6 题、单独 -kiro 结果文件、其他参测者零调用（假适配器，零真实调用）
+  ok  R8A2-2 Copilot 每题记录 Auto 实际回显模型与厂商（拿不到记 unknown）+ BAKEOFF_ONLY=copilot 单独结果文件
+  ok  R8A2-3 Copilot 不就绪跳过 + 任一题额度/限流即停测
+
+— 第八轮 A4 步（R8-A4）：复核池/超时/适配器清理/负责人指定复核员 —
+  ok  R8A4-1 ③ Qoder 可用性探测：无 keepalive + 同组后台孙进程，探测必须 resolve（修前静默 exit 0）
+  ok  R8A4-2 ③ ACP 登录探测（probeAcpLoginStatus）：无 keepalive + 同组后台孙进程必须 resolve
+  ok  R8A4-3 ③ CLI 复核 finalize（runCliReviewProcess）：无 keepalive + 同组后台孙进程必须 resolve
+  ok  R8A4-4 ③ killCliProcGroup 硬超时保证：进程组永远杀不死也必须在 maxWaitMs 内 resolve
+  ok  R8A4-5 ② computeReviewTimeoutMs：短输入保持基础值，长输入线性放宽，硬上限封顶
+  ok  R8A4-6 ② 根因回归：延迟随输入增长的假复核器，长 diff 修前撞 60s/90s 固定上限、修后通过
+  ok  R8A4-7 ④ 默认探测上限容忍冷启动：假 CLI 握手约 6.4s（> 旧 6s 上限）仍判可用
+  ok  R8A4-8 ④ 不确定结果补探一次：首探挂起超时（null）后第二次秒回 → 可用
+  ok  R8A4-9 ④ 明确结果不重试：未登录（AUTH）与 CLI 不存在都只探一次
+  ok  R8A4-10 ① 豆包项目路径：无注入无进程环境变量绝不可用（零 .env 兜底），注入后可用且 key 只进 HTTP
+  ok  R8A4-11 ⑤ validateRoundPlan：reviewer 规范化（trim/小写/默认理由），池外指定被拒不炸计划
+  ok  R8A4-12 ⑤ runIndependentReview：合法指定置顶；被过滤/运行时失败均回退默认顺序并留痕
+  ok  R8A4-13 ⑤ 确认卡实算：指定通过→置顶+留痕；未就绪/额度冷却/池外→回退默认顺序+卡上说明
+— R8-E2 回归：R8-E 装包复核（清理路径 / O_EXCL / 依赖提取边界 / 白名单 / env / 确认卡文案）—
+  ok  R8E2-1 ③ 受管 .npmrc/缓存在 stop/超时/子进程报错/spawn 失败/turn.failed/预取消各路径都被清理
+  ok  R8E2-2 ③ O_EXCL：用户自有 .npmrc 不被覆盖/误删，符号链接不跟随不删除
+  ok  R8E2-3 ③ 崩溃残留受管 .npmrc：下次 prepare 不认领，绑定告警 + 理解/派发门禁 fail-closed 拒绝
+  ok  R8E2-4 ④ extractAddedDependencies：改版本/移动分组不误报，只改锁文件检出，pkg+lock 去重，新建/删除 package.json 边界
+  ok  R8E2-5 ① 白名单模糊测试恒不放开 allow_local_binding；降级/未开装包 argv 无 network_proxy；恶意自定义 probe 域名被过滤
+  ok  R8E2-6 ② 默认写手 env 变量名与 buildProjectCliEnv 完全一致；开启装包仅 +5 个 npm_config 名，零 key/零代理
+  ok  R8E2-7 ⑤ leader.html 装包文案读 writerPackageInstallNotice/Reason，不再硬编码「不可装新包」
+  ok  R9K-1 切入项目群默认展示群聊
+  ok  R9K-2 运行横幅显示实际降级原因
+  ok  R9K-3 GPT 后端故障提示与脱敏详情分开
+  ok  R9K-4 无复核员确认框列出豆包及配置项
+  ok  R9K-5 PROJECT.md 仅在装包退回时记录原因
+  ok  R9K-6 四个调用方统一使用有界进程组清理
+— R9-W2 回归：测试与发布闸门（基线命令 / 可执行配置 / 凭证扫描 / 受保护路径 / 依赖 / 真沙盒）—
+  ok  R9-L4G 基线已有笔记，代码闸门仍放行
+  ok  R9-L4G 候选宿主路径独立阻断：空目录
+  ok  R9-L4G 候选宿主路径独立阻断：嵌套同名文件
+  ok  R9-L4G 候选宿主路径独立阻断：依赖内目录
+  ok  R9-L4G 候选宿主路径独立阻断：符号链接
+  ok  R9W5G-2 baseline 侧 I/O 错误和特殊文件阻断，并报告两侧扫描完整性
+  ok  R9W5G-2 candidate 侧 I/O 错误和特殊文件阻断，并报告两侧扫描完整性
+  ok  R9GATE-1 测试命令取自已验收基线 package.json，候选 scripts 只被当作可执行配置改动
+  ok  R9GATE-2 可执行配置类文件（package.json/*.config.*/Makefile/workflows/devcontainer）全部上确认卡
+  ok  R9GATE-3 只改普通源码 → 状态 pass，无需老板点头
+  ok  R9GATE-4 宿主 diff 用自算哈希（新增/修改/删除三类 + 内容散列）
+  ok  R9GATE-5 宿主凭证字面量命中 → blocked，且任何输出不回显明文
+  ok  R9GATE-6 常见令牌特征（sk-/ghp_/AKIA/PEM 私钥）都能命中
+  ok  R9GATE-7 普通占位符/环境变量读取不误报
+  ok  R9W5F-GATE-1 超出文件或扫描上限时阻断并明确扫描未完成
+  ok  R9W5F-GATE-2 无法安全打开或读取中断时阻断，结果不回显 I/O 异常内容
+  ok  R9W5F-GATE-3 跨块 UTF-8 字面量与多块 JWT 特征保留正确行号
+  ok  R9GATE-8 受保护路径：大小写变体、父目录穿越、反斜杠、.env.example 例外
+  ok  R9GATE-9 NFC/NFD 归一化：NFD 文件命中 NFC 受保护路径
+  ok  R9GATE-10 暂存目录出现符号链接 → fail-closed 拒绝，不跟随读取
+  ok  R9GATE-11 暂存目录出现硬链接 → fail-closed 拒绝（F-P1-1）
+  ok  R9GATE-12 候选改依赖 → needs-owner + 宿主重建清单，测试沙盒内不装包
+  ok  R9GATE-13 只改锁文件也算依赖变更，需宿主重建
+  ok  R9GATE-14 候选 package.json 不是合法 JSON → blocked（无法核对依赖与脚本）
+  ok  R9GATE-15 测试失败 → test-failed，保留真实退出码与沙盒参数/清洗环境
+  ok  R9GATE-16 测试命令超时 → timedOut，SIGKILL 收场，状态 test-failed
+  ok  R9GATE-17 sandbox-exec 不可用 → fail-closed，不降级到无沙盒执行
+  ok  R9GATE-18 真 sandbox-exec：测试能跑通，但写候选目录/读 /private/etc 被拒
+  ok  R9GATE-19 真 sandbox-exec：候选 package.json 的 scripts 不被执行，HOME/凭证已清洗
+  ok  R9GATE-20 确认卡固定残余风险文案与关键字段齐全
+  ok  R9GATE-21 超大文件不可审阅 → blocked（fail-closed，不跳过）
+  ok  R9GATE-22 collectHostSecrets 只收够长的密钥类环境变量，并去重
+  ok  R9GATE-23 源码不调用 git（宿主 diff 自算，F-P0-1 A）
+  ok  R9GATE-24 同段两个 sk- 和两个 ghp_ 合成令牌全部脱敏
+  ok  R9GATE-25 连续对同一输入调用 redactText 两次结果一致
+  ok  R9W1-1 契约状态机：prepare → probe → launch → stopAndWait → dispose 及句柄防伪/过期/防复用
+  ok  R9W1-2 ① 启动前 PROJECT_DIR 校验（复用 validateTrustedCopyHierarchy）与 TOCTOU 防护
+  ok  R9W1-3 ② 每次启动重建 SANDBOX_HOME 符号链接并校验（F-P2-6）
+  ok  R9W1-4 ③ ulimit（进程数/文件大小/CPU）+ 墙钟限时（F-P2-5）
+  ok  R9W1-5 ④ 显式传 --permission-mode + 工具白名单 + --disallowed-tools 去 mcp_*，放宽则拒启（F-P3-6、R9-D2）
+  ok  R9W1-6 ⑤ 代理租约 requireAuth + maxConnections≥排队+在途 + SANDBOX_HOME 日志脱敏与禁跟随符号链接
+  ok  R9W1-7 ⑥ 停止后冻结候选到宿主私有暂存：拒符号链接/硬链接、逐文件散列、只读锁定（F-P1-6）
+  ok  R9W1-8 ⑦ 撤销后端口保持拒绝直到孤儿进程扫描通过（F-P2-7）
+  ok  R9W1-9 ⑧ qoder-product.sb sysctl-read 必须收敛为必需名称白名单（J-P2-2）
+  ok  R9W3-1 198.18.0.0/15 判定与分类边界
+  ok  R9W3-2 两个正常探针都解析到 Fake-IP → fake_ip
+  ok  R9W3-3 正常网络（.invalid 正常 NXDOMAIN）→ clean
+  ok  R9W3-4 全部解析失败 → unknown（fail-closed）
+  ok  R9W3-5 混合（一个 Fake-IP、一个公网）→ 保守判 fake_ip
+  ok  R9W3-6 只有 .invalid 随机名回 Fake-IP 也判 fake_ip（Clash 特征）
+  ok  R9W3-7 解析超时 → unknown 且不挂住进程
+  ok  R9W3-8 解析器返回非数组 → 记 error，不抛出
+  ok  R9W3-9 非法 probeHosts 直接拒绝（不接受 IP/通配/空表）
+  ok  R9W3-10 指纹：键序/地址序/MAC/IPv6 抖动都不变
+  ok  R9W3-11 指纹：换 IP / 改 DNS / utun 起落会变，utun 改名不变
+  ok  R9W3-12 默认不信任：老板没确认时一律 false
+  ok  R9W3-13 grant 必须老板字面量确认（confirm===true）
+  ok  R9W3-14 clean / unknown 网络不能 grant（信任只对 Fake-IP 有意义）
+  ok  R9W3-15 grant 成功：记录绑定当前指纹、有效期与证据
+  ok  R9W3-16 指纹变化 → 自动撤销且黏住，必须重新确认
+  ok  R9W3-17 到期 → expired，且不撤销记录（再确认即可续）
+  ok  R9W3-18 显式撤销 + onRevoke 幂等 + 退订生效
+  ok  R9W3-19 网络变干净（指纹不变）→ fake_ip_not_detected 撤销
+  ok  R9W3-20 检测暂时失败只拒本次、不撤销；DNS 恢复后自动可用
+  ok  R9W3-21 篡改/伪造的信任记录不能恢复
+  ok  R9W3-22 export/import 往返：新进程恢复后仍要确认，且重新检测
+  ok  R9W3-23 applyTrustToLauncherSpec：显式要求 true 但未授权必须抛错
+  ok  R9W3-24 buildLauncherSpec 端到端：未确认 false → 确认 true → 撤销 false
+  ok  R9W3-25 返回的记录是副本，改它不影响闸门
+  ok  R9W3-26 源码不 exec、不联网、不写文件、不在导入期做检测
+  ok  R9W3-27 确认卡文案：说明拒绝/撤销原因，且不含具体地址与凭证
+— R9-W4 回归：一期接线④（实验开关 / 基线展开 / TUN 0600 / 7 步管道 / 闸门拦截与审批）—
+  ok  R9W4-1 实验开关默认关闭：UNINTEGRATED_WORKERS 与 Codex 写手路径完全不受影响且零 TUN 探测
+  ok  R9W4-2 W2 遗留：基线 scripts.test=npm test / npm run 仅从已验收基线 package.json 展开，绝不读候选
+  ok  R9W4-3 W3 接线契约与独立 0600 信任文件：clean 禁授、confirm 字面量、换网自撤、0644 拒读
+  ok  R9W5G-1 发布前核对完整变更清单：缺少新增路径
+  ok  R9W5G-1 发布前核对完整变更清单：L4G 缺少修改路径
+  ok  R9W5G-1 发布前核对完整变更清单：L4G 未改文件计数偏差
+  ok  R9W5G-1 发布前核对完整变更清单：删除清单多出未改动文件
+  ok  R9W5G-1 发布前核对完整变更清单：同路径但候选哈希不同
+  ok  R9W5G-3 写手启动清除上次的 TUN 信任文件，确认卡注明信任不跨重启
+  ok  R9-L4G TUN 清理报告成功、缺失及失败，启动记录失败码
+  ok  R9-L4G 枚举及候选排除笔记，快照撤销恢复笔记内容
+  ok  R9-L4G 发布逐文件校验实际读取的内容，散列偏差时无写入
+  ok  R9W4-4 完整 7 步顺序（快照→启动器→写手→冻结→闸门测试→异厂复核→发布）+ 禁同厂复核 + 一键撤销
+  ok  R9W4-5 普通凭证：禁止复核和发布，状态与日志无明文
+  ok  R9W5F-1 超过 2 MiB 且跨块的合成特征：禁止复核和发布，状态与日志无明文
+  ok  R9W5F-2 接近 8 MiB 的合成字面量：禁止复核和发布，状态与日志无明文
+  ok  R9W5F-3 NUL 后的合成字面量：禁止复核和发布，状态与日志无明文
+  ok  R9W5F-4 候选读取失败：禁止复核和发布，状态与日志无明文
+  ok  R9W5F-5 送审清单全部缺失：禁止复核和发布，状态与日志无明文
+  ok  R9W5F-6 送审清单部分缺失：禁止复核和发布，状态与日志无明文
+  ok  R9W5F-7 冻结送审 diff 表示新增、修改、删除、二进制和真实零改动
+  ok  R9W4-6 可执行配置改动（needs-owner）：暂停上确认卡（含清单/R9-I2/残余风险），拒绝不发布、批准后发布
+  ok  R9W4-7 孤儿进程未清：撤销后保持端口拒绝、禁止冻结与发布（F-P2-7）
+  ok  R9W4-8 R9-I2 约束与确认卡字段核验：代码注释 + 确认卡字段齐全
+  ok  R9-P1 封闭动作与角色表，逐项匹配架构文档
+  ok  R9-P1 外部角色、字段、来源和授权校验
+  ok  R9-P1 run.started 要求 scope.runId
+  ok  R9-P1 round.started 要求 scope.round
+  ok  R9-P1 task.assigned 要求 scope.taskId
+  ok  R9-P1 review.assigned 要求 scope.attempt
+  ok  R9-P1 外部写手阻塞需要完整的尝试定位
+  ok  R9-P1 无调用 ID 的结算只接受 unknown
+  ok  R9-P1 用量结算只接受冻结的五种单位
+  ok  R9-P1 ID 拒绝控制字符和 Unicode 行分隔符
+  ok  R9-P1 发送方文本每字段上限为 64 KiB UTF-8
+  ok  R9-P1 宿主文本每字段上限为 64 KiB UTF-8
+  ok  R9-P1 JCS 保留码点和数组顺序，按 UTF-16 排键，使用 ECMAScript 数字序列化
+  ok  R9-P1 I-JSON 拒绝重复键、非法 Unicode、非有限数、非安全整数和非法 UTF-8
+  ok  R9-P1 对象换序和等值数重试，异文、换收件人和数组换序冲突
+  ok  R9-P1 认证主体参与幂等且重试时再次核对授权
+  ok  R9-P1 假时钟、宿主期限变化与重启后原回执
+  ok  R9-P1 子进程无应答退出后，同键重试返回已落盘的原事件
+  ok  R9-P1 无对应持久事件的预写回执不消费请求
+  ok  R9-P1 宿主和测试器的空日志指针、内部请求 ID 与空 result
+  ok  R9-P1 尾部半写保留原字节，修复标记顺序正确，重开不重复修复
+  ok  R9-P1 首行半写和已截断未写修复标记都能恢复
+  ok  R9-P1 真实中段损坏、完整坏末行与序号缺口都保留原盘并冻结
+  ok  R9-P1 未知版本或动作保留原行并提示升级
+  ok  R9-P1 问答和气泡引用同范围内的先行事实
+  ok  R9-P1 凭证字面量和令牌特征在写入前拒收
+  ok  R9-P1 同项目只打开一个写者，发布的对象不能改写存储状态
+  ok  R9-P5 含元数据和换行的 UTF-8 条目恰满及多一字节
+  ok  R9-P5 同厂共用文件但各自只加载自己的最近条目，拒绝跨厂及自选路径
+  ok  R9-P5 未发布保留结构化任务日志，当前检查点不符不写文件
+  ok  R9-P5 重开持久事件库后只补记缺失事件，同一检查点只写一次
+  ok  R9-P5 恢复核对文件散列，人工改动保留
+  ok  R9-P5 文件替换失败不改变发布结果，重试同一意图后仅记录一次
+  ok  R9-P5 载入后出现人工更改时拒绝覆盖
+  ok  R9-P5 拒绝链接、原始材料字段和凭证
+  ok  R9-P5 只保存宿主核实且同范围同候选的测试和复核引用
+  ok  R9-P5 整条淘汰最旧已关闭事项，保留未决问题和最新验收；装不下则保留旧文件
+  ok  R9-P5 撤销以快照恢复旧笔记并一起处理代码，人工编辑则停止
+  ok  R9-P5 撤销首次提交移除新增笔记
+  ok  R9-P2 视图：两次回放深相等、按 seq/eventId 去重、不修改入参
+  ok  R9-P2 视图：任务状态按 seq 推进
+  ok  R9-P2 视图：群聊按 seq 排序、一问一答同线程、落盘文案逐字重放
+  ok  R9-P2 视图：投影缓存丢失后重开日志回放到同一 seq 得到相同视图
+  ok  R9-P2 气泡：漏写时逐条补齐模板、再补为零、视图前后一致
+  ok  R9-P2 气泡：一次事实只显示一条气泡，重复模板补写只留第一条
+  ok  R9-P2 气泡：超长回答按码点截断到 64 KiB 以内
+  ok  R9-P2 金额：只汇总非空 amount，released 单列，unknown 计数
+  ok  R9-P2 引用缺失时视图仍能复原
+  ok  R9-P2 记录：内容寻址、同内容同散列、跨实例可读、私有权限
+  ok  R9-P2 记录：篡改与符号链接都被拒绝
+  ok  R9-P2 记录：种类、版本与作用域校验
+  ok  R9-P2 墓碑：记录缺失、已删略、已到期
+  ok  R9-P2 查看依据：正确行、字段白名单与脱敏
+  ok  R9-P2 查看依据：无权与不存在返回同一结果
+  ok  R9-P2 查看依据：无日志指针的宿主事件展示随事件持久化的依据
+  ok  R9-P2 证据源：sourceId 规则、1 基序号与单写者
+  ok  R9-P2 记录：凭证输入被拒，日志与记录都不落明文
+  ok  R9-L4 活动任务、尝试代次、写手和卡内路由
+  ok  R9-L4 字段限长、未知字段、模式及未核实模板
+  ok  R9-L4 凭证先扫描、脱敏落盘且只向老板投影
+  ok  R9-L4 负责人调用须先预留，重启后不重复授权
+  ok  R9-L4 恢复已提交但审计未写时重启只补记一次
+  ok  R9-L4 重建期间到达硬截止时关闭问题，零启动零结算
+  ok  R9-L4 宿主提交时到达硬截止，拒绝启动并记录超时
+  ok  R9-L4 写锁、停机、预算经过恢复和重派
+  ok  R9-L4 暂停回收失败保留锁且不能恢复
+  ok  R9-L4 恢复逐项核验基线、卡、绑定、冻结和预算
+  ok  R9-L4 群聊协作读卡内答复者，老板默认两小时
+  ok  R9-L4 一个开放问题、跨尝试三问、答案不授予权限
+  ok  R9-L4 转交自原时间计时、拒绝旧答复者、重启保持期限
+  ok  R9-L4 双窗、同键重试、取消抢先、负责人答案可见
+  ok  R9-L4 独立模式、硬截止与超时竞争
+  ok  R9-L4 同 callId 仅结算一次，未知实耗继续占用
+  ok  R9-L4 L4G resumed：旧尝试不可查时同键重试仍返回原回执
+  ok  R9-L4 L4G cancelled：旧尝试不可查时同键重试仍返回原回执
+  ok  R9-L4 L4G 负责人预留前对落盘的问题重新扫描
+  ok  R9-L4 L4G 暂停事件沿用阻塞作用域，落盘后才放锁
+  ok  R9-L4 L4G to 命中凭证也只给老板，提示文本不落盘
+  ok  R9-L4 L4G UTF-8 字节边界与非字符串字段
+  ok  R9-L4 L4G 未答问题在截止时关闭，重启保持超时
+  ok  R9-L4 L4G 结算事件作用域为 run，跨尝试重试仍命中原回执
+  ok  R9-L4 L4G 同 callId 异内容或跨 run 拒绝重复结算
+  ok  R9-L7 两种已认证来源共用卡，草稿阶段零执行
+  ok  R9-L7 两窗争用、重复确认、重绑或换模式淘汰旧卡
+  ok  R9-L7 独立模式禁止负责人派工，老板保持指定写手
+  ok  R9-L7 Qoder 当前版本准入只冻结卡展示，执行 MCP 始终为空
+  ok  R9-L7F 解析宿主负责人提案并拒绝旧路 Qoder 和缺理由
+  ok  R9-L7F 真实负责人起草入口从结构化模型输出出二期卡，旧轮计划与独立模式均拦截
+  ok  R9-L7F 长期清理已确认和过期卡，启动异常返回结构化失败
+  ok  R9-L7F 调用上限耗尽后拒绝预留
+  ok  R9-L7F 硬截止到点时拒绝预留且额度原样
+  ok  R9-L7F 成员笔记以独立的未经核实数据块呈现
+  ok  R9-L7 两个来源都淘汰实报同厂复核并发布同一验收树
+  ok  R9-L7 测试后冻结树改变即失败并总结，零复核零发布
+  ok  R9-L7 取消终止写手并生成总结，零测试零复核
+  ok  R9-L7 续跑提交点校验截止，假问答经 L4 在换树后重派
+  ok  R9-L8H 单写者持久化模式、依据、聊天、气泡及跨重开回执
+  ok  R9-L8H 只在就绪项目群列出 Qoder 写手，群成员只显示文本模型
+  ok  R9-L8H 真宿主假写手记录有序事实，复核证据按运行鉴权，撤销后才追加
+  ok  R9-L8H 写手失败只记录失败和结束，回放任务保持失败
+  ok  R9-L8H 负责人 IPC 入口固定老板身份，忽略上下文及表单伪造身份
+  ok  R9-L7H 冻结放锁后另一任务真实发布，原答案恢复须重派
+  ok  R9-L7H 答复后原卡新 attempt，冻结 diff 与问答标为数据，重试只启动一次
+  ok  R9-L7H 到期拒答且恢复请求关闭原任务，候选零发布
+  ok  R9-L7H 负责人 Call ID 落盘只授权一次，关闭和新建宿主后仍识别
+  ok  R9-L7H 恢复已提交但审计追加失败，重开事件库只补事件
+  ok  R9-L7H 未确认回收和冻结时继续持锁，取消后不重启、不发布
+  ok  R9-L8-1 生产 C 阶段口径与假成员反问-专用入口回答-恢复交付边界
+  ok  R9-L8-2 @Qoder 直派同卡、两窗争锁、查看依据与撤销还原
+  ok  R9-L8-3 三模式切换、零模型调用与前端模式气泡过滤
+  ok  R9-L8-4 伪造 @、纯文本零链接零远程图、Actor 写死、聊天限额与 MCP 零泄露
+  ok  R9-L8-5 切群迟到推送不串群，旧 scope 与前端作用域拦截
+  ok  R9-L8-6 重启回放状态/顺序/文案一致且零外部调用
+  ok  R9-L8RF 转交后 IPC 使用版本二，按旧序号回放仍为一
+  ok  R9-L8RF 一期撤销已提交后中断，重开补齐事实且幂等 · undo.requested
+  ok  R9-L8RF 一期撤销已提交后中断，重开补齐事实且幂等 · undo.finished
+  ok  R9-L8RF 一期撤销已提交后中断，重开补齐事实且幂等 · result.invalidated
+  ok  R9-L8RF 停止校验尝试代次，先落取消请求再终止
+  ok  R9-L8RF 确认、回答、并行名单读取和撤销弹窗返回后重验，旧确认补齐版本与请求键
+  ok  R9-L8RF 重建管理器及 bridge 关闭不可恢复卡并返回结构化提示
+  ok  R9-L8RF 直派忽略测试及轮数覆盖，非法线程零事件，允许查看上一轮依据
+  ok  R9-L8RG 取消审计写失败时 IPC 仍停止写手并在宿主标记待核对
+  ok  R9-L8RG 损坏撤销日志只跳过补写，重开仍可读写成员库
+  ok  R9-L8RG 宿主老板提案忽略测试命令与轮数覆盖
+  ok  R9-L8RG run.finished 取消终态保留 cancelled 投影
+  ok  R9-L8RG 同一宿主读最新视图即补齐撤销事实并保留订阅
+  ok  R9-L9RF P1-1 发布后撤销删除三处会话数据，下次从笔记新开
+  ok  R9-L9RF P1-1 解绑清理已绑定项目的会话数据
+  ok  R9-L9RF P1-1 删除失败时一期撤销仍提交，重开宿主也禁止派工
+  ok  R9-L9RG P2-N1 撤销主标记写失败后重启，列表、提案及旧卡确认均阻断
+  ok  R9-L9RH P3-1 解绑后绑定自动重试一次，锁冲突时保持阻断
+  ok  R9-L9RH P2-R1 双标记写失败，重启按撤销事实阻断并自动重试
+  ok  R9-L9RF P2-1 会话打开与失效走单写者，审计失败后重开幂等补写
+  ok  R9-L9RF P2-3 探针仅比较合成目录元数据，可发现 inode 替换
+  ok  R9P3-1 会话键：六字段规范化 + 非法字段拒收 + 项目/角色/家族不同键
+  ok  R9P3-2 打开+封存：目录散列入索引、索引 0600/目录 0700、落 session.opened（attempt 作用域）
+  ok  R9P3-3 两项目隔离：A 的会话不会出现在 B 的决策里；B 无索引默认笔记新开
+  ok  R9P3-4 角色隔离：复核员每次干净上下文，永不加载写手会话
+  ok  R9-L9F 聊天角色返回 CLEAN_CONTEXT，已有写手会话也不续接
+  ok  R9P3-5 家族隔离：verifiedFamily 变化 → 失效 + 封存目录 + 默认笔记新开
+  ok  R9P3-6 假新 PID：无准入记录拒绝加载；登记 acp-resume 准入后假 ACP 答出标记
+  ok  R9P3-7 重绑：bindingEpoch / bindingIdentity 变化 → 旧索引失效
+  ok  R9P3-8 版本变化：CLI 版本变 → 失效 + 封存 + 笔记新开
+  ok  R9P3-9 能力证据版本变化 → 不再续接，按笔记新开
+  ok  R9P3-10 加载失败：session/load 报错 → 落 session.invalidated(LOAD_FAILED) + 换新会话再开工
+  ok  R9P3-11 取消后迟到帧：丢帧计数、不投递、用量未知
+  ok  R9P3-12 未知用量：提示禁止重发，决策里带 resendForbidden
+  ok  R9P3-13 扫描失败时拒绝重启：端口保持拒绝，直到复核扫描通过
+  ok  R9P3-14 会话目录散列变化 → 失效 + 封存 + 默认笔记新开
+  ok  R9P3-15 撤销目录删除失败 → 禁止派工，复核清理后才恢复
+  ok  R9-L9F 撤销只删除当前会话的固定副本
+  ok  R9-L9F 撤销拒绝指向 copiesRoot 外的符号链接，修复后可重试
+  ok  R9-L9RF P2-2 两次失效后撤销清理同键全部隔离目录
+  ok  R9P3-16 重建只读冻结暂存的候选：散列一致、源不可变、拒覆盖已有目录
+  ok  R9P3-17 加载历史零副作用：不禁用提示、不回写、重放里的写工具调用即拒绝
+  ok  R9P3-18 权限请求默认拒绝：加载期也不放大授权，未初始化不发提示
+  ok  R9P3-19 帧解析：跨 chunk 分片、多帧同 chunk、超长帧与坏 JSON 不崩
+  ok  R9P3-20 ACP 沙盒面：只允许一个 my_agent 服务且工具只有 my_agent_ask
+  ok  R9UI1-1 成员区保留至少 3 个成员的最小高度，且自身可滚动
+  ok  R9UI1-2 「复核 CLI → 备用写手」包进可收缩、可单独滚动的容器
+  ok  R9UI1-3 DSH 悬空符号链接不再显示「链接失效，已用应用内路径」
+  ok  R9UI1-4 就绪/未安装/未知与普通就绪文案保持不变
+  ok  R9UI2-1 第一轮全员并行：请求几乎同时发出，总耗时≈最慢一家
+  ok  R9UI2-2 各自独立作答：第一轮互相看不到同轮回答
+  ok  R9UI2-3 一家失败只影响自己：其余照常完成，只多一条失败说明
+  ok  R9UI2-4 取消一次停全部：所有在途成员被中止并标为 cancelled
+  ok  R9UI2-5 不自动进第二轮；点按钮后每位都能看到第一轮全部回答
+  ok  R9UI2-6 @ 时只并行被点名的成员
+  ok  R9UI2-7 气泡同时出现 + Codex 同一时刻只有一个进程
+  ok  R9UI2-8 UI：按钮文案与并发“正在说”渲染
+  ok  R9UI3-1 闲聊群不出现负责人入口，项目群照旧显示
+  ok  R9UI3-2 身份卡只进该群该成员聊天提示词，并固定在系统提示末尾
+  ok  R9UI3-3 群之间隔离：同一成员在不同群用不同身份，互不串味
+  ok  R9UI3-4 硬边界：负责人 / 写手 / 复核 / 测试 / PROJECT.md 请求里一个字都不含身份卡
+  ok  R9UI3-5 身份卡长度受限、空卡清除、换行注入被压平且不影响规则行
+  ok  R9UI3-6 界面接线：身份卡入口、弹窗、IPC 与边界说明都在
+— R9-W6F 回归：O-2 TUN 撤销不依赖草稿 / O-3 发布后改动文件投影 / O-5 PROJECT.md 托管段 Qoder 文案 —
+  ok  R9W6F-1 O-3：发布后重扫得到空投影时，轮次记录与 PROJECT.md 仍显示真实改动文件（math.js）
+  ok  R9W6F-2 O-5：实验路径 PROJECT.md 托管段两行改用 Qoder 沙盒摘要，Codex 路径文案不变
+  ok  R9W6F-3 O-3：发布审批确认卡必须列出待发布文件清单
+  ok  R9W6F-4 O-2：运行完成后撤销 TUN 信任不依赖草稿，删信任文件并刷新 qoderSandbox
+  ok  R9W6F-5 O-2：leader.html 渲染与提交路径不再依赖草稿（面板常驻 + 应用 res.qoderSandbox）
+— R9-P6W 回归：二期 L6a Qoder ACP 接线（严格 PROJECT_DIR 权限白名单 / 会话索引 / 回退）—
+  ok  R9P6W-1 acp.js：PROJECT_DIR 内卡内白名单工具返回 allow_once，永不选 allow_always
+  ok  R9P6W-2 acp.js：目录外、../ 穿越、符号链接外指、.auth、未知工具、无法解析、受保护路径全拒
+  ok  R9P6W-3 createAcpClient({ permissionPolicy })：卡内白名单自动放行、其余全拒且不转老板
+  ok  R9P6W-4 session-store.js：登记 qoderclicn 1.1.96 准入证据（含 P6B 报告与不支持反问）
+  ok  R9P6W-5 session-store.js：会话目录散列变化拒绝加载并落 session.invalidated
+  ok  R9P6W-6 session-store.js：孤儿扫描失败禁止重建，扫描通过后从冻结暂存重建并丢弃旧副本
+  ok  R9P6W-7 qoder-writer.js：确认卡字段明示「不支持反问」且 mcpServers 恒为空
+  ok  R9-L9RF P1-2 / R9P6W-8：旧准入和 sealed 索引在同 cwd 下也绝不发 session/load
+  ok  R9-L9RF P3-1/P3-2 同 cwd 假 CLI 重放历史工具帧，隔离旧会话并透传脱敏失败码
+  ok  R9-L9F：同会话派工在启动前互斥，拒绝者不能清理占用中的副本
+  ok  R9P6W-9 qoder-writer.js：ACP 握手失败时安全回收并回退一期 -p 单次模式
+  ok  R9P6WF-1 P1-1：取消、prompt 拒绝、同步与封存异常后统一收尾，禁重发且下次派工可恢复
+  ok  R9P6WF-2 P1-2：探针版本权威（声明 1.1.96 实测其他版本 / 运行中版本变化均 fail-closed 且不发 prompt）
+  ok  R9P6WF-3 P2-2：无路径 Grep/Glob 默认解释为 PROJECT_DIR，其他工具及不安全模式仍拒
+  ok  R9P6WF-4 P3-1：syncQoderSessionDirs 拒 .auth / 任意子目录、拒目标符号链接且按 O_NOFOLLOW|O_EXCL 排他写入
+  ok  R9P6WF-5 P2-1：目录交换竞态（TOCTOU）演示宿主裁决非最终边界、架构已标注 Seatbelt 兜底
+  ok  R9P6WF2-1 R2-P2-1 / R2-P3-1：无路径 Grep/Glob 出现未知键一律拒，显式空 locations/paths/path 统一拒
+  ok  R9P6WF2-2 R2-P2-2：派工入口自愈残留 open 记录并在孤儿清空后自动调用 clearRestartBlock 解锁
+  ok  R9P6WF3-1 R3-P2-1/R3-P3-1：defaultIsProcessAlive 活进程判活、不存在 pid 判死、ps 启动失败/超时判活、固定 LC_ALL=C
+  ok  R9W5G-4 ps status 0 但 lstart 不可解析 → 判活
+  ok  R9W5G-4 lstart 比 startedAt 晚 6 秒 → 判死
+— R9-L6aA1 回归：A1 单工具 HTTP MCP 问答服务与零模型安全门禁（U1–U4）—
+  ok  R9L6AA1-U1 HTTP MCP 边界：Host/Origin/方法/CT/包体/方法白名单/.well-known/401/限流全拒
+  ok  R9L6AA1-U2 令牌常量时间/作用域过期拒绝/同id幂等重放/异参冲突/孤儿未清前不关监听
+  ok  R9L6AA1-U3 提示注入凭证外传拦截：命中 W2 脱敏，仅老板可见，不送负责人，忽略 to
+  ok  R9L6AA1-U4 并发第二问/第4问/超长字段/未知字段/空白问题全拒
+  ok  R9L6AA1-C1 acp.js assertMcpSurface：仅放行单个宿主 127.0.0.1 HTTP my_agent，拒非本机/错头/额外字段/Qoder stdio
+  ok  R9L6AA1-C2 gen-profile.js + qoder-product.sb：MCP_PORT 严格校验且 sb 仅多一条 network-outbound
+  ok  R9L6AA1-C3 session-store + launcher：日志/会话目录令牌脱敏，不可扫描拒封存，孤儿扫描前保活端口
+  ok  R9L6AA1-C4 qoder-writer.js 启动前门禁：未准入/握手缺失/令牌不符绝不发 prompt；准入后完整脱敏
+  ok  R9L6AAF-1 P2-1：handshakeMode 为 lazy 或未知值时直接走异常收尾，绝不发 prompt
+  ok  R9L6AAF-2a P2-2：握手期收到错令牌请求 → MCP_TOKEN_MISMATCH 且 promptsSent===0
+  ok  R9L6AAF-2b P2-2：握手期调用非白名单工具 → MCP_SURFACE_VIOLATION 且 promptsSent===0
+  ok  R9L6AAF-3 P2-3：launcher.prepare 传裸 mcpPort 不传 askServer → BARE_MCP_PORT_FORBIDDEN 且无含 MCP_PORT 的 .sb 落盘
+  ok  R9L6AAF-4 P3-3：无 Bearer 前缀的裸 MCP 令牌在 qoder-writer detail 与 acp error.data 中均被脱敏
+  ok  R9L6AAF-5 P3-5：askServer listen 命中 proxyPort 或低端口时关闭并重试；全部冲突抛 ASK_SERVER_PORT_COLLISION
+  ok  R9L6AAF-6 P3-7：acp.assertMcpSurface 与 createAcpClient 默认拒绝 stdio MCP
+— R9-DEL 回归：Qoder 候选含删除/移动普通文件须老板确认 —
+  ok  R9DEL-1 候选删除普通文件 → status needs-owner，reasons 含 CANDIDATE_DELETES_FILES 与相对路径，确认卡列出清单，确认前真实项目目录零写入
+  ok  R9DEL-2 候选移动/重命名普通文件 → 旧路径进 diff.deleted 与 CANDIDATE_DELETES_FILES，status needs-owner，确认前真实项目目录零写入
+  ok  R9DEL-3 开启沙盒测试且测试通过时，含删除仍判 needs-owner 且确认前真实项目目录零写入；测试失败时判 test-failed
+  ok  R9DEL2-1 evaluateFrozenCandidateWithBaseline(runTests:true) 删除普通文件且测试通过 → needs-owner，确认前基线零写入
+  ok  R9DEL2-2 evaluateFrozenCandidateWithBaseline(runTests:true) 删除文件但测试失败 → test-failed 优先于 needs-owner
+  ok  R9DEL2-3 确认卡审批、拒绝与界面标题明确包含删除/移动文件
+  ok  R9DEL-4 只新增与修改普通文件、无删除 → 仍为 pass（不误伤），不触发 CANDIDATE_DELETES_FILES
+  ok  R9DEL-5 含删除同时命中硬拦截（凭证泄露）→ blocked 优先于 needs-owner，releaseAllowed 为 false，真实项目目录零写入
+  ok  R9DEL-6 基线含 .my-agent/ 宿主元数据而候选无该目录 → 不误判删除，仍为 pass
+  ok  R10-B v1 历史、逐字日志、回执和投影保持原样，未知动作仍拒
+  ok  R10-B 默认关、逐群协商、既有运行选定格式及跨版本混写拒绝
+  ok  R10-B v2 封闭动作、认证身份、精确作用域及未知字段逐层拒绝
+  ok  R10-B v2 不可变卡、嵌套字段、预算未知和零、确认回执绑定原卡
+  ok  R10-B 轮首绑定、补充批准、修订版本及草稿授权只供一个运行领用
+  ok  R10-B 同一需求只澄清一次，讨论按议题结算，候选只允许选同基线的唯一冻结树
+  ok  R10-B 原子日志忽略崩溃暂存，未知版本和中段损坏使读写停在原记录
+  ok  R10-B 双窗同键同文原回执、异文拒、真实新进程重启及双视图零外调
+  ok  R10-C 次数先尽、必需验收保留额只计一次及本地测试计零调用
+  ok  R10-C 金额先尽、实报释放差额、跨单位隔离及不可约束计费渠道拒绝
+  ok  R10-C 两窗同时预留不超发、同键幂等去重与异文冲突拒绝
+  ok  R10-GG ⑥ 付费 intended 即使标为失败讨论也不可释放
+  ok  R10-C 结算未知按未知记不当 0、保持占位、失败取消仍计次及重启对账不重发
+  ok  R10-C v2 契约记账写入 autonomy-events 且开关默认关闭
+  ok  R10-C 未经卡上授权的付费模型连起草都拦，已授权可结转，开关关闭保持原样
+  ok  R10-C 参考表：实时/估算/未知余额绝不当 0、临近重置建议、模型归属、可写不可复核、B 层履历与偏离理由
+  ok  R10-CF P1-1 宿主批准起草卡、拒认直传授权、实算输入/传 maxTokens、失败扣减与普通起草/回退/下轮门禁
+  ok  R10-CG ① 普通起草长历史摘要须获宿主批准并先计账，失败也结算
+  ok  R10-CH ①②④⑤ 七条负责人路径无批准零付费请求，批准路径记账，免费草案进入第 2 轮
+  ok  R10-CG ③ 两个锁回收者交错时保留新锁，覆盖空白、半写和完整锁
+  ok  R10-CF P2-2 锁文件所有者 PID 安全回收、全入口共用锁与崩溃后从 v2 事实补齐且不重复写
+  ok  R10-CH ③ v2 已知结算解除占满并恢复授权用量，未知结算继续占满
+  ok  R10-CF P2-3 预留宿主重算、结算须匹配同一预留/同单位/已记意图、拒绝异文重试、超上界实报拦下一笔
+  ok  R10-CF P2-4 authorize 逐一绑定身份与角色、缺失绑定必拒、账本入口不可被外部 options 覆盖
+  ok  R10-CF P2-4 补充：直接校验宿主 authorizeAutonomyEvent 身份绑定与 clearFolder 断绑拒绝
+  ok  R10-CF P2-5 DeepSeek/Kimi 缺数值/空串/非数字余额必须返回 unknown 且参考表绝不显示为 0
+  ok  R10-D ① 本机偏好：老板纠正写入、换厂商生效、拒绝外部/模型/文件/越权写入与字节上限
+  ok  R10-D ① 离线判分：§3 三题（含同义改写/正反例）与变异输出必须判失败，bakeoff 门禁保持
+  ok  R10-D ① 方向澄清最多 3 题/标推荐/跳过按推荐/重启不重复问/折叠假设/聊天默认讨论
+  ok  R10-D ② 1MB PROJECT.md 16KB 截断+卡提示+提示词总量上限（v2 开/关均生效）+ 参考表仅汇总
+  ok  R10-D ③ 成员只交回结构化总结（无原始日志/大diff）+ 证据库保存 + 按文件名取片段计入预算
+  ok  R10-D 顺带修 P3-1：普通路径未批准派发挂免费默认账本（订阅可跑审查/总结，付费零调用仍拒）
+  ok  R10-D 顺带修 P3-3：leader.js 门禁与 run.js Kimi 摘要 finally 结算失败兜底不丢结果且保留占位
+  ok  R10-DF ① P1-1：修订摘要回调与账本同源、关开关旧 Flash 上限、Kimi 字节上限、Codex 最终包装字节上限
+  ok  R10-DG ① HTTP 发送层按实际序列化请求体拒绝超限，包括渠道字段
+  ok  R10-DG ① 项目 DeepSeek 按实际请求体裁剪，固定结构超限时零调用
+  ok  R10-DF ② P2-1：裁剪保护 Skill 硬规则、就绪成员名单与 JSON 输出契约，且带截断标记
+  ok  R10-DF ③ P2-2：SKILL.md 第 6 节仅在 v2 开启时注入，关开关与 R10-D 前一致且不与 Codex 严禁联网冲突
+  ok  R10-DF ④ P2-4：偏好写包装忽略调用方 actor/source/spaceId，由宿主注入已认证老板身份
+  ok  R10-DF ⑤ P2-5：round-evidence 读写强制私有守卫 0700/0600/普通文件/软硬链/归属校验
+  ok  R10-DF ⑥ P2-6：普通派发审查总结结构化隔离 + 冻结候选成功发布归档完整写手过程 + 片段读父目录防竞态
+  ok  R10-DF ⑦ P2-7：events.jsonl / autonomy-events/ 及宿主事件日志加入 Kimi 采样与片段读取拒绝表
+  ok  R10-E 新计划七项可校验，旧计划仍限六项
+  ok  R10-E 稳定问题键最多一次改计划和三轮
+  ok  R10-E 只改未开始任务，范围或额度扩大需差额卡
+  ok  R10-E 七项预算内通过，两个调用超卡时停在预检
+  ok  R10-E 只读执行器过限时无进程、无 stdin
+  ok  R10-E v1 宿主写前读取 v2，按群、绑定、运行和草稿隔离
+  ok  R10-E 正常入口两轮失败后只改一次，同一验收项改名也在第三轮停机
+  ok  R10-E 复核强度传到所选适配器，同厂与 Auto 在发送前被剔除
+  ok  R10-EF 起草拒绝只有选人理由的偏离
+  ok  R10-EF 起草保留草稿、次轮拒绝未就绪且省略模型的复核员
+  ok  R10-EF 已批准的非默认复核模型实际发送，身份不符仍拒收
+  ok  R10-EF 轮内改派先归一化，再按卡内非写成员执行
+  ok  R10-EF 轮内改派拒空选人理由，失败任务不能保住验收覆盖
+  ok  R10-EF 第三轮仅余两次调用时不发规划
+  ok  R10-EF 次轮未授权付费改派出差额卡且零付费调用
+  ok  R10-EF 运行态复核失败后跨池及付费回退零调用
+  ok  R10-EF 获准文字成员的非默认强度传到适配器
+  ok  R10-EF 项目宿主补记气泡与跨目录授权均阻断混写
+  ok  R10-EF 普通计划全部任务可返工且保留一次最终总结
+  ok  R10-E 普通 DeepSeek、Kimi 与旧自动回退按最终请求体上限裁剪
+  ok  R10-F P3-1 次轮计划遗漏未达成验收项被拒 ACCEPTANCE_COVERAGE_LOST
+  ok  R10-F P3-2 轮内修订被程序驳回时写审计事件并在折叠区可见
+  ok  R10-F P3-3 次轮与轮内偏离无理由均被拒 DEVIATION_REASON_REQUIRED
+  ok  R10-F P3-3 轮内改派卡外免费模型出差额卡且零调用
+  ok  R10-F 独立模式卡面列 N、单份基准、各份估算、合计与「同规格约 N 倍额度」，且禁负责人自动派发
+  ok  R10-F 独立模式同基线各自副本、单写手排队分别冻结、只选中树进测试/复核/发布、落选作废且标记绝不入项目
+  ok  R10-F 两窗各选不同候选只准一次选择与一次发布，同键同文幂等、异文冲突
+  ok  R10-F 过期批准零执行零写入（确认前过期与选定后发布前过期）
+  ok  R10-F 选中树被篡改或基线变动停下重验、绝不借用其它候选绿灯
+  ok  R10-F 发布中断自动回滚至基线且不标记已发布
+  ok  R10-F 发布后撤销恢复删除/移动/修改并移除新增，旧测试与复核失效
+  ok  R10-F 敏感操作（删除与移动双方出卡、绑定前置哈希与候选树）：普通写手路径与 Qoder 路径未批零写入
+  ok  R10-F 目录外访问停止等老板另选绑定，推送维持不可执行，开关关闭时返回 AUTONOMY_DISABLED
+  ok  R10-FF P1-1 独立候选按已批准卡 scopePolicy.paths 限制写范围，卡外新建/修改/删除/移动均即停、不可选不可发布、真实目录零写入
+  ok  R10-FF P2-1 普通写手与 Qoder 敏感操作确认卡假时钟过期：审批时拒收且发布回执沿用同一期限不重签、真实目录零写入
+  ok  R10-FF P2-2 独立候选新增依赖传入异厂复核提示、轮次记录、发布 diff、PROJECT.md 与归档原始证据
+  ok  R10-G ① 每群负责人绑定：A 群换人 B 群不变，重启保持，轮中切换下一轮前激活并记事件
+  ok  R10-G ①② 手选负责人不可用停在该群不回退；切模式后旧草稿/独立卡/成员卡/起草卡全失效
+  ok  R10-G ③ 讨论模式默认讨论/显式出计划/逐次扣费进账本/定格 C 不反问
+  ok  X15 #41 主群与成员私聊共用日费用硬上限，超额零调用
+  ok  R10-G ④⑤ IPC 安全边界：起草卡只传卡 ID 与决定；切群迟到批准无效；方向澄清与独立候选 IPC 闭环
+  ok  R10-G ⑤ 旧账收口：P3-1 错误码收敛 / P3-2 非法 allowedPaths / P3-4 依赖映射 / P2-3 memberProposal 透传
+  ok  R10-GF ① 旧已批卡的 ID 和回执在切模式后禁止讨论与起草
+  ok  R10-GF ② 切模式继续沿用同一免费讨论额度
+  ok  R10-GF ③ 免费讨论失败归还额度，已发付费失败照常记账
+  ok  R10-GF ④ 普通运行结束时激活并持久化下一任负责人
+  ok  R10-GF ⑤ 闲聊明确拒绝付费负责人，自动选择零付费调用
+  ok  R10-GG ① 取回付费授权后切模式，讨论与起草均拒发
+  ok  R10-GG ② 免费讨论按本机日期换账本，当天重启与切模式保持额度
+  ok  R10-GG ③ 免费讨论上限只取宿主，leader:message 清除伪造字段
+  ok  R10-GG ④ 闲聊出计划明确拒绝付费负责人且零付费调用
+  ok  R10-GG ⑤ 启动时激活无在途运行的负责人变更并持久化
+  ok  R10-G ⑥ 默认按群开关关闭（autonomyEventsV2=false），主进程默认配置不开
+  ok  Acorn 可在禁止字符串求值的 Node 中解析源码
+  ok  无法加载 Acorn 时，脚本保留不透明证据并阻止相关任务并行
+  ok  建图发现入口和传递依赖，且不执行这些文件的顶层副作用
+  ok  原生 .node 是可达的二进制叶子，不产生不透明边或无故串行
+  ok  正反向查询都仅报告访问到的 opaque，另列全图 allOpaque
+  ok  契约剔除各层对象内的 undefined，仍拒绝顶层或数组元素 undefined
+  ok  CJS：本机 Node 对照多跳、扩展名、目录 index、main、裸包及包子路径
+  ok  ESM：本机 Node 对照 imports、条件 exports、通配子路径、包自引用及静态再导出
+  ok  AST 避开注释、字符串和正则，保留动态导入和非直接加载的不透明证据
+  ok  传递依赖从入口或拟写文件出发、反向追溯经过环、同写与已声明顺序冲突
+  ok  共享只读依赖可并行，写解析配置、别名目标或登记的测试入口则冲突
+  ok  规范化契约忽略字典键序，保留数组与协议差异，比较新增、删除、修改及未知
+  ok  动态、缺失入口、未登记别名、Node ESM 严格扩展名、缺解析器及扫描不完整均不透明
+  ok  解析越界、符号链接、硬链接及受保护名称产生不透明边
+  ok  冻结前后独立建图，报告真实新增边，忽略无关子图及仅改变位置的同一条边
+  ok  R11-B IPC-1: leader:propose 与 leader:message 共用同一清洗函数，剥离全部 8 个伪造字段且不修改原对象
+  ok  R11-B IPC-2: leader:propose 与 leader:message 处理非对象输入回退空对象并保留 sender/scope/binding 校验
+  ok  R11-B 分级消费 C1 依赖图结果，不直接引入或调用 acorn 解析源码
+  ok  R11-B 阈值上下界：模块数 2 vs 3、写路径数 11 vs 12、跨模块接口 1 vs 2 及高风险标志
+  ok  R11-B 持久化迁移与权限边界变更触发大项目；移动计两端且阻断直通
+  ok  R11-B 大小写/Unicode/别名去重，同名目录不误合，拆并任务与改显示名不改已核实计数
+  ok  R11-B 小任务直通 ① 既有单文件修复 & ② 纯 CLI（含 1-3 文件、新私有子目录、无前端规则）
+  ok  R11-B 前端规则命中（路径或 C1 图导入）阻断纯 CLI 直通
+  ok  R11-B 小任务直通反例：多任务/多验收 ID/多模块/多写手/空白验收文本/未引用验收/锁文件与删除
+  ok  R11-B 契约散列变动：键序与 undefined 不变，真实签名变动阻断直通并消费 C1 compareContracts
+  ok  R11-B 无法核实按大项目展示并禁派工，已定位不透明依赖可派工但禁直通
+  ok  R11-B 缺失或未支持测试指纹 / 候选依赖新增边阻断小任务直通
+  ok  R11-I5A6 P2-3（R11-I5A10 首版收口更新期望）：纯 deletes 任务（writes 为空）分类阶段即拒派 DELETE_ONLY_UNSUPPORTED_V1
+— R11-C2 文件归属、租约与写前代理 —
+  ok  空归属表不授予任何写权限，也不回落为项目全根
+  ok  本地路径归一化拒绝绝对路径、上跳、目录、glob 与受保护路径
+  ok  大小写：折叠后同名判冲突，磁盘拼写不符判非精确路径
+  ok  链接：符号链接不能作为写目标，候选树含链接时扫描不完整不可合并
+  ok  文件模式：声明后才允许 chmod，未声明或模式不符都被抓
+  ok  移动：两端都登记才算合规，只登记一端被拦
+  ok  测试保护：实现写手不能改测试路径，测试员也要在获批清单内
+  ok  复算：越界候选不可合并，真实目录零发布
+  ok  复算：越界写手改动的基线哈希与登记不符也被抓
+  ok  阶段交接：跨阶段归属需要显式顺序，交接一次提交冻结旧阶段并发新租约
+  ok  旧代次：重发租约递增代次，旧代次写入被拒且不影响当前租约
+  ok  越界写请求当场关闭租约，过期租约拒绝写入
+  ok  重复消费：同差异幂等返回同一回执，不同差异拒绝覆盖
+  ok  崩溃续核：上一代进程的活跃租约作废，未提交消费让宿主停机核对
+  ok  写前代理：写模式缺 allowedPaths 一律拒绝，不再回落为项目全根
+  ok  写前代理：非精确路径、大小写别名、哈希不符、旧代次、过期、阶段不符都写不进去
+  ok  写前代理：没有租约时哈希与越界仍由归属表把关
+  ok  变异 4 条必须全被抓：空表当全根、略过移动、放行旧代次、重复消费再次应用
+— R11-D 盲测、静态导入白名单与厂商选择 —
+— R11-D 变异组：削弱实现后断言必须变红 —
+  ok  接口包只带契约/样例/验收 ID，请求工具集为空、历史为空、不含真实路径
+  ok  带工具、带历史、缺私有会话的请求一律拒收
+  ok  包字段禁止泄漏：源码/差异/日志/项目目录/外链都进不来
+  ok  解析表与接口包不一致时拒发请求
+  ok  测试框架 + 接口桩 + 公开入口放行，并给出解析目标
+  ok  实现内部路径、未登记包、越界相对路径、绝对路径全部拒收
+  ok  动态装载与不确定导入拒收：require(变量)、eval、模块内部路径
+  ok  深层别名指向实现内部、未登记导出都拒收
+  ok  空断言、跳过用例、空 catch 都算不合格提交
+  ok  提交：路径不在清单、用例未映射、用例名不在源码都拒收；合格提交留档
+  ok  测试未被发现、发现规则未冻结都要拦
+  ok  测试与夹具归属复用 C2 归属表：测试员条目可写、实现条目与公共入口只读
+  ok  接口重签后旧契约下的测试失效，未绑定的测试按全部失效处理
+  ok  冻结重验：干净树通过；源码被改、桩被换、入口迁移都被抓
+  ok  冻结时接口又重签一次：旧测试在重验阶段被判失效
+  ok  适配器只生成接口桩与入口表，不写实现路径；冲突不覆盖
+  ok  回传诊断只有闭集类别、用例 ID 与脱敏一行，不带栈与路径
+  ok  三家异厂放行，工具外壳不同不改变判定
+  ok  角色同厂、冒充家族、少于三家都拦
+  ok  unknown 与未核实厂商不能通过，自报家族与登记不符也拦
+  ok  测试侧贡献者与实现写手同厂同样拦，跨侧记录要写明贡献面
+  ok  变异：回传诊断附上源码与原始失败栈
+  ok  变异：接受导入实现内部路径
+  ok  变异：只比第一个写手的厂商
+  ok  变异：允许 unknown 通过厂商约束
+  ok  变异：工具集非空也当盲测请求放行
+— R11-E 归因与恢复策略 —
+  ok  测试证据未知、模型自述、单次失败、非枚举类别与矛盾证据一律暂停并给出诊断
+  ok  安全阻断优先：越界复算、沙盒阻断、取消、迟到结果与账本不一致均挡在自动恢复之前
+  ok  软依赖 R11-D 缺席时暂停定位测试模块动作，C2 归属桩或 D 载荷到位后正常改派
+  ok  限频与冷却：冷却中严禁模型探测，已知恢复时间等待，未知或超截止暂停，有免费异厂渠道则跳过
+  ok  环境坏：区分候选测试失败、先修临时环境、同工具仅回退卡内非付费异厂模型、环境不可用即停
+  ok  任务太大：消费 B 验收 ID、C2 归属与 C1 契约/依赖重查拆项，通用超时不归此类，扩权须补卡
+  ok  成员能力弱：异厂复核证据换同价位非付费异厂，锁定人选/升档/名单外/付费均暂停交老板
+  ok  未知金额占位与已发出后超时：均阻断自动恢复、保留占位、继续计账且禁止重发
+  ok  轮数封顶（最多 3 轮、改计划最多 1 次、严格 2 轮路径）与重命名不重置问题键
+  ok  重启幂等与账本损坏闭锁：重启保留轮次、冷却与已发不可重发，重放同 eventId 计数不变
+  ok  D 载荷降级分支：known=false / status=unknown 一律 pending_verification，不许用桩猜归属
+  ok  createRecoveryStore 只认 storePath/now：未知选项返回错误，不静默退化成内存态
+  ok  改计划额度接线：revisedIssues 被手改清空，planRevisions 仍然封顶
+  ok  变异 5 条必须全被抓：冷却中探测、付费自动回退、测试归属缺失改派、D 载荷降级、重命名重置问题键
+  ok  拓扑顺序：被依赖模块先合并，同层按任务 ID 稳定排序
+  ok  写集重叠：两人改同一文件必须拒绝合并
+  ok  依赖成环：互相依赖的候选拒绝合并
+  ok  不透明依赖：无法解析时标记保守，不静默猜顺序
+  ok  旧哈希不符：候选期望的基线已被改过，立即停止合并
+  ok  真实目录被外部改动：合并前核对基线快照，冲突即停下
+  ok  合并按顺序消费 C2 租约，重复消费返回同一张回执
+  ok  缺少租约或账本：拒绝合并，绝不放行无回执候选
+  ok  合成树：按拓扑顺序落盘，最终树散列等于全量重算
+  ok  发布闸门：全部证据指向同一棵树才放行
+  ok  发布闸门：合成树与冻结树不同 → 挡
+  ok  发布闸门：绿灯只对同一棵树有效（旧树测试结果不算）
+  ok  发布闸门：部分测试、非零退出、信号、超时一一挡住
+  ok  发布闸门：测试后树变化 / 未跑测试 → 挡
+  ok  发布闸门：复核报告被篡改即作废
+  ok  发布闸门：复核报告绑旧树 → 挡
+  ok  发布闸门：缺消费回执 → 挡；必需用例缺失 → 挡
+  ok  最小回退组：证据落点沿反向依赖边带走全部下游
+  ok  最小回退组：没有证据起点就退最近通过检查点
+  ok  发布中断续撤：只撤我确实写过的那几步，未写的原样保留
+  ok  发布中断续撤：遇到外部编辑锁定发布，一个字节都不覆盖
+  ok  发布中断续撤：已完成的发布重放不重复撤销
+  ok  单飞发布：两窗同时触发只真正发布一次，另一窗拿同一张回执
+  ok  发布操作清单：added+modified 在前、deleted 在后，前后哈希齐全
+  ok  publishOnce：applying（崩溃遗留）返回 RESUME_REQUIRED，applyCalls 必须为 0
+  ok  publishOnce：aborted + EXTERNAL_EDIT_CONFLICT 锁定后返回 PUBLISH_LOCKED，applyCalls 必须为 0
+  ok  publishOnce：普通 aborted 也不盲目重发（PUBLISH_ABORTED）
+  ok  publishOnce：rolled_back 之后同 key 可以正常再发一次
+  ok  publishOnce：锁被另一个窗口占着时，遇到 locked 记录也不会重发
+  ok  BINDING 级：key A 锁定后换 key B 也不能发（BINDING_LOCKED、applyCalls 0）
+  ok  BINDING 级：别的 key 停在 applying 时也 RESUME_REQUIRED、applyCalls 0
+  ok  抢锁后二次检查：拿锁瞬间注入 applying → RESUME_REQUIRED、applyCalls 0、锁已释放
+  ok  抢锁后二次检查：拿锁瞬间注入别的 key 锁定 → BINDING_LOCKED、applyCalls 0、锁已释放
+  ok  unlockBinding：非 owner 一律被拒，日志不新增记录
+  ok  unlockBinding：owner 不写原因也解不开（UNLOCK_REASON_REQUIRED）
+  ok  unlockBinding：owner 解锁后 key B 可发一次，key A 自己仍需新 key
+  ok  unlockBinding：没有锁定时 NOTHING_TO_UNLOCK
+  ok  journal 层：经 journal 直接传 worker / 缺原因解锁一律被拒，日志字节不变
+  ok  apply 只拿到只读视图：读得到状态，摸不到 begin/complete/abort/unlock
+  ok  解锁与追加之间插入的新冲突：没被点名的锁定仍锁，后续发布 applyCalls 0
+  ok  保留 key：@binding 及任何 @ 前缀都不能当发布 key 用
+  ok  协调器解锁：与发布同一把锁内完成，owner 解锁后 key B 可发一次
+  ok  同 key 同参数重发的新冲突：旧解锁只放行旧锁定（lockId 精确匹配）
+  ok  key 只认非空字符串：数字 / null / 空串 / 纯空白全被拒，日志字节不变
+  ok  历史里的数字 key 记录 fail-closed：不认识也当锁定，后续发布 applyCalls 0
+  ok  旧版数字 key 冲突：字符串 "42" 也发不出去，标签只做诊断（R11-FI P1）
+  ok  旧版 0 / false / null / 空串 key 冲突：都按未知锁定阻断所有 key
+  ok  无 lockId 的旧锁定：unlock 返回 LEGACY_LOCK_NEEDS_MIGRATION，不写日志也不报成功
+  ok  入口类型边界：纯空白路径、Symbol / 无原型对象都不再抛原生异常
+  ok  unlockBinding 缺 lockPath 直接拒（LOCK_PATH_REQUIRED），日志不动
+  ok  入口类型边界：key / lockPath / 协调器参数都在写日志之前挡住
+  ok  FG → 当前 @binding 实日志场景：缺格式版本号整绑定拒发布（JOURNAL_VERSION_UNSUPPORTED、applyCalls 0、不自动迁移）
+  ok  格式版本号缺失或未知变体（undefined/1/99/"2"/null）混入正常日志：整绑定拒发布且日志字节不变
+  ok  R11-I3 生产发布：add+modify+delete 落盘、真实基线快照验真、写前意图与写后回执、独立整树实算与单飞并发
+  ok  R11-I3 生产发布：空差异无变更结案不构造空日志；纯 chmod 差异拒为 PUBLISH_DIFF_MISMATCH
+  ok  R11-I3 中途失败保活与启动续撤：部分写入崩溃保持 applying + RESUME_REQUIRED，启动回收死锁重新抢锁并按发布键恢复真实快照
+  ok  R11-I3 写前意图防线：未落意图路径被外部改动（UNINTENDED_PATH_MODIFIED）直接锁定绑定零覆盖
+  ok  R11-I3 快照验真：缺 snapshotRef 或备份字节被篡改时保持 applying + RESUME_REQUIRED，绝不凭当前树补拍
+  ok  R11-I3 锁属主存活或存疑：不清锁、保持 RESUME_REQUIRED
+  ok  R11-I4 日志版本不认时绝不进等待：项目锁被占仍直接 JOURNAL_VERSION_UNSUPPORTED（waited:false、零等待调用）
+  ok  R11-I4 第二窗回读负例①：同键停在 applying → PROJECT_LOCKED 且不返回任何回执
+  ok  R11-I4 第二窗回读负例②：同键伪造 completed 但记录格式是 1 → JOURNAL_VERSION_UNSUPPORTED 且不给那张回执
+  ok  R11-I4F 第二窗回读负例③：同键已 aborted → 不给回执、不写盘，且要求先把现场收拾干净
+  ok  R11-I3 多绑定启动宿主：RECOVERY_PENDING 写闸门、覆盖非当前与已归档群、物理去重、坏绑定不阻塞健康绑定、孤立 journal 上报
+  ok  R11-I3F P2：真实 createProjectLockManager 下两窗并发，第二窗等待并回读同一张回执且 applyCalls=1
+  ok  R11-I3F 缺网回归（M09）：写后真实目录被外部改 → RESUME_REQUIRED 且保持 applying
+  ok  R11-I3F 缺网回归（M11）：篡改备份字节并同步改清单 size/sha256（仅留 treeHash 兜底）→ SNAPSHOT_CORRUPT
+  ok  R11-I3F 缺网回归（M12）：onBeforeApply 后目标被外部改 → CONCURRENT_WORKSPACE_EDIT 且外部内容一字不丢
+  ok  R11-I3F P3：recordIntent/recordReceipt 回调传入伪造 key 不得覆盖协调器真 key
+  ok  变异必须全部被抓到
+  ok  真实实现自检：同款探针在未变异源码上全部拦住
+  ok  R11-I5A ③ 单任务波也复算：写后实报路径全在批准范围 → 放行且不误报新边
+  ok  R11-I5A ③ 单任务波写后出现批准外文件 → DELTA_APPROVAL_REQUIRED，差额卡当场暂存
+  ok  R11-I5A ③ 单任务波没有写后实报路径时不许拿计划写集顶替（不误报新边）
+  ok  R11-I5A ③ 宿主写后复算钩子报新边 → 整轮中止并暂存差额卡
+  ok  R11-I5A ③ 宿主写后复算通过 → 继续往下跑（钩子返回 ok 不打断）
+  ok  R11-I5A ④ 盲测阶段失败码原样透传（TESTER_CHANNEL_MISSING），且停在 blind 段
+  ok  R11-I5A ④ 盲测跑完 → 结果带 blindTest，且冻结复算在盲测之前
+  ok  R11-I5A ⑤ 写手失败时 E 归因被挂到结果上（不吞掉失败码）
+  ok  R11-I5A2 ① 真实差异：新增/修改/删除全部算出来，.git 与 node_modules 不看
+  ok  R11-I5A2 ① 真实差异越界即拒：写手改了没报也拦，符号链接一并拒
+  ok  R11-I5B ③（Muse 14:30 加项）：四类常规接口变化各 1 条正式回归——项目自带测试红时不出合并卡
+  ok  R11-I5B2 ⑤：有代码依赖的任务，被依赖方先跑（不靠计划里手写 dependsOn）
+  ok  R11-I5BF ③：条件注册导致登记用例完全没跑（无 SKIP/TODO）→ 不出合并卡
+  ok  R11-I5BF2 ③：名字相似（子串）不算通过 → 不出合并卡
+  ok  R11-I5BF2 ③：两条用例都真跑过 → 正常出卡
+  ok  R11-I5BF ⑤：a → middle → b 的间接引用也按传递可达排（被引用方先跑）
+  ok  R11-I5B3 ③：必需盲测用例被 skip → 不出合并卡（BLIND_CASES_SKIPPED）
+  ok  R11-I5B3 ⑤：带批准契约的真实代码引用也必须被引用方先跑
+  ok  R11-I5B2 ②：异厂复核判不通过 → 不出合并卡（REVIEW_REJECTED）
+  ok  R11-I5B2 ③：盲测用例在合成树上跑不过 → 不出合并卡（BLIND_CASES_FAILED）
+  ok  R11-I5C ①：写手回显只取 CLI 实报，请求里的 call.model 不许回填
+  ok  R11-I5C ①：CLI 输出没有实报模型 → ECHO_MISSING（不拿请求参数顶替）
+  ok  R11-I5C ①：实报模型与登记厂商不符 → VENDOR_FAMILY_MISMATCH
+  ok  R11-I5C ①：内置 Qoder 适配器回显标为不可信（model 为空 + vendorUncertain）
+  ok  R11-I5C ⑤：三家异厂组合可从生产默认目录选出（写手 codex/dsh + 测试 dsh + 复核 kiro）
+  变异计数：12 条，捕获 12 条，漏掉 0 条
+    captured 单任务波跳过写后复算（真实=false / 变异=true）
+    captured 丢弃宿主写后复算结果（真实=false / 变异=true）
+    captured 盲测失败也继续往下跑（真实=false / 变异=true）
+    captured 检出新边却不暂存差额卡（真实=1 / 变异=0）
+    captured 失败不做 E 归因（真实=true / 变异=false）
+    captured 盲测结果不落账（真实=true / 变异=false）
+    captured 合并操作漏掉删除（删除不进发布清单）（真实=["delete","delete","write"] / 变异=["write"]）
+    captured 合成树不删已删文件（真实={"ok":true,"oldExists":false} / 变异={"ok":true,"oldExists":true}）
+    captured 真实差异看不到新增文件（真实={"added":["new.js"],"modified":["a.js"]} / 变异={"added":[],"modified":["a.js"]}）
+    captured 真实差异看不到内容变化（真实={"added":["new.js"],"modified":["a.js"]} / 变异={"added":["new.js"],"modified":[]}）
+    captured 越界写不按真实差异拦（真实={"ok":false,"code":"WRITE_NOT_APPROVED"} / 变异={"ok":true,"code":null}）
+    captured 写手失败码被整轮中止盖掉（真实="WRITE_NOT_APPROVED" / 变异="WRITER_FAILED"）
+  ok  R11-I5A/I5A2 变异探针：执行编排与真实差异的 10 个关键保证逐条注入，全部被同一条用例捕获
+  I5C 变异计数：5 条，捕获 5 条，漏掉 0 条
+    captured 缺回显也放行（真实={"ok":false,"code":"ECHO_MISSING"} / 变异={"ok":false,"code":"ECHO_UNVERIFIED"}）
+    captured 用 call.model 回填回显（真实={"ok":true,"model":"gpt-5.1-codex","family":"openai"} / 变异={"ok":true,"model":"deepseek-v4","family":"openai"}）
+    captured 厂商不符也放行（真实={"ok":false,"code":"VENDOR_FAMILY_MISMATCH"} / 变异={"ok":true,"model":"kimi-k2","family":"kimi"}）
+    captured 未核实厂商也放行（真实={"ok":false,"code":"ECHO_UNVERIFIED"} / 变异={"ok":false,"code":"VENDOR_FAMILY_MISMATCH"}）
+    captured 目录把家族统一写死 host（真实=["api-tester:deepseek:deepseek","api-tester:doubao:doubao","api-tester:gemini:gemini","api-tester:kimi:kimi","api-tester:zhipu:zhipu","api-writer:deepseek:deepseek","api-writer:doubao:doubao","api-writer:gemini:gemini","api-writer:kimi:kimi","api-writer:zhipu:zhipu","cli-tester:dsh:deepseek","cli-writer:codex:openai","cli-writer:dsh:deepseek"] / 变异=["api-tester:deepseek:host","api-tester:doubao:host","api-tester:gemini:host","api-tester:kimi:host","api-tester:zhipu:host","api-writer:deepseek:host","api-writer:doubao:host","api-writer:gemini:host","api-writer:kimi:host","api-writer:zhipu:host","cli-writer:codex:host"]）
+  ok  R11-I5C 变异探针：回显/厂商/目录 5 处注入，全部被同一组探针捕获
+  ok  R11-I5A4 P2-2 外部依赖套件（4 条）：新增普通文件放行；改 package.json 依赖/新增未解析外部包/两者同时触发差额卡
+  ok  R11-I5A4 P2-2 多沙盒依赖图合并：sandbox[0] 无新边、sandbox[1] 新增跨模块依赖边 → 合并图必捕获
+  ok  R11-I5A4 P2-4 租约 delete 操作放行 + 真实失败计数（首轮 1 次不硬编码 2）与 decideRoleRecovery 持久化
+  ok  R11-I5A5 缺口①（边界探针转正）：真实项目管理器拒绝 echoBackfill:true 运行时写手，放行独立注册非回填写手
+  ok  R11-I5A5 缺口②（边界探针转正）：同 ID 契约签名变更（宿主自算候选树与返回体变更）触发 C1 差额卡且不进 D，重排按真实剩余量算差额
+  ok  R11-I5A5 缺口③（边界探针转正）：批准任务 deletes 授予删除租约、冻结生成 delete 归属，合并发布仍强制老板删除确认（R9-DEL）
+  ok  R11-I5A5 缺口④（边界探针转正）：同项目两张不同任务卡各失败一次不累计成 weak_capability
+  ok  R11-I5A5 旧探针夹具去 Qoder 化回归：内置 Qoder 作负例被拒，独立非 Qoder 写手跑通双沙盒合图新边与错厂回显拒绝
+  ok  R11-I5A6 P2-1a（残余套件转正）：经变量间接导出的函数由一参变两参，宿主自算导出面触发 C1 差额卡且不进 D
+  ok  R11-I5A6 P2-1b（残余+额外边界转正）：导出面未变时返回体自报同 ID 签名变更或新增契约不替换/不新增且不弹虚假差额卡
+  ok  R11-I5A6 P2-1c（残余套件转正）：两件同波任务中首份改导出签名、后份改另一文件，后份旧签名不覆盖首份新签名，C1 弹差额卡且 D 调用 0 次
+  ok  R11-I5A6 P2-1d（预算自然耗尽回归）：项目管理器真实执行耗尽预算后触发 C1 重排，差额卡 addedCalls 按真实剩余量计算
+  ok  R11-I5A6 P2-2（残余套件转正）：普通 writes 授权下写手在私有副本删文件（空 edits）被写后操作校验拒绝，不记 writers-done 且不进冻结归属
+  ok  R11-I5A6 P2-3（残余+额外边界转正）：仅 deletes（writes:[]）任务分类通过、删除租约与冻结归属生效、盲测从存活公开入口跑通不报 EMPTY_RESOLUTION，合并发布仍强制老板删除确认（R9-DEL）
+  ok  R11-I5A7 P2-1（I5A6R 反例转正）：单条 const 多 declarator 间接导出变更触发 C1 差额卡，AST 解析失败保守视未知发卡而非当无变化放行
+  ok  R11-I5A7 P2-2（I5A6R 反例转正）：纯删除盲测只取 package.json 真实公开入口（严禁内部模块与根目录 test.js/测试文件入包）；无公开入口时拒绝并走 E 归因
+  ok  R11-I5A7 P2-3（I5A6R 反例转正）：无结构冲突干净波写手耗尽预算（卡面 7 次、写手回执 8 次）必须停在补额差额卡、零启动 D，且 role-run clean-wave 分支同步拦截
+  ok  R11-I5A7 N26（漏网变异转正）：每个写手只回传自己实际改动的契约，未改动批准契约的写手必须回传空契约列表
+  ok  R11-I5A8 P2-1（复核反例 1）：静态方括号 module["exports"] 间接导出参数变更必须弹差额卡且 D 零调用
+  ok  R11-I5A8 兜底 A/B（未识别导出形态→保守未知弹差额卡）：Object.assign / defineProperty / 别名 module / 计算属性均弹卡
+  ok  R11-I5A8 P2-2（复核反例 2a/2b + 歧义清单兜底）：纯删除严格按 Node 规则只交唯一公开入口且剔除 scripts.test 引用文件
+  ok  R11-I5A8 P2-3（复核反例 3 + 波前并发不足兜底）：波前剩余工作额度为零或不足本波任务数时停在补额卡且本波写手零调用
+  ok  R11-I5A8 N30（漏网变异转正）：C1 未拦预算超额时必须由 D 前二次预算闸门独立拦住并停在补额卡（D 零调用）
+  ok  R11-I5A9 P2-1（I5A8R 边界失败 1/2 转正）：无契约文件导出面变未知必弹差额卡；重赋值局部绑定参与导出整文件按未知弹差额卡
+  ok  R11-I5A9 P2-2（I5A8R 边界失败 3/4/5/6 转正）：纯删除改用 Node 解析器、拒绝 task.entries 绕过清单、剔除内联测试命令提及文件
+  ok  R11-I5A9 未见过写法反例（4 条）：导出对象属性改写/ESM export let 重赋值/main 失效防回退 index.js + 嵌套条件/node -r 预加载测试文件
+  ok  R11-I5A10 导出四例转正（I5A9R 边界失败 1/2/3/4）：双 module.exports 顺序对调 / for-of 重赋值导出绑定 / ESM 重导出换源 / 新增文件首次导出 → 均弹 __skeleton__ 差额卡且 D 零调用
+  ok  R11-I5A10 未见过写法反例（4 条）：默认参数值变更 / 类方法参数变更 / 函数体内写 exports 属性 / 顶层 export default 变更 → 均弹 __skeleton__ 差额卡且 D 零调用
+  ok  R11-I5A10 正控：仅改函数体、注释与空行（参数列表含默认值与顶层语句顺序不变）→ 不弹差额卡并正常通过 D 盲测
+  ok  R11-I5A10 首版拒派只删除（含 I5A9R P2-2 两例）与有写有删正控（R9-DEL 老板删除确认保持不变）
+  ok  R11-I5A11 四例转正（I5A10R P2-1/2/3/4）：块级同名遮蔽后重赋值 / 解构以 exports.f 为目标 / 局部别名改导出对象 / 默认参数箭头写 exports → 均弹 __skeleton__ 差额卡且 D 零调用
+  ok  R11-I5A11 未见过写法反例（4 条）：数组解构成员目标 / 函数体内 globalThis 写入 / Reflect.set 反射写入 / 默认参数内纯箭头函数体变更 → 均弹 __skeleton__ 差额卡且 D 零调用
+  ok  R11-I5A11 纯本地函数体正控：只算账/只改自身局部变量的函数体改动不弹差额卡并正常通过 D 盲测
+  ok  R11-I5A12 十三例转正（I5A9R 4 例 + I5A10R 4 例 + I5A11R 5 例）：有其他任务引用必触发自动重做（每任务最多 1 次、重做副本含上游新版本）、无引用直接放行
+  ok  R11-I5A12 协调重做上限、重做前预算闸门与仅改返回值正控：第 2 次自动重做停卡「AI 之间对不齐」/ 重做前超预算停卡写手零调用 / 仅改返回值不触发重做
+  ok  R11-I5A12 沙箱安全与运行时探测边界：加载超时按接口变化并按进程组杀 / 试图联网被沙箱拦 / 试图写副本外被沙箱拦
+  ok  R11-I5A12 常规错六例（顺手改名 / 删导出 / 多加参数 / 改导出类型 / 新增导出 / 类改普通函数）：有引用触发自动重做、无引用直接放行
+  ok  R11-HV2F ① 一句话草稿点一次「确认并派发」直接走分工链，不再第二次批准
+  ok  R11-HV2F ② 默认 Codex/DSH 适配器实装路径是字符串，测试位能收到真题面并回传文件
+  ok  R11-HV2F ③ 真实 codex 事件流没有 model 字段也照常成功，并标成「请求值、未经回显」
+  ok  R11-HV2F ⑤ 合并卡基线散列与发布侧同口径，PROJECT.md 不再造成并发编辑误报
+  ok  R11-HV2F2 ③ codex 参数锁 openai 提供方，且「请求值、未经回显」传到分工状态与合并卡
+  ok  R11-HV2F2 ④ dsh 拿不到凭据就不登记工位，出卡前如实说明原因
+  ok  R11-HV2F2 ⑤ 保留 PROJECT.md 时批准合并真写盘成功
+  变异计数：7 条，捕获 7 条，漏掉 0 条
+  captured 归一化丢 binPath（真实="function" / 变异="object"）
+  captured 归一化丢 env（真实="read-only" / 变异=undefined）
+  captured 缺回显放行（真实="ECHO_MISSING" / 变异="ECHO_UNVERIFIED"）
+  captured 不直通分工（真实="claimId" / 变异="no-claimId"）
+  captured 基线含 PROJECT.md（真实="staged" / 变异="no-card:PROJECT_MD_PROTECTED"）
+  captured 缺凭据仍登记 DSH 工位（真实=null / 变异="registered"）
+  captured 「请求值、未经回显」不落账（真实="request-value" / 变异="cli-output"）
+  ok  R11-HV2F(+F2) 变异：丢启动字段 / 丢只读环境 / 缺回显放行 / 不直通分工 / 基线含 PROJECT.md / 缺凭据仍登记 / 回显标记不落账，都必须被抓到
+  ok  准入控制：生产默认清单为空必关；缺失/损坏/未知版本/开关关/版本失配/散列篡改全部拒派
+  ok  适配器注册表校验：工具未登记、未安装、版本变化、能力不匹配、指纹变化、重启后重验全部拒派
+  ok  模式与无卡保护：auto/group 允许、independent 拒派；无批准卡零执行；IPC 伪造预算/准入字段被拒
+  ok  双预算并发：2 个并行写手共享同一张卡账本，必需验收次数不可被写手借用
+  ok  C2 两层写防线：文件工具按能力准入与写前租约拦截；CLI 写手由冻结复算拦截（真实目录零修改）
+  ok  C1 新边冲突重排与扩权差额卡：基线无冲突并行，冻结后新增依赖边触发废弃并行差异、串行重排并要求差额卡批准
+  ok  盲测隔离与 D→E 归因接线：测试员只见接口包/空工具集；externalTestOwnership 传给 E（严格遵守 STORE_OPTION_KEYS）
+  ok  FR P2-2 同树验证：verifyReleaseEvidence 显式传 expectedSteps 给 evaluateTestEvidence，缺步即 TESTS_PARTIAL
+  ok  合并卡与跨绑定隔离：无合并回执零发布；两窗并发只发一次；不同绑定各自独立 journal/lock
+  ok  FFR P2-2 死进程遗留锁回收：探活确认死亡先写 lock_reclaimed 再续撤，探活不确定保持 RESUME_REQUIRED
+  ok  锁码不重试与 LEGACY_LOCK_NEEDS_MIGRATION 如实交老板（不重试、不当 NOTHING_TO_UNLOCK）
+  ok  P1-1 预算与准入字段改白名单：IPC 传 estimatedCalls/testerCalls/hostMaxCalls/requiredAdapters 一律拒；批准按宿主口径重算核对，对不上拒批
+  ok  P1-2 准入范围只由宿主决定：payload 里的 requiredAdapters 收不窄；未点名但已安装的适配器失配也整轮关闭
+  ok  P1-3/P2-1 锁探活按 TZ=UTC + LC_ALL=C 解析成带时区记录：切 TZ 不判死、垃圾/中文/en_GB/空输出/ps 报错一律 uncertain 不回收，真死进程才回收
+  ok  P2-1 缺测试步数直接拦：组合命令/空命令/未给步数一律 MISSING_TEST_STEP_PLAN，显式步数才放行
+  ok  P2-2 缺 applyFn 一律 APPLY_REQUIRED：控制器内不再自造成功回执
+  ok  P2-3 tasks 与差额卡入卡前校验：类型/未知字段/重复 taskId/路径越界一律拒
+  ok  GF2 P1 分工卡预算按任务数实算并被批准回传绑定：1 任务→预估 5/上限 7，64 任务→预估 131/上限 195
+  ok  GF2 P2-2 适配器校验范围=注册表已启用∪实装∪点名：注册有实装无整轮关，禁用项不追验
+  ok  GF2 P2-3 证据自报步数不得覆盖宿主核定：自报 1 步/多报 5 步都按宿主步数判 TESTS_PARTIAL
+  ok  GF2 P2-4 验收号只收非空字符串、数字/空白/重复一律归一或拒
+  ok  P3-1 同波两候选写同一模块：同波只放一个，其余推到下一波
+  ok  P3-3 lastLockError 每次发布结果都刷新：锁失败后普通失败不能残留旧锁错误
+  ok  GF3 P2-4 合并卡发布即结案：卡不再算待批、同一张卡重放拿成功回执且只执行一次 apply，换新提案后标题不再沿用旧合并卡
+  ok  GF3 P2-1 不存在的日期（2 月 30/31、4 月 31、平年 2 月 29）解析成 null → 探活 uncertain 保留锁；真日期与闰日照常解析
+  ok  GF3 P2-2 tasks 显式传 null 一律 INVALID_TASKS，只有省略字段才用默认空清单（旧卡不被顶掉）
+  ok  GF3 P2-3 旧差额卡批到新计划一律 STALE_DELTA：计划一换旧卡即失效，新计划账上不记旧扩权
+  ok  GF4 P2-1 迟到回放必须全量重验：敏感项/绑定代次/模式版本任一不符都不发回执
+  ok  GF4 P2-2 在途结案不许误伤：发布期间换上的新卡不被清、旧卡缓存不复活
+  ok  GF4 P2-2 模式变更后在途发布结案不重建缓存：迟到的成功回执不再回放
+  ok  R11-I2 ② 敏感项唯一严格入口：对象/混合/空白/额外/缺项在首次与迟到两时点全拒，合法字符串清单只发布一次
+  ok  R11-I2 ③ 结案只归发布赢家：并发第二窗的 duplicate 成功只回原回执，不覆写审计/回放缓存/待批位
+  ok  R11-I2 ① 计划批准：证据缺失/未放行/证据跑卡一律 CLASSIFICATION_INCOMPLETE 不写已批状态；一版计划只认领一次运行
+  ok  R11-I2F ① 证据作用域五项必填：逐项省略×5/全省/错值×5 全拒且不认领，modeRevision:0 合法放行
+  ok  R11-I2F ② 迟到回放只回原回执：解锁错误、结案审计、回放缓存、待批位、计划台账全部不动
+  ok  R11-I2F 变异：恢复 !== undefined 跳过 / 回放重新清 lastLockError 全部被捕获，真实实现全拦
+  ok  R11-I2G 自有属性检查：五项各放原型×5 / 全放原型 / dispatchAllowed 放原型 一律拒批，自有齐全仍放行
+  ok  R11-I2G 变异：去掉 hasOwn 被捕获，真实实现拦住原型伪造作用域
+  ok  R11-I2 变异：回放把对象转键 / 重复成功覆写审计 / 旧响应清新卡 / 未放行也批计划 全部被捕获，真实实现全部拦住
+  ok  架构必抓变异（五条 + R11-GF 三条 + R11-GF2 四条 + R11-GF3 四条 + R11-GF4 三条：父容器隐藏/批差额不查 planId/日期不回验/null 当缺省/回放不验敏感项/回放不验绑定代次/结案无条件清待批卡）全部被捕获，且真实实现自检全拦截
+  ok  R11-I4 ① 派发前复验：换绑/改模式/卡作废/伪造认领一律 STALE_CONTEXT 且不推到 dispatched
+  ok  R11-I4 ② 执行编排：波内真并发、写手失败整轮中止、同波新边要差额卡、步数一律宿主核定
+  ok  R11-I4 ③ 宿主传输凭证：正文自称的回显不再算数，凭证只能用宿主读到的元数据造
+  ok  R11-I4 ④ 分段包装接 verifyActualEcho：写手正文自称 adapter-response 不算证据，凭证与正文矛盾一律拒
+  ok  R11-I4 ⑤ 控制器兜底：卡上有「选角×实装」绑定而批准时证据缺一侧 → SELECTION_ADAPTER_UNBOUND 不批不认领
+  ok  R11-I4F ② 选角与实装两组同时为空：卡面与复算指纹全为 null → SELECTION_ADAPTER_UNBOUND 不批不认领
+  ok  R11-I4F ③ 同家族点名 tool-A、实装选中 tool-B → SELECTION_ADAPTER_MISMATCH 不批
+  ok  R11-I4F ④ 派发时调用参数的 planId/revision 与认领记录不符 → STALE_CONTEXT 不推 dispatched
+  ok  R11-I4G ① 选角侧自有 toolId:undefined 走完整出卡→批准：PARTY_TOOL_ID_INVALID，不批不认领
+  ok  R11-I4G ② 宿主按角色能力选人：只有复核工具时拒绝出卡；控制器兜底拒批不认领
+  ok  R11-I4G ③ 只改选角外壳（绑定关系不变）→ 独立选角指纹必须抓到并拒批
+  ok  R11-I4G ③ 包装器收到与请求不同的传输模型：以传输实报为准，不拿请求模型覆盖
+  ok  R11-I4H ① 未核实厂商（uncertain / vendorUncertain）不进任何角色候选池，控制器批准侧同口径兜底
+  ok  R11-I4H ② 测试位必须有盲测通道（test adapter）；声明了要求却一件没装 → 拒出卡
+  ok  R11-I4H ③ 写手不再固定取第一个：可写 A/B + 可复核 A/C → 写 B、测 A、复 C
+  ok  R11-I4H ④ 宿主证据源抛出的专用码在重包时必须保留（causeCode / causeReason）
+  R11-I4 / I4F / I4H 变异探针：27/27 条全部被捕获（M20–M46）
+  ok  R11-I4 变异探针（九条：派发闸门/写手失败/同波新边/步数口径/正文自称回显/派发复验/追加步数/空 toolId 回退/选角错配）全部被捕获，真实实现全拦
+  ok  R11-I1 提案证据指纹：自报 tier/classification/vendorSelection/dispatchAllowed 一律 FORBIDDEN，证据缺项 INVALID_HOST_EVIDENCE
+  ok  R11-I1 宿主分级：证据齐全才放行；适配器不可验证/图缺失/测试指纹缺失一律不完整
+  ok  R11-I1 异厂选角：按家族两两不相交；同厂/未登记/家族自称不符/角色重复/贡献者越界全拒
+  ok  R11-I1 适配器证据：未安装/版本/能力/指纹/家族不符分别报码，全绿给出指纹
+  ok  R11-I1 实际回显：适配器元数据可复验；缺回显/请求模型回填/旧 actualModel/来源不可信/家族自称不符全拒
+  ok  R11-I1 回显偏离：换厂/换家族/未登记模型/工具不符/调用登记不全/阶段或树不符/角色未批准全拒
+  ok  R11-I1 回显批：空批拒、首批坏即整批拒、贡献者收到后参与重算且越界拒
+  ok  R11-I1 控制器：提案存证据指纹+冻结选角，renderer 的 tier/classificationInput/vendorSelectionInput 一律拒，批准前按指纹复验
+  ok  R11-I1 控制器：准入已开而证据源未接一律拒批（EVIDENCE_PROVIDER_MISSING），待批卡保留、已批位不写
+  ok  R11-I1F ① 批准必须有可信提案：卡上无指纹/无分级时，即便派发证据给 true 也拒批
+  ok  R11-I1F ② 重算分级与派发证据矛盾：explicit false 报冲突码，缺字段仍按证据不完整
+  ok  R11-I1F ③ 嵌套自报厂商：tasks[0].vendor 及任意深度同名自有字段一律 FORBIDDEN_PAYLOAD_FIELD
+  ok  R11-I1F ④ 提案指纹覆盖基线内容哈希、acceptanceItems、aliases；缺内容哈希直接拒
+  ok  R11-I1F compact 只认自有字段：tier/fastTrackKind/needsCompletion 原型不泄入批准摘要与拒绝回执
+  ok  R11-I1 main.js 转发：propose 只传 goal/tasks；approveMerge 的 approvedSensitiveOps 原样转发（undefined ≠ 非数组）
+  ok  R11-I1 两窗语义：undefined → [] 首次发布；显式对象被 NON_ARRAY 拒；原样 [] 只回放不二次发布
+  ok  R11-I1 适配器目录证据：workers 目录条目带 toolId/model/family/capabilities，模型→厂商策略可复核
+  ok  R11-I1G ① 宿主摘要不得盖过复算：摘要说允许、证据复算说不行，一律 CLASSIFICATION_CONFLICT 不出卡
+  ok  R11-I1G ② 深层夹带失败即拒：第 7 层对象/数组与文本字段类型都被拦，浅层仍报 FORBIDDEN
+  ok  R11-I1G ③ 选中工具按 toolId 精确匹配：不存在的 toolId 不许用已装工具的模型回退
+  ok  R11-I1G ④ 反向矛盾也报冲突码：复算拒绝派发、派发证据明确允许 → CLASSIFICATION_CONFLICT 且不认领
+  ok  R11-I4F ③ 自有 toolId:undefined 按显式无效拒（ADAPTER_TOOL_INVALID），只有键不存在才允许按模型匹配
+  ok  R11-I4F ⑤ 批量回显严格默认：正文回显不再顶用，两张单验可过的真凭证放进批量必须过
+  ok  R11-I1 变异：接受渲染端 tier / 请求模型补回显 / compact 读原型 / 只比第一位写手 全部被捕获
+  ok  R11-I4 toolId 显式无效值：空串/纯空白/数字/null 一律 ADAPTER_NOT_INSTALLED，只有字段真的不存在才按模型匹配
+  ok  R11-I4 选角与实装成对绑定：任一侧缺失即 SELECTION_ADAPTER_UNBOUND，家族不符即 SELECTION_ADAPTER_MISMATCH
+  ok  R11-I5A4 P2-1 选人层排除 echoBackfill（含内置 Qoder）并保留目录真实模型名 Qwen4-Max
+  ok  R11-I5A4 P2-5 测试通道缺模型拒入池，运行时适配器声明的 space-bunny/auto 拒、kimi-k2 过
+  ok  R11-I5A5 缺口①：运行时写手/测试适配器声明 echoBackfill:true 保留标记并在选人层被排除
+  ok  R11-LNET ① 负责人出计划前真联网：调用带搜索参数、提示词不再有两句旧口径、卡上有来源字段
+  ok  R11-LNET ② 负责人没有联网能力时卡上如实写「本次未联网」，且不编造来源
+  ok  R11-LNET2 逐网址使用正文，忽略无搜索事件的自报，保留用户明确的离线约束
+  LNET 变异计数：3 条，捕获 3 条，漏掉 0 条
+    captured 负责人调用不带搜索参数
+    captured 提示词塞回旧口径
+    captured 丢掉来源字段
+  ok  R11-LNET ⑤ 变异：摘掉搜索参数 / 塞回旧口径 / 丢掉来源字段，都必须让断言变红
+  ok  S2 均衡档 补回遗漏的英文任务，重审后 reviews 1、merges 1
+  ok  S4 最好档 补回遗漏的英文任务，重审后 reviews 1、merges 1
+  ok  重审仍驳回时保留两次理由，派发前停止
+  ok  无效审查回执直接报错
+  ok  无效修订不再派发或补问
+  ok  普通起草入口：先授权，再盲写、两轮互批、定案与独立复现，决定进入草稿
+  ok  复现答案不一致，不发草稿
+  ok  小任务或明确需求不召集
+  ok  比较拆法和一起商量均能触发，提及圆桌界面、否定要求不会误触发
+  ok  设置关闭圆桌时说明原因
+  ok  S3 原话点名圆桌，负责人直接交计划也会补问一次，核对后再审计划
+  ok  未点名但负责人提议圆桌时，字段不全也追问；仍不合格则停止
+  ok  已核对的圆桌在用户答完方向题后沿用
+  ok  无价 Gemini 混入就绪成员时，圆桌选齐两家，计划改派写手并留痕
+  ok  费用可封顶的两家异厂凑不齐时说明人数
+  ok  负责人误选无价复核员时，保留原写手并选就绪的免费异厂复核员
+  ok  S3 日志型号和 Gemini 当前默认型号均可按美元分授权参加圆桌
+  ok  S5F-B ① 成功响应的 usage 记账进本机账本（豆包本地估算可读回）
+  ok  S5F-B ②③ 项目写手接入用户 MCP、大改自动先规划、允许只读子任务
+  ok  S5F-B ③ 单文件小改不触发方案规划
+  ok  S6F-B 门控纯函数：最后一次命令失败/早期自检未重跑通过都会阻断，重跑通过即放行
+  ok  S6F-B2 门控：同一检查改写重跑通过即放行；但删掉原有检查项仍判失败
+  ok  S6F-B2 回归：真实 S6 里那两类改写（先写坏、用 q 拼引号）不再误判删项
+  ok  S6F-B2 回归：内联检查写坏后把同一条检查搬进 .my-agent-scratch/ 脚本跑通，算通过
+  ok  S6F-B 门控：最后一次验收命令退出码 1 -> FAILED / 不合并 / 日志记录命令+退出码+stderr
+  ok  S6F-B 门控：自检改到退出码 0 后才交付，临时脚本不进变更清单
+  ok  S6F-B2 门控：内联验收命令写松后重跑通过即交付，删项改写仍判 FAILED 且零写入
+  ok  S6F-B 删除语义：本轮自建文件可直接删，用户已有文件仍被 OPERATION_NOT_APPROVED 拦住
+  ok  S6F-B 外部软件检测：--detect-external 解析并把检测表写进日志
+  ok  S6F-B 外部软件检测失败不影响任务交付
+  ok  S3F-1 输出上限策略：开思考不再给 4096
+  ok  S3F-2 适配器把 finish_reason 带回来（截断/未截断可区分）
+  ok  S3F-3 桩复现「4096 全是思考」：首调放大上限、被吃光后自动重试成功
+  ok  S3F-4 两次都被思考吃光 → 报人话，不再说「模型输出为空」
+  ok  S3F-5 空正文但没被截断（json_object 换成空格）不加长重试
+  ok  S3F-6 确认卡估算跟着上限走，够一次正常 + 一次重试
+  ok  S3F2-1 整体时限：按输出上限放宽，路由仍 5 秒，显式 timeoutMs 优先
+  ok  S3F2-2 流卡住时按空闲断流中止，不必等满整体时限
+  ok  S3F2-3 档位校验：deepseek 写 default → 换成默认 high 并给出纠正记录
+  ok  S3F2-4 档位校验：写了不在列表里的档位同样回落到默认档，不整单失败
+  ok  S3F2-5 桩复现真跑：负责人写 strength:default，草稿不失败、档位纠正成 high 并留记录
+
+— W1：写手验收点清单 / 预算播报 / 整份重读去重 —
+  ok  W1 ① 系统提示词包含「先列验收点清单 + 收尾逐条过 + 查不过就改」，且硬预算里给出 token 额度
+  ok  W1 ② 每批工具结果的最后一条带剩余预算，且到 70% 发一次转交付提醒
+  ok  W1 ③ 未到 70% 时只播报预算、不发转交付提醒
+  ok  W1 ④ 同一文件未改动时整份重读只回提示（省 token / 工具次数）
+  ok  W1 ⑤ 压缩后清空重读登记簿：整份读重新拿回全文，同一文件最多被挡两次
+  ok  W1 ⑥ 历史只追加不回头改（前缀字节稳定）：大结果入库即剪短，旧消息之后一字不动
+  ok  W1 ⑦ 撞上限不算白跑：返回可续跑状态并落盘（做完什么 / 还差什么 / 花了多少）
+  ok  W1 ⑧ 续跑：把上次状态带回去时先给【续跑】简报接着做，跑完清掉状态文件
+  ok  W1 ⑨ 原地打转检测：同一调用连续重复先提醒，继续重复就停并给出可续跑状态
+  ok  W1 ⑩ 超大工具结果按「头 4096＋尾 1024」折叠，仍是合法 JSON 且带说明
+  ok  W1 ⑪ 缓存命中按厂商上报记账（DeepSeek prompt_cache_hit_tokens），成绩单能算命中率
+  ok  W1 ⑫ 剪短只影响上下文：全文另外落盘并在提示里给路径，模型能按路径读回
+
+— X3：结构化交接单压缩 + 窗口占比触发 + 考卷按钱封顶 —
+  ok  X3 ①a 结构化交接单包含 OpenCode 七段（目标/清单进度/已定做法/已改文件及关键行/验证状态/下一步/重要上下文）
+  ok  X3 ①b 压缩交接单自动刷新已改文件的最新磁盘锚点，压完无需重读文件即可直接 hashline_edit 并测通
+  ok  X3 ②a provider 模型 contextWindow 表覆盖内置与预设模型，查不到的返回 null
+  ok  X3 ②b（13:29 回退②）resolveCompactThreshold 恢复固定 24000，不再用窗口占比，仍保留 contextWindow 与显式阈值优先
+  ok  X3 ②c（13:29 回退②）端到端：即使 provider 带小 contextWindow，未显式传阈值时仍按固定 24000 不提前用窗口占比触发
+  ok  X3 ③a 考卷按钱封顶换算与缓存命中计价：未命中价换算 ¥ 上限，命中部分按命中价计
+  ok  X3 ③b 考卷 runOne 端到端：高缓存命中超原 token 上限仍不误杀；未命中超 ¥ 上限硬停
+  ok  X3 ③c 按钱封顶模式下，轮数与工具次数上限照旧生效
+
+— X4：写手稳健（限频重试与备用模型切换 / 写后轻量语法检查 / 任务与读文件图片输入）—
+  ok  X4 ①a 遇 429/503/临时网络错同模型退避重试最多 3 次，尊重 Retry-After 并恢复成功
+  ok  X4 ①b 同模型 429 重试 3 次仍失败 → 带当前消息历史切换备用模型接着跑并推事件「X 被限频，已换 Y 接着做」
+  ok  X4 ①c 额度耗尽/余额不足（QUOTA/402）不重试：有备用直接换，无备用直接返回可续跑
+  ok  X4 ①d 视觉模型切到纯文本备用模型时自动剥离历史 image_url 防止 400
+  ok  X4 ②a 轻量语法检查：.js/.cjs/.mjs → node --check，.json → JSON.parse，.html → 标签配对，其他不查
+  ok  X4 ②b 工具执行器 write_file / edit_file / hashline_edit / apply_patch 写后自动拼入语法报错
+  ok  X4 ③a 任务入参支持图片：视觉模型在首条 user 消息带上 image_url，纯文本模型写明「用户附了 N 张图，当前模型看不了图」
+  ok  X4 ③b read_file 读本地图片：视觉模型附多模态 image_url，纯文本模型回「用户附了 1 张图，当前模型看不了图」
+  ok  X2 工具撞限 → 主群续跑卡 → 原副本完成 → 宿主测试、异厂审查、合并
+  ok  X2 一分钱任务按请求上界硬停，每张卡追加一分，保留此前用量
+  ok  X2 备用模型按序跳过当前、无 key 和不可用成员，逐次计费、播报重试和切换
+  ok  X2 并行卡单独追加、取消唤醒等待中的任务
+  ok  X2 原地打转停（WRITER_SPIN_DETECTED）→ 续跑卡人话 → 接着做换思路完成并合并
+  ok  X2 项目层按档位顺序（budget → deepseek-flash）切备用写手并把重试/切换播到项目主群
+  ok  X2 项目层按档位顺序（best → deepseek-v4-pro）切备用写手并把重试/切换播到项目主群
+  ok  X2 leader.js 转发 resumeWriterTask，接通主进程 leader:resumeWriter 通道
+
+— X5：重启恢复卡与图片附件（纯 Node 部分）—
+  ok  X5-U1 重启扫描：扫描副本里的 .my-agent-resume.json 并对 role-recovery.json 运行 reconcileOnRestart
+  ok  X5-U2 重启恢复卡文案：上次没做完：…，已花 ¥A。按钮为「接着做 / 先不管」，不露内部错误码
+  ok  X5-U3 图片校验与落盘：接受 PNG/JPG/WebP，拒绝非白名单格式、>5MB、>4 张，落到项目 .my-agent/attachments/
+  ok  X5-U4 静态接线检查：main.js / preload.js / ui/leader-inline.js / ui/shell.js
+
+— X6：成品扫除·零碎（h10 假 DOM / OpenRouter 预设 / MiniMax-M4 价格 / X1 卡片文案）—
+  ok  X6 ①a h10 参考解（原 app.js + reference/style.css）经假 DOM 评分通过
+  ok  X6 ①b 手写使用 createDocumentFragment / append / replaceChildren / classList.add / setAttribute 的 h10 正确答案评分通过
+  ok  X6 ② OpenRouter 预设模型均为 openrouter.ai 现行真实 ID，不再含 gpt-5.2 等过时名
+  ok  X6 ③ MiniMax-M4 价格按官方定价（¥5 输入 / ¥20 输出 / ¥0.30 缓存读取）核算
+  ok  X6 ④ X1 主群可续跑卡文案使用「工程师」且无「做完了 写好」叠词
+
+— X7：成品扫除·后端余项（MiniMax 定价 / 确认卡调用上限 / 负责人 MCP / 挂入 unit.js）—
+  ok  X7 ①a DEFAULT_PRICING_TABLE 补齐 MiniMax-M4（500/2000）与 MiniMax-M3.1-Flash（100/400）并支持模型大小写查找
+  ok  X7 ①b 自定义服务 minimax 当工程师：进描述符与参考表，确认卡算出明确花费上界不再落无价不可封顶
+  ok  X7 ②a 确认卡调用次数不挡写手工具轮：maxCalls=4 时单个小任务跑完 30 轮工具仍通过测试与合并
+  ok  X7 ②b 写手工具轮花超确认卡 ¥ 上限（maxSpend）仍硬停（SPEND_BUDGET_EXCEEDED），零合并
+  ok  X7 ③a 负责人出计划按需折叠调用 MCP：超阈值先只给 search_tools → 搜中激活 mcp__* → 拿资料进计划并禁写工具
+  ok  X7 ③b 负责人出计划直连真实离线 stdio MCP 服务器（test/fixtures/s5f-mcp-server.js）并自动回收进程
+  ok  X7 ④ test/unit.js 已挂入 X5 纯 Node 部分与 X6 套件（不含 Electron 用例）
+— X17：项目真跑慢/失败/成员群里说话/临时脚本隔离/未配 key 隐藏 —
+  ok  X17 #56：document-delivery 识别文档需求、页数并校验真 PPTX/损坏文件/页数不足
+  ok  X17 #56：文档交付模式在 runApiWriterLoop 剔除 run_command/todo_write，并拒绝幻觉调用 run_command
+  ok  X17 #56：代码模式下同一 run_command 连续失败 3 次给换做法提示，第 4 次停机 WRITER_SPIN_DETECTED
+  ok  X17 #60：captureChanges 带 publishOnly 时过滤工程师私写测试脚本，只交付目标文档
+  ok  X17 #57 + #59 + #60 + Tail ①：默认选内置 API 工程师、排除美元计费 Gemini、群聊气泡与进度合并、Codex 超时由人民币内置工程师接手
+  ok  X17 #58 + #59 + Tail ②：前端过滤未配 key 成员、合并重复状态行 ×N、复核气泡不顶到首条消息上方
+  ok  专项套：./x9-leader-picker
+  ok  专项套：./x10-ui-polish
+  ok  专项套：./x11-roundtable-view
+  ok  专项套：./x12-leader-roster
+  ok  专项套：./x13-hud-v5
+
+1038 passed, 0 failed

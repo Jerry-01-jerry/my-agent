@@ -1,0 +1,10 @@
+{
+  "id": "t04-json-store",
+  "kind": "add-feature",
+  "brief": "lib/store.js 是内存版键值表（add/get/size）。请新增并导出两个函数：save(file) 把全部条目以 JSON 数组 [[key, value], ...] 写进 file；load(file) 先清空当前条目再读入该文件（文件不存在的错误直接抛出即可）。不要改 add/get/size。",
+  "testCommand": "node -e \"const s=require('./lib/store');s.add('a',1);s.save('/tmp/s.json');console.log(require('fs').readFileSync('/tmp/s.json','utf8'))\"",
+  "maxTurns": 8,
+  "maxToolCalls": 10,
+  "maxTotalTokens": 80000,
+  "budgetNote": "轮数下限 2026-12-04 统一提到 8（原 5 轮贴地，末轮常是工具调用被截停）；工具与 token 上限不变，8 轮是兜底不是配额。"
+}

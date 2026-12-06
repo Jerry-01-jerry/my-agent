@@ -1,0 +1,89 @@
+{
+  "id": "marp-gaia",
+  "kind": "ppt",
+  "name": "暖雅学术答辩风",
+  "description": "象牙暖底配合学术深蓝与琥珀金点缀，适合课程汇报、毕业答辩、科研综述与学院介绍。",
+  "source": {
+    "repo": "marp-team/marp-core",
+    "url": "https://github.com/marp-team/marp-core",
+    "license": "MIT",
+    "licenseUrl": "https://github.com/marp-team/marp-core/blob/main/LICENSE",
+    "author": "Marp team (Yuki Hattori)",
+    "adaptationNote": "借鉴 marp-core 官方 Gaia 主题的暖象牙色底板与高可读学术排版，改写为纯 OOXML 16:9 PPTX 模板配置。"
+  },
+  "theme": {
+    "name": "marp-gaia",
+    "coverStyle": "gaia-warm",
+    "primary": "1E3A5F",
+    "accent": "D97706",
+    "dark": "142842",
+    "text": "1F2937",
+    "muted": "64748B",
+    "bg": "FFFDF7",
+    "cardBg": "FFF8E7",
+    "border": "E6DAC3",
+    "coverBg": "FFF8E7",
+    "coverText": "1E3A5F",
+    "coverSubtext": "475569",
+    "fontEa": "PingFang SC",
+    "fontLatin": "Georgia"
+  },
+  "recommendedLayouts": ["cover", "two-column", "metrics", "timeline", "closing"],
+  "sampleDeck": {
+    "title": "多智能体协作系统的可信隔离架构研究",
+    "subtitle": "面向代码与文档自动交付的沙盒与复核机制",
+    "author": "计算机科学与技术学院 · 学术汇报",
+    "date": "2026-12",
+    "tag": "ACADEMIC SEMINAR · GAIA",
+    "footer": "marp-gaia · 改写自 marp-team/marp-core (MIT)",
+    "slides": [
+      {
+        "layout": "cover",
+        "tag": "ACADEMIC REPORT · 2026",
+        "title": "多智能体协作可信隔离架构",
+        "subtitle": "面向代码与文档自动交付的沙盒与复核机制研究",
+        "meta": "软件工程教研室  |  2026 年 12 月"
+      },
+      {
+        "layout": "two-column",
+        "title": "研究问题与核心架构设计",
+        "subtitle": "兼顾自动化产出效率与宿主环境安全边界",
+        "left": {
+          "title": "现有痛点分析",
+          "bullets": ["单模型幻觉导致产物格式损坏", "直接写宿主目录存在误删风险", "缺乏独立盲测与可追溯证据"]
+        },
+        "right": {
+          "title": "本文提出方案",
+          "bullets": ["三角色分工：负责人/写手/复核", "私有工作副本 + 红线确认门控", "先选模板再填内容的结构化管线"]
+        }
+      },
+      {
+        "layout": "metrics",
+        "title": "对比实验关键结果",
+        "subtitle": "在 60 项综合基准任务上的实测表现",
+        "metrics": [
+          { "value": "94.2%", "label": "结构合规率", "detail": "较无模板基线 +28.5%" },
+          { "value": "0 次", "label": "越权写入发生", "detail": "100% 路径守卫拦截" },
+          { "value": "1.8 轮", "label": "平均收敛轮数", "detail": "显著降低返工开销" },
+          { "value": "4.7/5", "label": "人工盲评得分", "detail": "视觉一致性与可读性" }
+        ]
+      },
+      {
+        "layout": "timeline",
+        "title": "实验验证与论文推进计划",
+        "steps": [
+          { "year": "01 文献", "title": "协议与基线", "detail": "梳理开源框架并建立评估集" },
+          { "year": "02 设计", "title": "模板引擎", "detail": "完成 10 套合规开源模板改写" },
+          { "year": "03 实验", "title": "消融评测", "detail": "量化先选模板对交付质量增益" },
+          { "year": "04 结题", "title": "答辩开源", "detail": "整理复现脚本与完整说明文档" }
+        ]
+      },
+      {
+        "layout": "closing",
+        "tag": "Q & A",
+        "title": "感谢各位老师聆听",
+        "subtitle": "敬请批评指正 · 欢迎交流讨论"
+      }
+    ]
+  }
+}

@@ -1,0 +1,28 @@
+# S1 内置写手真跑日志（真机 API 生产链）
+Node 版本：v24.22.1
+开始时间：2026-12-03T15:38:54.710Z
+结束时间：2026-12-03T15:39:00.108Z（耗时 5.4s）
+主模型：deepseek
+压缩阈值：1200 tokens
+
+## 总览
+| 用例 | 提供方 | 结果 | 真实模型回显 | 测试退出码 | 轮数 | 压缩次数 | Token | 估算花费 |
+|---|---|---|---|---:|---:|---:|---:|---:|
+| case2-deepseek | deepseek | PASS | deepseek-flash | 0 | 5 | 2 | 33242 | ¥0.0696 |
+
+## ② 中等项目 Campus Ledger 局部修改 + 触发上下文压缩（deepseek）
+- **结果**：PASS
+- **真实模型回显**：deepseek-flash
+- **改文件格式**：hashline
+- **自动载入项目说明**：AGENTS.md、PROJECT.md
+- **轮数 / 工具调用**：5 轮 / 7 次
+- **上下文压缩**：2 次 → 第3轮 7004→1438 tok；第5轮 1951→961 tok
+- **Token 与估算花费**：输入 32715 / 输出 527 / 合计 33242，约 ¥0.0696
+- **写手沙盒测试退出码 / 宿主复验退出码**：0 / 0（ALL_CAMPUS_LEDGER_TESTS_PASSED）
+- **生成/保留文件清单**：AGENTS.md (137B)、PROJECT.md (86B)、src/ledger.js (228B)、src/notes.txt (17280B)、src/pricing.js (548B)、tests/run.js (449B)
+- **写手汇总**：我已确认，改动已就位并通过验证：
+
+- `src/pricing.js` 的 `calcDiscountFen` 中已新增 `student` 档位：`if (memberTier === "student") return Math.floor(subtotalFen * 0.2);`（该行属于局部插入，其他逻辑，包括 vip 10%、默认返回 0，都保持不变；金额仍以分为单位用整数返回，符合项目规范）。
+- 验证结果：执行 `node tests/run.js` 退出码为 **0**，输出 `ALL_CAMPUS_LEDGER_TESTS_PASSED`。
+
+本次改动仅涉及 `src/pr

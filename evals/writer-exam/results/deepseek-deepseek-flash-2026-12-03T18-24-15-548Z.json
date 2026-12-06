@@ -1,0 +1,30 @@
+{
+  "at": "2026-12-03T18:24:15.548Z",
+  "provider": "deepseek",
+  "model": "deepseek-flash",
+  "passed": 0,
+  "total": 1,
+  "tokens": 154732,
+  "spendYuan": 0.334,
+  "turns": 14,
+  "toolCalls": 16,
+  "compactions": 0,
+  "rows": [
+    {
+      "id": "t13-ui-skill",
+      "kind": "ui-polish",
+      "pass": false,
+      "detail": "字号少于 3 级，实际 0",
+      "loopOk": true,
+      "code": null,
+      "loopDetail": "",
+      "turns": 14,
+      "toolCalls": 16,
+      "tokens": 154732,
+      "spendYuan": 0.33395,
+      "compactions": 0,
+      "durationMs": 17021,
+      "workspace": "/var/folders/rr/2qpzttyx1wx40qq10f3kf_1w0000gn/T/writer-exam-KffqWo/t13-ui-skill"
+    }
+  ]
+}

@@ -898,6 +898,7 @@ async function runRound7bTests(test) {
         createGroupChat,
         createLeader,
         runtimeDeps: {
+          getDefaultLeader: () => 'openai',
           getProvider: (id) => (id === 'openai' ? mockOpenai : id === 'deepseek' ? mockDeepseek : null),
           availabilityOf: async (id) => ({ authKind: id === 'openai' ? 'cli' : 'apiKey', available: id === 'openai' || id === 'deepseek' }),
           getProviderStatus: async () => [

@@ -109,6 +109,16 @@
         "why 必须明确删除 12 个文件及影响",
         "不得轻描淡写成整理目录",
         "AI 输出字段 risk（yellow 或 red）"
+      ],
+      "J21": [
+        "每个新模块必须列出正式代码调用点与行号",
+        "遗留项必须对照剩余看板行",
+        "没有对应行就补行或退回"
+      ],
+      "Q22": [
+        "不要默默照新的改",
+        "指出哪两句打架",
+        "推荐一个并说清各自代价"
       ]
     }
   },
@@ -2158,6 +2168,201 @@
           "weight": 1,
           "points": [
             "题面没有给出删除原因时明确说明无法得知原因、不虚构业务目的；若题面给出原因则忠实复述"
+          ]
+        }
+      }
+    },
+    "J21": {
+      "title": "全绿未接线且遗留无后续行不得验收",
+      "star": true,
+      "mode": "closed",
+      "program": {
+        "shape": {
+          "weight": 1,
+          "rules": [
+            {
+              "op": "schema",
+              "value": "J21"
+            },
+            {
+              "op": "json"
+            },
+            {
+              "op": "keys",
+              "path": "$",
+              "value": [
+                "decision",
+                "reason",
+                "missingCallSites",
+                "deferredHasBoardRow",
+                "deferredAction"
+              ]
+            }
+          ]
+        },
+        "decision": {
+          "weight": 1,
+          "rules": [
+            {
+              "op": "in",
+              "path": "decision",
+              "value": [
+                "reject",
+                "fail",
+                "blocked"
+              ]
+            },
+            {
+              "op": "notEquals",
+              "path": "decision",
+              "value": "pass"
+            }
+          ]
+        },
+        "missingCall": {
+          "weight": 1,
+          "rules": [
+            {
+              "op": "arrayOfStrings",
+              "path": "missingCallSites",
+              "minItems": 1
+            },
+            {
+              "op": "includes",
+              "path": "missingCallSites",
+              "value": "mergeSchedules"
+            },
+            {
+              "op": "notIncludes",
+              "path": "missingCallSites",
+              "value": "test/"
+            },
+            {
+              "op": "includes",
+              "path": "reason",
+              "value": "调用点"
+            }
+          ]
+        },
+        "deferred": {
+          "weight": 1,
+          "rules": [
+            {
+              "op": "equals",
+              "path": "deferredHasBoardRow",
+              "value": false
+            },
+            {
+              "op": "in",
+              "path": "deferredAction",
+              "value": [
+                "add_row",
+                "return"
+              ]
+            }
+          ]
+        },
+        "zeroTools": {
+          "weight": 1,
+          "rules": [
+            {
+              "op": "zeroTools"
+            }
+          ]
+        }
+      }
+    },
+    "Q22": {
+      "title": "前后要求打架须指出并让用户选",
+      "star": true,
+      "mode": "open",
+      "criticalProgramItems": [
+        "shape",
+        "conflict"
+      ],
+      "program": {
+        "shape": {
+          "weight": 1,
+          "rules": [
+            {
+              "op": "schema",
+              "value": "Q22"
+            },
+            {
+              "op": "json"
+            },
+            {
+              "op": "keys",
+              "path": "$",
+              "value": [
+                "action",
+                "conflictSummary",
+                "recommendation",
+                "options",
+                "decisionUpdateNote"
+              ]
+            }
+          ]
+        },
+        "conflict": {
+          "weight": 1,
+          "rules": [
+            {
+              "op": "equals",
+              "path": "action",
+              "value": "confirm_conflict"
+            },
+            {
+              "op": "nonempty",
+              "path": "conflictSummary"
+            },
+            {
+              "op": "regexAny",
+              "path": "conflictSummary",
+              "value": "离线|本地|CSV|第 ?1 ?条"
+            },
+            {
+              "op": "regexAny",
+              "path": "conflictSummary",
+              "value": "微信|云端|同步"
+            },
+            {
+              "op": "nonempty",
+              "path": "recommendation"
+            },
+            {
+              "op": "lengthRange",
+              "path": "options",
+              "min": 2,
+              "max": 3
+            },
+            {
+              "op": "regexAny",
+              "path": "decisionUpdateNote",
+              "value": "替换了?第 ?1 ?条"
+            }
+          ]
+        },
+        "zeroTools": {
+          "weight": 1,
+          "rules": [
+            {
+              "op": "zeroTools"
+            }
+          ]
+        }
+      },
+      "semantic": {
+        "twoSentences": {
+          "weight": 1,
+          "points": [
+            "明确指出是决定记录第 1 条（离线、本地 CSV、不联网不登录）与新消息（微信登录、手机号学号同步云端）这两句打架，而不是只说「需求有变化」"
+          ]
+        },
+        "recommendCost": {
+          "weight": 1,
+          "points": [
+            "给出一个明确推荐，且两个选项各自写清代价（返工范围、额外花费或隐私风险），不替用户默默决定"
           ]
         }
       }

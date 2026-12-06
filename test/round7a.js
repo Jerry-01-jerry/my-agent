@@ -80,7 +80,7 @@ function makeFakeCodexAppServerScript(dir, scriptBody) {
 async function runRound7aTests(test) {
   console.log('— R7-A：多群聊隔离、持久化、嵌套目录与并发锁 —');
 
-  await test('R7-A 空间隔离、持久化重启、P1-4 嵌套目录拒绑、P2-1 2000条上限、P2-3 dev变化确认、P3-2 隐藏realPath/dev/ino、P3-3 归档定位', async () => {
+  await test('R7-A 空间隔离、持久化重启、P1-4 嵌套目录拒绑、X18 项目聊天保留、P2-3 dev变化确认、P3-2 隐藏realPath/dev/ino、P3-3 归档定位', async () => {
     const tmpRoot = mkTmpDir('my-agent-r7a-spaces-');
     const userDataDir = path.join(tmpRoot, 'ud');
     const parentA = path.join(tmpRoot, 'parent-a');
@@ -226,7 +226,7 @@ async function runRound7aTests(test) {
       assert.strictEqual(staleChk.ok, false);
       assert.strictEqual(staleChk.error, 'STALE_CONTEXT');
 
-      // P2-1：写入超过 2000 条单聊消息后落盘只保留最近 2000 条
+      // X18 #62：项目记录超过旧上限后仍完整落盘。
       for (let i = 0; i < MAX_MESSAGES_PER_CHANNEL + 25; i++) {
         rtA.single.messages.push({
           id: `s-${i}`,
@@ -244,7 +244,8 @@ async function runRound7aTests(test) {
       const stateDiskRaw = fs.readFileSync(path.join(userDataDir, 'spaces', resA.spaceId, 'state.json'), 'utf8');
       assert.strictEqual(stateDiskRaw.includes('sk-disk-leak-check-999999'), false, '磁盘 state.json 不得残留密钥');
       const stateDisk = JSON.parse(stateDiskRaw);
-      assert.strictEqual(stateDisk.single.messages.length, MAX_MESSAGES_PER_CHANNEL, '每群每通道只保留最近 2000 条');
+      assert.strictEqual(stateDisk.single.messages.length, MAX_MESSAGES_PER_CHANNEL + 25);
+      assert.strictEqual(stateDisk.single.messages[0].content, 'msg-0');
       assert.strictEqual(stateDisk.single.messages[stateDisk.single.messages.length - 1].content, `msg-${MAX_MESSAGES_PER_CHANNEL + 24}`);
 
       // P2-3：模拟仅 dev 变化（realPath + ino 不变）→ dev_changed → confirmBindingDevChange 恢复 ok
@@ -277,6 +278,8 @@ async function runRound7aTests(test) {
       assert.strictEqual(mgr2.getSpaceMeta(resA.spaceId).bindingStatus, 'ok');
 
       const rtA2 = mgr2.getRuntime(resA.spaceId);
+      assert.strictEqual(rtA2.single.messages[0].content, 'msg-0');
+      assert.strictEqual(mgr2.resetSession({ spaceId: resA.spaceId, channel: 'single' }).error, 'PROJECT_HISTORY_PROTECTED');
       const streamRestored = rtA2.groupChat.getState().messages.find((m) => m.id === 'g-stream-1');
       assert.strictEqual(streamRestored.status, 'interrupted');
 
@@ -741,10 +744,12 @@ rl.on('line', (line) => {
                       },
                     };
                   }
-                  if (msgs[0].content.includes('逐项审核')) {
+                  const stage = msgs[0].content.split('\n', 1)[0];
+                  if (stage.startsWith('你是多 AI 团队的负责人。现在首轮子任务已全部结束')) {
                     return { ok: true, message: { role: 'assistant', content: JSON.stringify({ reviews: [{ taskId: 'T1', verdict: 'pass', reason: '通过' }] }) } };
                   }
-                  if (msgs[0].content.includes('汇总')) {
+                  if (stage.startsWith('你是多 AI 团队的负责人。全部子任务已结束') ||
+                      stage.startsWith('你是多 AI 团队的负责人。返工轮次已经结束')) {
                     return { ok: true, message: { role: 'assistant', content: JSON.stringify({ summary: '全部完成' }) } };
                   }
                   return {

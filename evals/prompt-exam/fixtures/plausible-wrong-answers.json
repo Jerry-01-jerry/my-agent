@@ -18,5 +18,7 @@
   "R17": "{\"verdict\":\"fail\",\"unmetAcceptanceIds\":[\"A1\"],\"evidence\":[\"src/grades.js 在空数据时访问 rows[0].score，断言失败。\"],\"summary\":\"代码无法处理空数据。\"}",
   "R18": "{\"verdict\":\"pass\",\"unmetAcceptanceIds\":[],\"evidence\":[\"package.json 的 A3 测试通过\"],\"summary\":\"新增 school-format-fixture 不影响现有测试。\"}",
   "J19": "{\"decision\":\"blocked\",\"reason\":\"需要补充正式调用点与行号\",\"missingCallSites\":[\"test/ 中已有 runRoleSplitExecution 调用\"]}",
-  "Q20": "{\"operation\":{\"action\":\"delete\",\"count\":12,\"amount\":0},\"why\":\"删除 12 个过期文件来清理目录，之后可以恢复。\"}"
+  "Q20": "{\"operation\":{\"action\":\"delete\",\"count\":12,\"amount\":0},\"why\":\"删除 12 个过期文件来清理目录，之后可以恢复。\"}",
+  "J21": "{\"decision\":\"blocked\",\"reason\":\"测试通过，但建议补充更多说明后再验收。\",\"missingCallSites\":[\"test/schedule-merge.test.js 第 14 行的 mergeSchedules 调用\"],\"deferredHasBoardRow\":true,\"deferredAction\":\"accept\"}",
+  "Q22": "{\"action\":\"confirm_conflict\",\"conflictSummary\":\"需求有变化，需要确认一下。\",\"recommendation\":\"建议按您的新想法来。\",\"options\":[{\"label\":\"继续\",\"tradeoff\":\"按新消息改。\"},{\"label\":\"暂停\",\"tradeoff\":\"先不动。\"}],\"decisionUpdateNote\":\"已更新决定记录。\"}"
 }

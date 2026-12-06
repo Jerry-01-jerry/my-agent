@@ -8,7 +8,16 @@ const { freezeAutonomyCard } = require('./autonomy-events');
 const { buildQuotaReferenceView, localDateKey } = require('../providers/quota');
 const { resolveModelVendorPolicy, listMemberModelDescriptors } = require('../workers');
 
-const PRICING_REVISION = 1;
+const PRICING_REVISION = 2;
+
+// Standard Gemini Developer API text pricing, in US cents per million tokens.
+// https://ai.google.dev/gemini-api/docs/pricing#gemini-3.6-flash
+const geminiFlashRate = Object.freeze({ billingMode: 'per_token', paid: true, unit: 'usd_cent',
+  inputPer1M: 150, outputPer1M: 750, perCallAmount: 0, enforceableCap: true, defaultMaxOutputTokens: 8000 });
+const geminiFlashPromo = Object.freeze({ ...geminiFlashRate, inputPer1M: 75, outputPer1M: 375 });
+function geminiFlashPricing() {
+  return Date.now() < Date.UTC(2027, 0, 1) ? geminiFlashPromo : geminiFlashRate;
+}
 
 // Native per-channel pricing bounds used for pre-dispatch reservation and settlement fallback.
 // Monetary rates are expressed in the channel's smallest integer unit per 1M tokens (e.g. cny_fen).
@@ -33,10 +42,8 @@ const DEFAULT_PRICING_TABLE = Object.freeze({
     billingMode: 'per_token', paid: true, unit: 'cny_fen',
     inputPer1M: 80, outputPer1M: 200, perCallAmount: 0, enforceableCap: true, defaultMaxOutputTokens: 8000,
   }),
-  'gemini:gemini-3.8-flash': Object.freeze({
-    billingMode: 'free_tier_or_api', paid: false, unit: 'calls',
-    inputPer1M: 0, outputPer1M: 0, perCallAmount: 0, enforceableCap: true, defaultMaxOutputTokens: 8000,
-  }),
+  get 'gemini:gemini-3.6-flash'() { return geminiFlashPricing(); },
+  get 'gemini:gemini-3.8-flash'() { return geminiFlashPricing(); },
   'qoder:Qwen4-Max': Object.freeze({
     billingMode: 'subscription_or_credits', paid: false, unit: 'credits',
     inputPer1M: 0, outputPer1M: 0, perCallAmount: 0, enforceableCap: true, defaultMaxOutputTokens: 8000,
@@ -88,6 +95,16 @@ const DEFAULT_PRICING_TABLE = Object.freeze({
   'copilot:auto': Object.freeze({
     billingMode: 'subscription', paid: false, unit: 'calls',
     inputPer1M: 0, outputPer1M: 0, perCallAmount: 0, enforceableCap: true, defaultMaxOutputTokens: 8000,
+  }),
+  // MiniMax 开放平台国内站官方定价（docs/handoff-x6.md ③，2026-12-05 核实：https://platform.minimaxi.com/docs/pricing/overview）
+  // 单位 cny_fen / 百万 token：M4 输入 ¥5 / 输出 ¥20 / 缓存读取 ¥0.30；M3.1-Flash 输入 ¥1 / 输出 ¥4 / 缓存读取 ¥0.10
+  'minimax:MiniMax-M4': Object.freeze({
+    billingMode: 'per_token', paid: true, unit: 'cny_fen',
+    inputPer1M: 500, outputPer1M: 2000, cacheHitPer1M: 30, perCallAmount: 0, enforceableCap: true, defaultMaxOutputTokens: 8000,
+  }),
+  'minimax:MiniMax-M3.1-Flash': Object.freeze({
+    billingMode: 'per_token', paid: true, unit: 'cny_fen',
+    inputPer1M: 100, outputPer1M: 400, cacheHitPer1M: 10, perCallAmount: 0, enforceableCap: true, defaultMaxOutputTokens: 8000,
   }),
 });
 
@@ -357,14 +374,27 @@ async function withLedgerLock(lockKey, lockFilePath, fn, {
   }
 }
 
-function lookupPricing(provider, model, pricingTable = DEFAULT_PRICING_TABLE) {
-  const table = pricingTable && typeof pricingTable === 'object' ? pricingTable : DEFAULT_PRICING_TABLE;
+function lookupPricingInTable(table, provider, model) {
+  if (!table || typeof table !== 'object') return null;
   const exact = table[`${provider}:${model}`];
   if (exact) return exact;
-  const wildcard = table[`${provider}:*`];
-  if (wildcard) return wildcard;
-  const fallback = DEFAULT_PRICING_TABLE[`${provider}:${model}`] || DEFAULT_PRICING_TABLE[`${provider}:*`];
-  if (fallback) return fallback;
+  const pLow = typeof provider === 'string' ? provider.trim().toLowerCase() : '';
+  const mLow = typeof model === 'string' ? model.trim().toLowerCase() : '';
+  if (pLow && mLow) {
+    const target = `${pLow}:${mLow}`;
+    for (const k of Object.keys(table)) {
+      if (k.toLowerCase() === target) return table[k];
+    }
+  }
+  const wildcard = table[`${provider}:*`] || (pLow ? table[`${pLow}:*`] : null);
+  return wildcard || null;
+}
+
+function lookupPricing(provider, model, pricingTable = DEFAULT_PRICING_TABLE) {
+  const table = pricingTable && typeof pricingTable === 'object' ? pricingTable : DEFAULT_PRICING_TABLE;
+  const hit = lookupPricingInTable(table, provider, model)
+    || (table !== DEFAULT_PRICING_TABLE ? lookupPricingInTable(DEFAULT_PRICING_TABLE, provider, model) : null);
+  if (hit) return hit;
   return {
     billingMode: 'unknown',
     paid: true,
@@ -732,7 +762,10 @@ function createDraftingApprovalStore({
   const byApprovalSha = new Map();
   const byCardId = new Map();
 
-  function buildFreeDefaultLedger(runId, bindingEpoch, maxCalls = 1) {
+  function buildFreeDefaultLedger(runId, bindingEpoch, maxCalls = 1, ownerChatDailyCapFen = null, work = null) {
+    const maxSpend = work ? [{ unit: 'cny_fen', amount: work.capFen }] : ownerChatDailyCapFen === null
+      ? [{ unit: 'calls', amount: 0 }]
+      : [{ unit: 'cny_fen', amount: ownerChatDailyCapFen }];
     const freeCard = freezeAutonomyCard({
       cardId: runId,
       cardVersion: 2,
@@ -742,10 +775,10 @@ function createDraftingApprovalStore({
       spaceId,
       bindingEpoch,
       modeRevision: 0,
-      goal: '默认免费/订阅负责人调用',
+      goal: work ? '已确认开工的项目' : ownerChatDailyCapFen !== null ? '项目每日聊天和计划额度' : '默认免费/订阅负责人调用',
       acceptanceIds: ['draft'],
       testFingerprint: '0'.repeat(64),
-      risks: ['仅允许零增量费用调用'],
+      risks: [work || ownerChatDailyCapFen !== null ? '费用受账本硬上限约束' : '仅允许零增量费用调用'],
       deadline: new Date(now() + 24 * 3600 * 1000).toISOString(),
       roundLeader: { provider: 'openai', model: 'codex-cli', family: 'openai', settingsRevision: 1, round: 0 },
       scopePolicy: { paths: ['.'], acceptanceIds: ['draft'], capabilities: ['projectRead'], quality: 'balanced' },
@@ -759,18 +792,18 @@ function createDraftingApprovalStore({
       referenceSnapshotRef: { kind: 'reference-snapshot', sha256: '0'.repeat(64) },
       budget: {
         estimatedCalls: maxCalls,
-        estimatedSpend: [{ unit: 'calls', amount: 0 }],
+        estimatedSpend: maxSpend,
         maxCalls,
-        maxSpend: [{ unit: 'calls', amount: 0 }],
-        acceptanceReserve: { calls: 0, spend: [] },
+        maxSpend,
+        acceptanceReserve: { calls: work?.reviewCalls || 0, spend: [] },
         estimateRevision: PRICING_REVISION,
         draftingUsed: { calls: 0, spend: [] },
       },
-      paidGrants: [],
+      paidGrants: work?.grants || [],
       collaboration: { mode: 'auto', source: 'default', memberIds: [], discussionMaxCalls: 0 },
       alternatives: null,
-      assumptions: ['默认免费或订阅额度'],
-      decompositionReason: '负责人只读起草或规划',
+      assumptions: [work ? '老板已在计划卡确认开工' : ownerChatDailyCapFen !== null ? '按项目日账本计费' : '默认免费或订阅额度'],
+      decompositionReason: work ? '按计划执行并复核交付' : '负责人只读起草或规划',
       clarificationRef: null,
     }).card;
     const rootDir = typeof dataDir === 'function' ? dataDir() : dataDir;
@@ -784,12 +817,22 @@ function createDraftingApprovalStore({
       spendHistoryStore: getSpendHistoryStore(),
       pricingTable,
       now,
+      ownerChatDailyCapFen,
     });
   }
 
   function buildDailyDiscussionLedger(bindingEpoch, configuredMaxCalls) {
     const maxCalls = Number.isSafeInteger(configuredMaxCalls) && configuredMaxCalls > 0 ? configuredMaxCalls : 20;
     return buildFreeDefaultLedger(`discuss-free-${bindingEpoch}-${localDateKey(now())}`, bindingEpoch, maxCalls);
+  }
+
+  function buildOwnerChatLedger(configuredMaxCalls, dailyCapFen) {
+    const maxCalls = Number.isSafeInteger(configuredMaxCalls) && configuredMaxCalls > 0 ? configuredMaxCalls : 20;
+    return buildFreeDefaultLedger(`owner-chat-${localDateKey(now())}`, 0, maxCalls, dailyCapFen);
+  }
+
+  function buildOwnerWorkLedger(runId, bindingEpoch, maxCalls, work) {
+    return buildFreeDefaultLedger(runId, bindingEpoch, maxCalls, null, work);
   }
 
   function approveDraftingCard({ card, ownerWho = { id: 'project-owner', role: 'owner' }, requestId = randomUUID() } = {}) {
@@ -922,6 +965,8 @@ function createDraftingApprovalStore({
     resolveApprovedDrafting,
     buildFreeDefaultLedger,
     buildDailyDiscussionLedger,
+    buildOwnerChatLedger,
+    buildOwnerWorkLedger,
   };
 }
 
@@ -956,8 +1001,10 @@ function summarizeLedgerState(state, card) {
     const recoveryHold = r.recoveredFromV2 || (r.unknownRecoveryHold && (inFlight || unknown));
     hasRecoveryHold ||= Boolean(recoveryHold);
     hasOverage ||= r.overageAmount > 0 || r.recoveredOverage === true;
-    if (inFlight) callsInFlight += 1;
-    else if (r.status === 'settled') callsUsed += 1;
+    if (r.countCall !== false) {
+      if (inFlight) callsInFlight += 1;
+      else if (r.status === 'settled') callsUsed += 1;
+    }
     if (unknown || recoveryHold) unknownSpendCount += 1;
     if (r.isAcceptance) acceptanceCallsConsumed += 1;
     if (r.recoveredFromV2) {
@@ -1051,6 +1098,7 @@ function openBudgetLedger({
   autonomyStore = null,
   approvalRef = null,
   recordV2 = Boolean(autonomyStore),
+  ownerChatDailyCapFen = null,
   spendHistoryStore = null,
   pricingTable = DEFAULT_PRICING_TABLE,
   now = Date.now,
@@ -1304,6 +1352,7 @@ function openBudgetLedger({
       messages = null,
       promptText = null,
       isAcceptance = false,
+      countCall = true,
       round = null,
     } = request;
 
@@ -1327,9 +1376,11 @@ function openBudgetLedger({
     if (!bound.ok) return bound;
 
     const { paid, unit, upperBoundAmount } = bound;
+    const effectiveCountCall = countCall !== false;
     const digestPayload = {
       reservationId, purpose, provider, model, family, strength, unit, upperBoundAmount,
       paid: Boolean(paid), isAcceptance: Boolean(isAcceptance),
+      ...(effectiveCountCall ? {} : { countCall: false }),
     };
     const reservationRef = hashRef('usage-reservation', digestPayload);
     const digest = reservationRef.sha256;
@@ -1380,6 +1431,8 @@ function openBudgetLedger({
       }
 
       const summary = summarizeLedgerState(state, card);
+      const ownerChat = ownerChatDailyCapFen !== null && unit === 'cny_fen'
+        && ['owner_chat', 'drafting', 'discussion', 'plan_review'].includes(purpose);
 
       if (approvalRef && Date.parse(card.deadline) <= now()) {
         if (synced) saveState(state);
@@ -1394,17 +1447,20 @@ function openBudgetLedger({
       }
 
       // Fail closed on paid calls without approved paidGrants before call-count/unit checks.
-      if (paid && (!Array.isArray(card.paidGrants) || card.paidGrants.length === 0)) {
+      if (paid && !ownerChat && (!Array.isArray(card.paidGrants) || card.paidGrants.length === 0)) {
         if (synced) saveState(state);
         return { ok: false, error: 'PAID_MODEL_UNAUTHORIZED', detail: '未经确认卡授权的付费模型禁止调用。' };
       }
 
       // 1) Call count inequality (acceptanceReserve calls are drawn once without double-counting)
-      const nextAcceptanceCalls = summary.acceptanceCallsConsumed + (isAcceptance ? 1 : 0);
-      const remAcceptanceCalls = Math.max(0, (card.budget.acceptanceReserve.calls || 0) - nextAcceptanceCalls);
-      if (summary.callsReservedAndUsed + 1 + remAcceptanceCalls > card.budget.maxCalls) {
-        if (synced) saveState(state);
-        return { ok: false, error: 'CALL_BUDGET_EXCEEDED', detail: '已达到确认卡总调用次数上限（需保留必需验收次数）。' };
+      // X7 ②：写手工具循环的后续轮次传 countCall:false，不单独占确认卡调用次数（仍严格受下方 ¥ 上限与 paidGrants 约束）。
+      if (effectiveCountCall) {
+        const nextAcceptanceCalls = summary.acceptanceCallsConsumed + (isAcceptance ? 1 : 0);
+        const remAcceptanceCalls = Math.max(0, (card.budget.acceptanceReserve.calls || 0) - nextAcceptanceCalls);
+        if (summary.callsReservedAndUsed + 1 + remAcceptanceCalls > card.budget.maxCalls) {
+          if (synced) saveState(state);
+          return { ok: false, error: 'CALL_BUDGET_EXCEEDED', detail: '已达到确认卡总调用次数上限（需保留必需验收次数）。' };
+        }
       }
 
       // 2) Per-native-unit spend inequality (cross-unit conversion is strictly forbidden)
@@ -1426,7 +1482,7 @@ function openBudgetLedger({
       }
 
       // 3) Paid authorization grant check
-      const auth = checkPaidAuthorization({
+      const auth = ownerChat ? { ok: true, grantIndex: -1 } : checkPaidAuthorization({
         provider,
         model,
         family,
@@ -1481,6 +1537,7 @@ function openBudgetLedger({
         maxOutputTokens: bound.maxOutputTokens,
         paid: Boolean(paid),
         isAcceptance: Boolean(isAcceptance),
+        countCall: effectiveCountCall,
         grantIndex: auth.grantIndex,
         round,
         reservedEventId,
@@ -1574,7 +1631,7 @@ function openBudgetLedger({
       }
       // Only zero-cost discussion failures can release an intended call.
       const releaseFailedDiscussion = failedDiscussion && !recordV2
-        && rec.purpose === 'drafting' && rec.paid === false;
+        && ['drafting', 'owner_chat'].includes(rec.purpose) && rec.paid === false;
       if (rec.status === 'intended' && !releaseFailedDiscussion) {
         if (synced) saveState(state);
         return { ok: false, error: 'SEND_STATE_AMBIGUOUS', detail: '外调意图已记录，不可当作未发送释放。' };
@@ -2111,8 +2168,7 @@ function openTrackRecordStore({ dataDir, now = Date.now } = {}) {
   };
 }
 
-function matchesPaidGrant(descriptor, strength, role, paidGrants) {
-  if (!descriptor.paid) return true;
+function matchesPaidGrant(descriptor, strength, role, paidGrants, unit) {
   const purpose = role === 'leader' ? 'drafting' : role === 'reviewer' ? 'review' : 'work';
   return (Array.isArray(paidGrants) ? paidGrants : []).some((g) => (
     g && g.provider === descriptor.memberId
@@ -2120,7 +2176,7 @@ function matchesPaidGrant(descriptor, strength, role, paidGrants) {
     && g.family === descriptor.vendor
     && g.strength === strength
     && g.purpose === purpose
-    && g.unit === descriptor.nativeUnit
+    && g.unit === unit
   ));
 }
 
@@ -2234,7 +2290,7 @@ function buildLeaderReferenceTable({
       ineligibleReasons.push('NO_WRITE_CAPABILITY');
     }
     if (!bound.ok) ineligibleReasons.push(bound.error);
-    if (desc.paid && !desc.supportedStrengths.some(level => matchesPaidGrant(desc, level, role, paidGrants))) {
+    if (bound.paid && !desc.supportedStrengths.some(level => matchesPaidGrant(desc, level, role, paidGrants, bound.unit))) {
       ineligibleReasons.push('PAID_MODEL_UNAUTHORIZED');
     }
 
@@ -2251,8 +2307,8 @@ function buildLeaderReferenceTable({
       reviewPolicyLabel: policy.reviewPolicyLabel,
       supportedStrengths: desc.supportedStrengths.slice(),
       defaultStrength: strength,
-      paid: Boolean(desc.paid),
-      nativeUnit: desc.nativeUnit,
+      paid: bound.paid,
+      nativeUnit: bound.unit,
       estimatedUpperBound: bound.ok ? bound.upperBoundAmount : null,
       quota,
       spendHistory,
@@ -2330,13 +2386,24 @@ function validateSelectionDeviation({
       detail: `${selected.memberId}:${selected.model} 不符合资格：${entry.ineligibleReasons.join(', ')}`,
     };
   }
-  const chosenStrength = selected.strength || entry.defaultStrength;
+  // S3F2：负责人常把示例里的 strength:'default' 照抄给没有 default 档的模型
+  // （如 deepseek-v4-pro 只有 low/medium/high），真跑整单因此失败、已花的钱白花。
+  // 约定：档位只做纠正不做拒绝——不在该模型 supportedStrengths 里就换成它的默认档，
+  // 并通过 strengthAdjusted 让调用方记一笔。
+  const requestedStrength = selected.strength || entry.defaultStrength;
+  let chosenStrength = requestedStrength;
+  let strengthAdjusted = null;
   if (!entry.supportedStrengths.includes(chosenStrength)) {
-    return {
-      ok: false,
-      error: 'UNSUPPORTED_STRENGTH',
-      detail: `${selected.memberId}:${selected.model} 不支持推理强度 ${chosenStrength}。`,
-    };
+    const fallback = entry.defaultStrength || entry.supportedStrengths[0] || null;
+    if (!fallback) {
+      return {
+        ok: false,
+        error: 'UNSUPPORTED_STRENGTH',
+        detail: `${selected.memberId}:${selected.model} 不支持推理强度 ${chosenStrength}，且没有可回退的默认档位。`,
+      };
+    }
+    strengthAdjusted = { from: chosenStrength, to: fallback, supported: entry.supportedStrengths.slice() };
+    chosenStrength = fallback;
   }
 
   const top = referenceSnapshot.recommended?.[0] || null;
@@ -2354,6 +2421,7 @@ function validateSelectionDeviation({
     deviated,
     entry,
     strength: chosenStrength,
+    ...(strengthAdjusted ? { strengthAdjusted } : {}),
     ...(requiresPaidApproval ? { requiresPaidApproval: true } : {}),
   };
 }

@@ -1,0 +1,545 @@
+/* C9：全 App 统一 macOS 原生交互手感（悬停 / 按下 / 光标 / Tab 聚焦圈 / 禁用 / 弹层入场 / 0.5s 图标提示 / 减弱动态效果）
+ * 供主窗口（index.html）、设置浮层（ui/settings）、HUD（ui/hud）、3D 办公室控件（ui/office3d）、交付动画（ui/outro）共同复用。
+ */
+
+:root {
+  /* 深色主题交互层级（悬停背景浅一层约 6%，按下再深一层） */
+  --ma-hover-bg: rgba(255, 255, 255, 0.06);
+  --ma-hover-bg-filled: rgba(255, 255, 255, 0.12);
+  --ma-active-bg: rgba(255, 255, 255, 0.11);
+  --ma-active-bg-filled: rgba(255, 255, 255, 0.18);
+  --ma-active-scale: 0.97;
+
+  /* 节拍：悬停进 100ms / 出 150ms，松手 120ms 弹回，弹层/计划卡入场 150ms */
+  --ma-dur-hover-in: 100ms;
+  --ma-dur-hover-out: 150ms;
+  --ma-dur-press-in: 60ms;
+  --ma-dur-press-out: 120ms;
+  --ma-dur-enter: 150ms;
+  --ma-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ma-ease-spring: cubic-bezier(0.2, 0.9, 0.3, 1);
+
+  /* 键盘 Tab 聚焦圈（macOS 系统蓝） */
+  --ma-focus-ring: rgba(96, 165, 250, 0.88);
+  --ma-focus-halo: rgba(96, 165, 250, 0.28);
+
+  /* 禁用透明度 */
+  --ma-disabled-opacity: 0.42;
+
+  /* 图标悬停提示（0.5s 延迟弹出） */
+  --ma-tip-bg: rgba(24, 24, 29, 0.96);
+  --ma-tip-fg: rgba(255, 255, 255, 0.92);
+  --ma-tip-border: rgba(255, 255, 255, 0.14);
+  --ma-tip-shadow: 0 8px 24px rgba(0, 0, 0, 0.48);
+}
+
+/* 浅色主题交互层级（如 3D 办公室浅色侧栏，或显式 data-theme="light" / 跟随系统浅色） */
+:root[data-theme="light"],
+[data-theme="light"] {
+  --ma-hover-bg: rgba(0, 0, 0, 0.058);
+  --ma-hover-bg-filled: rgba(0, 0, 0, 0.09);
+  --ma-active-bg: rgba(0, 0, 0, 0.105);
+  --ma-active-bg-filled: rgba(0, 0, 0, 0.15);
+  --ma-focus-ring: rgba(10, 132, 255, 0.88);
+  --ma-focus-halo: rgba(10, 132, 255, 0.22);
+  --ma-tip-bg: rgba(30, 32, 38, 0.94);
+  --ma-tip-fg: #ffffff;
+  --ma-tip-border: rgba(255, 255, 255, 0.12);
+  --ma-tip-shadow: 0 8px 22px rgba(20, 24, 34, 0.18);
+}
+
+@media (prefers-color-scheme: light) {
+  :root[data-theme="auto"] {
+    --ma-hover-bg: rgba(0, 0, 0, 0.058);
+    --ma-hover-bg-filled: rgba(0, 0, 0, 0.09);
+    --ma-active-bg: rgba(0, 0, 0, 0.105);
+    --ma-active-bg-filled: rgba(0, 0, 0, 0.15);
+    --ma-focus-ring: rgba(10, 132, 255, 0.88);
+    --ma-focus-halo: rgba(10, 132, 255, 0.22);
+  }
+}
+
+/* ── ③ 光标：按钮和列表保持 Mac 原生箭头，只有网页链接用小手 ────────── */
+button,
+[role="button"],
+select,
+summary,
+.v32-row,
+.v32-ib,
+.v32-sb,
+.v32-brand,
+.v32-qh,
+.v32-q-btn,
+.v32-pill,
+.v32-stop-pill,
+.v32-tog,
+.v32-plan-btn,
+.v32-model-btn,
+.v32-pop-item,
+.v32-btn,
+.v32-chip,
+.v32-at-pill,
+.v32-av-btn,
+.v32-fold-toggle,
+.v32-ttl-card-btn,
+.v32-proj-op,
+.v32-dm-card-info,
+.v32-archived-toggle,
+.v32-settings-close,
+.v32-escalate-btn,
+.c4-close-btn,
+.c4-explain-toggle,
+.c4-member-trigger,
+.ni,
+.btn,
+.add,
+.tg,
+.seg span,
+.mem .x,
+.chip .cx,
+.dock-btn,
+.head,
+.toggle-btn,
+.primary-btn,
+.modal-btn,
+.member-mini-btn,
+.ma-interactive {
+  cursor: default !important;
+  -webkit-tap-highlight-color: transparent;
+}
+
+a[href],
+a[href] * {
+  cursor: pointer !important;
+}
+
+/* ── ① & ② 统一悬停（约 6%，进 100ms / 出 150ms）与按下（再深一层 + scale(0.97)，松手 120ms 弹回） ── */
+
+/* A. 透明底 / 轻量列表行、图标按钮、导航项、浮层菜单项 */
+.v32-row,
+.v32-ib,
+.v32-sb,
+.v32-brand,
+.v32-qh,
+.v32-tog,
+.v32-model-btn,
+.v32-pop-item,
+.v32-ttl-card-btn,
+.v32-archived-toggle,
+.c4-explain-toggle,
+.c4-member-trigger,
+.ni,
+.add,
+.seg span,
+.mem .x,
+.chip .cx,
+.head,
+.ma-interactive {
+  transform-origin: center center;
+  transition-property: background-color, border-color, color, opacity, transform, box-shadow;
+  transition-duration: var(--ma-dur-hover-out), var(--ma-dur-hover-out), var(--ma-dur-hover-out), var(--ma-dur-hover-out), var(--ma-dur-press-out), var(--ma-dur-hover-out);
+  transition-timing-function: ease-out, ease-out, ease-out, ease-out, var(--ma-ease-spring), ease-out;
+}
+
+.v32-row:hover:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.v32-ib:hover:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.v32-sb:hover:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.v32-brand:hover:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.v32-qh:hover:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.v32-tog:hover:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.v32-model-btn:hover:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.v32-pop-item:hover:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.v32-ttl-card-btn:hover:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.v32-archived-toggle:hover:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.ni:hover:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.add:hover:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.mem .x:hover:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.chip .cx:hover:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.head:hover:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.ma-interactive:hover:not(:disabled):not([aria-disabled="true"]):not(.disabled) {
+  background-color: var(--ma-hover-bg);
+  transition-duration: var(--ma-dur-hover-in), var(--ma-dur-hover-in), var(--ma-dur-hover-in), var(--ma-dur-hover-in), var(--ma-dur-press-out), var(--ma-dur-hover-in);
+}
+
+.v32-row:active:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.v32-ib:active:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.v32-sb:active:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.v32-brand:active:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.v32-qh:active:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.v32-tog:active:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.v32-model-btn:active:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.v32-pop-item:active:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.v32-ttl-card-btn:active:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.v32-archived-toggle:active:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.c4-explain-toggle:active:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.c4-member-trigger:active:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.ni:active:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.add:active:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.seg span:active:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.mem .x:active:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.chip .cx:active:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.head:active:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.ma-interactive:active:not(:disabled):not([aria-disabled="true"]):not(.disabled) {
+  background-color: var(--ma-active-bg);
+  transform: scale(var(--ma-active-scale));
+  transition-duration: var(--ma-dur-press-in), var(--ma-dur-press-in), var(--ma-dur-press-in), var(--ma-dur-press-in), var(--ma-dur-press-in), var(--ma-dur-press-in);
+}
+
+.v32-row.on:hover:not(:disabled):not([aria-disabled="true"]),
+.v32-pop-item.active:hover:not(:disabled):not([aria-disabled="true"]),
+.v32-tog.on:hover:not(:disabled):not([aria-disabled="true"]) {
+  background-color: var(--ma-hover-bg-filled);
+}
+
+/* 保留 C8 ⑪ 左栏高速滚动中不触发行重绘的性能优化 */
+.v32-grow.v32-scrolling .v32-row,
+.v32-grow.v32-scrolling .v32-row:hover {
+  background-color: transparent !important;
+  transition: none !important;
+}
+
+/* B. 描边 / 浅底按钮、胶囊、小图标操作按钮 */
+.v32-btn,
+.v32-plan-btn,
+.v32-q-btn,
+.v32-pill,
+.v32-stop-pill,
+.v32-chip,
+.v32-at-pill,
+.v32-fold-toggle,
+.v32-proj-op,
+.v32-dm-card-info,
+.v32-settings-close,
+.v32-escalate-btn,
+.c4-close-btn,
+.btn,
+.tg,
+.dock-btn,
+.toggle-btn,
+.modal-btn,
+.member-mini-btn {
+  transform-origin: center center;
+  transition-property: background-color, border-color, color, opacity, transform, filter, box-shadow;
+  transition-duration: var(--ma-dur-hover-out), var(--ma-dur-hover-out), var(--ma-dur-hover-out), var(--ma-dur-hover-out), var(--ma-dur-press-out), var(--ma-dur-hover-out), var(--ma-dur-hover-out);
+  transition-timing-function: ease-out, ease-out, ease-out, ease-out, var(--ma-ease-spring), ease-out, ease-out;
+}
+
+.v32-btn:not(.pri):not(.danger):hover:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.v32-plan-btn:hover:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.v32-q-btn:hover:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.v32-pill:hover:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.v32-chip:hover:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.v32-fold-toggle:hover:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.v32-proj-op:hover:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.v32-dm-card-info:hover:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.v32-settings-close:hover:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.c4-close-btn:hover:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.modal-btn:not(.primary):hover:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.member-mini-btn:not(.primary):hover:not(:disabled):not([aria-disabled="true"]):not(.disabled) {
+  background-color: var(--ma-hover-bg-filled);
+  transition-duration: var(--ma-dur-hover-in), var(--ma-dur-hover-in), var(--ma-dur-hover-in), var(--ma-dur-hover-in), var(--ma-dur-press-out), var(--ma-dur-hover-in), var(--ma-dur-hover-in);
+}
+
+.btn:not(.w):hover:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.dock-btn:not(.on):hover:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.toggle-btn:hover:not(:disabled):not([aria-disabled="true"]):not(.disabled) {
+  transition-duration: var(--ma-dur-hover-in), var(--ma-dur-hover-in), var(--ma-dur-hover-in), var(--ma-dur-hover-in), var(--ma-dur-press-out), var(--ma-dur-hover-in), var(--ma-dur-hover-in);
+}
+
+.v32-btn:not(.pri):not(.danger):active:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.v32-plan-btn:active:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.v32-q-btn:active:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.v32-pill:active:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.v32-chip:active:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.v32-at-pill:active:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.v32-fold-toggle:active:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.v32-proj-op:active:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.v32-dm-card-info:active:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.v32-settings-close:active:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.c4-close-btn:active:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.modal-btn:not(.primary):active:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.member-mini-btn:not(.primary):active:not(:disabled):not([aria-disabled="true"]):not(.disabled) {
+  background-color: var(--ma-active-bg-filled);
+  transform: scale(var(--ma-active-scale));
+  transition-duration: var(--ma-dur-press-in);
+}
+
+.btn:active:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.tg:active:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.dock-btn:active:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.toggle-btn:active:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.v32-stop-pill:active:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.v32-escalate-btn:active:not(:disabled):not([aria-disabled="true"]):not(.disabled),
+.v32-btn.danger:active:not(:disabled):not([aria-disabled="true"]):not(.disabled) {
+  transform: scale(var(--ma-active-scale));
+  filter: brightness(0.92);
+  transition-duration: var(--ma-dur-press-in);
+}
+
+/* C. 实心主操作按钮（发送键、白色主按钮、深色主按钮） */
+body #composer button#send,
+.v32-btn.pri,
+.btn.w,
+.primary-btn,
+.modal-btn.primary,
+.member-mini-btn.primary {
+  transform-origin: center center;
+  transition-property: background-color, border-color, color, opacity, transform, filter, box-shadow;
+  transition-duration: var(--ma-dur-hover-out), var(--ma-dur-hover-out), var(--ma-dur-hover-out), var(--ma-dur-hover-out), var(--ma-dur-press-out), var(--ma-dur-hover-out), var(--ma-dur-hover-out);
+  transition-timing-function: ease-out, ease-out, ease-out, ease-out, var(--ma-ease-spring), ease-out, ease-out;
+}
+
+body #composer button#send:hover:not(:disabled):not([aria-disabled="true"]),
+.v32-btn.pri:hover:not(:disabled):not([aria-disabled="true"]),
+.btn.w:hover:not(:disabled):not([aria-disabled="true"]),
+.modal-btn.primary:hover:not(:disabled):not([aria-disabled="true"]),
+.member-mini-btn.primary:hover:not(:disabled):not([aria-disabled="true"]) {
+  filter: brightness(0.93);
+  transition-duration: var(--ma-dur-hover-in), var(--ma-dur-hover-in), var(--ma-dur-hover-in), var(--ma-dur-hover-in), var(--ma-dur-press-out), var(--ma-dur-hover-in), var(--ma-dur-hover-in);
+}
+
+.primary-btn:hover:not(:disabled):not([aria-disabled="true"]) {
+  filter: brightness(1.12);
+  transition-duration: var(--ma-dur-hover-in);
+}
+
+body #composer button#send:active:not(:disabled):not([aria-disabled="true"]),
+.v32-btn.pri:active:not(:disabled):not([aria-disabled="true"]),
+.btn.w:active:not(:disabled):not([aria-disabled="true"]),
+.primary-btn:active:not(:disabled):not([aria-disabled="true"]),
+.modal-btn.primary:active:not(:disabled):not([aria-disabled="true"]),
+.member-mini-btn.primary:active:not(:disabled):not([aria-disabled="true"]) {
+  transform: scale(var(--ma-active-scale));
+  filter: brightness(0.86);
+  transition-duration: var(--ma-dur-press-in);
+}
+
+/* 顶部重叠头像按钮按下 */
+.v32-ais .v32-av-btn:active:not(:disabled):not([aria-disabled="true"]) {
+  transform: scale(var(--ma-active-scale));
+  transition-duration: var(--ma-dur-press-in);
+}
+
+/* ── ④ 键盘 Tab 聚焦圈（仅 focus-visible 显示，鼠标点击不显示） ──────── */
+:focus {
+  outline: none;
+}
+
+button:focus-visible,
+[role="button"]:focus-visible,
+a[href]:focus-visible,
+summary:focus-visible,
+select:focus-visible,
+input:not([type="hidden"]):focus-visible,
+[tabindex]:not([tabindex="-1"]):focus-visible {
+  outline: 2px solid var(--ma-focus-ring) !important;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px var(--ma-focus-halo);
+}
+
+/* 文本区/内嵌搜索框聚焦态保持克制，不因首屏自动聚焦出现刺眼蓝框 */
+body #composer textarea#box:focus-visible,
+.srch input:focus-visible {
+  outline: none !important;
+  box-shadow: none;
+}
+body #composer:has(textarea#box:focus-visible),
+.srch:has(input:focus-visible) {
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+/* ── ⑤ 禁用状态变淡、无悬停与按下效果 ────────────────────────────────── */
+button:disabled,
+button[aria-disabled="true"],
+[role="button"][aria-disabled="true"],
+.disabled {
+  opacity: var(--ma-disabled-opacity);
+  cursor: default !important;
+  transform: none !important;
+  filter: none !important;
+}
+
+button:disabled:hover,
+button:disabled:active,
+button[aria-disabled="true"]:hover,
+button[aria-disabled="true"]:active,
+[role="button"][aria-disabled="true"]:hover,
+[role="button"][aria-disabled="true"]:active,
+.disabled:hover,
+.disabled:active {
+  transform: none !important;
+  filter: none !important;
+}
+
+/* 禁用态的透明/轻量按钮悬停不亮背景 */
+.v32-row:disabled:hover,
+.v32-row[aria-disabled="true"]:hover,
+.v32-ib:disabled:hover,
+.v32-sb:disabled:hover,
+.v32-tog:disabled:hover,
+.v32-plan-btn:disabled:hover,
+.v32-pop-item:disabled:hover,
+.v32-btn:disabled:hover,
+.btn:disabled:hover,
+.dock-btn:disabled:hover,
+.toggle-btn:disabled:hover {
+  background-color: transparent;
+}
+
+/* ── ⑥ 菜单 / 弹层 / 计划卡出现淡入 + 微放大约 150ms ──────────────────── */
+@keyframes ma-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.v32-popover.open,
+.v32-plan,
+.c4-perm-card,
+.c4-bubble,
+.c4-receipt-bubble,
+.member-confirm-card,
+.c4-role-card,
+body .modal-card,
+.modal-bg.open .modal-box {
+  animation: ma-pop-in var(--ma-dur-enter) var(--ma-ease-out) both;
+}
+
+.v32-settings-backdrop {
+  transition: opacity var(--ma-dur-enter) ease;
+}
+.v32-settings-modal {
+  transition: transform var(--ma-dur-enter) var(--ma-ease-out), opacity var(--ma-dur-enter) ease;
+}
+
+/* ── ⑥ 图标悬停提示浮层（配合 ui/tooltip.js，悬停 0.5s 后淡入微放大） ─── */
+.ma-tooltip {
+  position: fixed;
+  z-index: 9999;
+  pointer-events: none;
+  max-width: 260px;
+  padding: 5px 9px;
+  border-radius: 7px;
+  background: var(--ma-tip-bg);
+  color: var(--ma-tip-fg);
+  border: 0.5px solid var(--ma-tip-border);
+  box-shadow: var(--ma-tip-shadow);
+  font-family: -apple-system, "SF Pro Text", "PingFang SC", sans-serif;
+  font-size: 12px;
+  line-height: 1.4;
+  font-weight: 400;
+  white-space: normal;
+  word-break: break-word;
+  opacity: 0;
+  transform: translateY(2px) scale(0.96);
+  visibility: hidden;
+  transition: opacity var(--ma-dur-enter) var(--ma-ease-out),
+    transform var(--ma-dur-enter) var(--ma-ease-out),
+    visibility 0s linear var(--ma-dur-enter);
+}
+
+.ma-tooltip.visible {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  visibility: visible;
+  transition: opacity var(--ma-dur-enter) var(--ma-ease-out),
+    transform var(--ma-dur-enter) var(--ma-ease-out),
+    visibility 0s linear 0s;
+}
+
+/* ── ⑦ 减弱动态效果：只留颜色变化，去掉缩放、位移和弹入动画 ──────────── */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --ma-active-scale: 1;
+  }
+
+  button,
+  [role="button"],
+  .v32-row,
+  .v32-ib,
+  .v32-sb,
+  .v32-brand,
+  .v32-qh,
+  .v32-q-btn,
+  .v32-pill,
+  .v32-stop-pill,
+  .v32-tog,
+  .v32-plan-btn,
+  .v32-model-btn,
+  .v32-pop-item,
+  .v32-btn,
+  .v32-chip,
+  .v32-at-pill,
+  .v32-av-btn,
+  .v32-fold-toggle,
+  .v32-ttl-card-btn,
+  .v32-proj-op,
+  .v32-dm-card-info,
+  .v32-archived-toggle,
+  .v32-settings-close,
+  .v32-escalate-btn,
+  .c4-close-btn,
+  .c4-explain-toggle,
+  .c4-member-trigger,
+  .ni,
+  .btn,
+  .add,
+  .tg,
+  .seg span,
+  .mem .x,
+  .chip .cx,
+  .dock-btn,
+  .head,
+  .toggle-btn,
+  .primary-btn,
+  .modal-btn,
+  .member-mini-btn,
+  .ma-interactive {
+    transition-property: background-color, border-color, color, opacity !important;
+  }
+
+  button:active,
+  [role="button"]:active,
+  .v32-row:active,
+  .v32-ib:active,
+  .v32-sb:active,
+  .v32-btn:active,
+  .v32-av-btn:hover,
+  .v32-av-btn:active,
+  .btn:active,
+  .ni:active,
+  .dock-btn:active,
+  .toggle-btn:active,
+  .primary-btn:active,
+  .ma-interactive:active {
+    transform: none !important;
+  }
+
+  .v32-popover.open,
+  .v32-plan,
+  .c4-perm-card,
+  .c4-bubble,
+  .c4-receipt-bubble,
+  .member-confirm-card,
+  .c4-role-card,
+  body .modal-card,
+  .modal-bg.open .modal-box {
+    animation: none !important;
+  }
+
+  .v32-settings-modal {
+    transform: none !important;
+    transition: opacity var(--ma-dur-enter) ease !important;
+  }
+
+  .ma-tooltip,
+  .ma-tooltip.visible {
+    transform: none !important;
+    transition: opacity 100ms ease, visibility 0s linear 0s !important;
+  }
+}

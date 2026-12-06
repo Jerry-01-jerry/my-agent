@@ -73,6 +73,7 @@ function startLocalServer(handler) {
 }
 
 // 构造可控测试环境（注入假 provider、可控可用性表、真 groupChat 共享运行槽）
+// X14（按 X9 决定）：旧阶段②单测专测 GPT Codex CLI 负责人与回退行为，harness 显式指定 getDefaultLeader='openai'（X9 默认 auto 顺序由 test/x9-leader-picker.js 专项覆盖）
 function createHarness({
   readyMap = { deepseek: true, openai: true, kimi: true, gemini: true, doubao: true },
   gptCliAvail = { authKind: 'cli', available: true },
@@ -80,6 +81,7 @@ function createHarness({
   gptCliHandler = null,
   runToolFn = null,
   configOverride = null,
+  defaultLeader = 'openai',
 } = {}) {
   const labels = {
     deepseek: 'DeepSeek',
@@ -166,6 +168,7 @@ function createHarness({
     getProvider: (id) => provMap[id],
     getProviderStatus,
     availabilityOf,
+    getDefaultLeader: () => defaultLeader,
     loadLeaderConfig: configOverride ? () => configOverride : loadLeaderConfig,
     runFixedProviderToolLoop: runToolFn
       ? (opts) => runFixedProviderToolLoop({ ...opts, runToolFn })

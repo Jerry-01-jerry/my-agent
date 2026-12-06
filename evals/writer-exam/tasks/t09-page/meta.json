@@ -1,0 +1,10 @@
+{
+  "id": "t09-page",
+  "kind": "build-from-scratch",
+  "brief": "这个文件夹是空的。请做一个纯静态网页：index.html 里 <title> 含「写作题库」，页面里有一个 <button id=\"draw\">抽一题</button> 和一个 <div id=\"result\"></div>，用 <link rel=\"stylesheet\"> 引入同目录的 style.css；style.css 至少给 body 设定 background。不需要 JS。",
+  "testCommand": "ls -la",
+  "maxTurns": 8,
+  "maxToolCalls": 10,
+  "maxTotalTokens": 80000,
+  "budgetNote": "轮数下限 2026-12-04 统一提到 8（原 5 轮贴地，末轮常是工具调用被截停）；工具与 token 上限不变，8 轮是兜底不是配额。"
+}

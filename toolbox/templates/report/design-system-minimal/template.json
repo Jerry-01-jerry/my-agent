@@ -1,0 +1,74 @@
+{
+  "id": "design-system-minimal",
+  "kind": "report",
+  "name": "极简工程规范报告风",
+  "description": "照 docs/ui-mockups/design-system.html 提炼的黑白灰层级配翡翠绿强调色，高留白低干扰，适合技术方案、架构设计、研发评审与产品说明书。",
+  "tags": ["技术", "工程", "架构", "研发", "方案", "评审", "规范", "产品", "极简", "design-system", "tech", "minimal"],
+  "source": {
+    "repo": "docs/ui-mockups/design-system.html",
+    "url": "docs/ui-mockups/design-system.html",
+    "license": "CC0-1.0",
+    "author": "my-agent 设计规范 v1（项目自研）",
+    "adaptationNote": "直接参照本项目 docs/ui-mockups/design-system.html 配色与文字层级，适配白底打印/阅读友好的报告版式（炭黑主标题 #111113、翡翠绿强调条 #34C77B、浅灰摘要与代码块 #F4F4F6）。"
+  },
+  "theme": {
+    "name": "design-system-minimal",
+    "primary": "111113",
+    "secondary": "2C2C2E",
+    "accent": "34C77B",
+    "text": "1C1C1E",
+    "muted": "6E6E73",
+    "lightBg": "F4F4F6",
+    "codeBg": "F1F1F4",
+    "border": "D8D8DC",
+    "tableHeaderBg": "1C1C1E",
+    "tableHeaderText": "FFFFFF",
+    "tableStripeBg": "F8F8FA",
+    "fontEa": "PingFang SC",
+    "fontLatin": "Helvetica Neue",
+    "fontMono": "Menlo"
+  },
+  "sampleReport": {
+    "title": "多智能体沙盒与模板引擎技术方案",
+    "subtitle": "面向安全隔离与高颜值文档交付的工程架构说明",
+    "author": "my-agent 核心工程组",
+    "date": "2026-12-04",
+    "includeToc": true,
+    "abstract": "本方案阐述 my-agent 工具箱模板引擎的整体架构，采用「AI 填内容、模板兜底视觉」的两段式管线，在纯 Node.js 零外部原生依赖的约束下，实现 PPT、Word、PDF 的稳定生成与防溢出排版。",
+    "sections": [
+      {
+        "heading": "一、架构目标与设计约束",
+        "level": 1,
+        "body": "传统大模型直接拼装版式坐标时，极易出现字号失衡、配色刺眼与文本框溢出等问题。模板兜底机制将版面几何、色彩对比度与字体层级封装进可复用的主题定义中，让模型专注于事实准确与内容结构。",
+        "bullets": [
+          "零外部原生依赖：全部 OOXML（.pptx / .docx）与 PDF 1.4 均由 Node.js 原生生成。",
+          "严格协议合规：所有内置模板仅采用 MIT / Apache-2.0 / CC0 开源许可或本项目设计规范自研。",
+          "防溢出保障：超长要点自动计算视觉行数，优先缩字，必要时自动拆页。"
+        ]
+      },
+      {
+        "heading": "二、核心模块与性能对比",
+        "level": 1,
+        "table": {
+          "headers": ["模块", "职责", "平均耗时", "输出格式"],
+          "rows": [
+            ["templates.js", "模板注册、许可校验与按意图自动选模", "< 2 ms", "JSON 元数据"],
+            ["pptx.js", "16:9 宽屏演示文稿与防溢出自动分页", "18 ms", ".pptx"],
+            ["docx.js / pdf.js", "主题化多级标题、目录、表格与代码排版", "14 ms", ".docx / .pdf"]
+          ]
+        },
+        "quote": "分层靠明暗，不靠彩色；唯一强调色只留给通过与关键锚点。"
+      },
+      {
+        "heading": "三、上线验证与回滚策略",
+        "level": 1,
+        "numbered": [
+          "运行专项回归测试覆盖全部模板自动选模、溢出分页与沙盒路径边界。",
+          "每套模板输出真实样例并渲染为高分辨率预览图存入 docs/d2-assets/ 供人工目检。",
+          "保持旧版 theme 参数向后兼容，不破坏已有自动化测试与调用方。"
+        ]
+      }
+    ],
+    "closing": "本技术方案经由 my-agent 工具箱模板引擎生成，更多视觉规范详见 docs/ui-mockups/design-system.html。"
+  }
+}

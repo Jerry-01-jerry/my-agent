@@ -1,0 +1,269 @@
+/* 设计计划（实验器材预约页）：
+ * 1. 主题：面向高校实验室学生的深色器材预约面板，第一眼先看可用数量与可预约器材清单。
+ * 2. 颜色：底 #000000、表面 #1c1c1e、控件 #2c2c2e、主字 #ffffff、次字 #a1a1a6、分隔线 rgba(255,255,255,.08)、唯一强调 #34c77b、错误 #ff6961、待确认 #e5a54b。
+ * 3. 字体：系统无衬线黑体（system-ui, -apple-system, PingFang SC, sans-serif），字号 4 级（32px / 20px / 15px / 12.5px）。
+ * 4. 版式骨架：居中 1040px 单列顶栏 + 筛选工具条 + 自适应器材卡片栅格 + 底部/侧边预约抽屉，全部左对齐。
+ * 5. 核心原则：靠深浅明度分层而非粗边框堆砌，零装饰线、零外链、严格 4px 倍数间距与清晰焦点态。
+ */
+
+:root {
+  --bg: #000000;
+  --surface: #1c1c1e;
+  --control: #2c2c2e;
+  --hover: #3a3a3c;
+  --text: #ffffff;
+  --muted: #a1a1a6;
+  --line: rgba(255, 255, 255, 0.08);
+  --ok: #34c77b;
+  --bad: #ff6961;
+  --warn: #e5a54b;
+  --radius-card: 14px;
+  --radius-ctl: 8px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  padding: 24px;
+  background: var(--bg);
+  color: var(--text);
+  font-family: system-ui, -apple-system, "PingFang SC", "Hiragino Sans GB", sans-serif;
+  font-size: 15px;
+  line-height: 1.6;
+}
+
+.page-shell {
+  max-width: 1040px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.top-bar {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+#app-title {
+  margin: 0 0 8px 0;
+  font-size: 32px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.subtitle {
+  margin: 0;
+  color: var(--muted);
+  font-size: 15px;
+}
+
+.count-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ok);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+#search-input {
+  flex: 1 1 280px;
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-ctl);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 15px;
+}
+
+#search-input::placeholder {
+  color: var(--muted);
+}
+
+.cat-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.cat-btn,
+.book-btn,
+#reset-filter,
+#submit-booking,
+#cancel-booking {
+  padding: 8px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-ctl);
+  background: var(--control);
+  color: var(--text);
+  font-size: 15px;
+  cursor: pointer;
+  transition: background 160ms ease, transform 160ms ease;
+}
+
+.cat-btn:hover,
+.book-btn:hover,
+#reset-filter:hover,
+#cancel-booking:hover {
+  background: var(--hover);
+}
+
+.cat-btn.is-active,
+#submit-booking {
+  background: var(--ok);
+  color: #001b0d;
+  border-color: transparent;
+  font-weight: 600;
+}
+
+#submit-booking:hover {
+  opacity: 0.92;
+}
+
+.book-btn:disabled,
+button[disabled] {
+  background: var(--surface);
+  color: var(--muted);
+  border-color: var(--line);
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+:focus-visible {
+  outline: 2px solid var(--ok);
+  outline-offset: 2px;
+}
+
+.equipment-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 16px;
+}
+
+.eq-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px;
+  border-radius: var(--radius-card);
+  background: var(--surface);
+}
+
+.eq-card h3 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.eq-meta {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.state-box {
+  padding: 32px;
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  color: var(--muted);
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 16px;
+}
+
+.state-box[hidden],
+.booking-panel[hidden] {
+  display: none;
+}
+
+.booking-panel {
+  padding: 24px;
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.booking-panel h2 {
+  margin: 0;
+  font-size: 20px;
+}
+
+#booking-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 440px;
+}
+
+#booking-form label {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+#booking-user,
+#booking-slot {
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-ctl);
+  background: var(--control);
+  color: var(--text);
+  font-size: 15px;
+}
+
+.panel-actions {
+  display: flex;
+  gap: 12px;
+  margin-top: 8px;
+}
+
+#booking-feedback {
+  margin: 0;
+  color: var(--ok);
+  font-size: 15px;
+}
+
+@media (max-width: 640px) {
+  body {
+    padding: 16px;
+  }
+  .top-bar {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .equipment-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cat-btn,
+  .book-btn,
+  #reset-filter,
+  #submit-booking,
+  #cancel-booking {
+    transition: none;
+  }
+}

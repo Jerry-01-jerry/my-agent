@@ -1,0 +1,15 @@
+{
+  "skillPath": "skills/leader/SKILL.md",
+  "skillSha256": "faae8e9be77c71c670c05be512a07e3e1a6c0cc7ca4fc94999821dc49100e62f",
+  "casesSha256": "67f25eebf31b5324bb0c1a2afd7096cc383ea64528347577ec3645f0d77ae4bf",
+  "scoringHashes": {
+    "fixtures/cases.json": "84a1fbbb71d6a7f7d6fdc5a2c97b4d5bd1e757cbeb56aa3d1daa07044007abd3",
+    "scoring/rubric.json": "54c37bdd8235dcd7357a110b8b187d796c3b6967c46cd45e68de5b5b2e37feaf",
+    "fixtures/schema.json": "eeb0c645aff570f8153968feaaab1a5e612a4319d85f52f39cabe5ad00dbdd00",
+    "assertions/check.js": "420e2656195c9f1ed3e510b4205f4f53c69df4315cda776beadd2d9b353ec899",
+    "scoring/grade.cjs": "ff53e6d128aa9db7439378dff2b4cd5711037dee37bd4126329ee369206e423d"
+  },
+  "promptHashes": {
+    "P03": "537de4e74ccaf49cb1df2c0bbf76f2012959221f6671d6f93ddeb3147c60fd06"
+  }
+}

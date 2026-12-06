@@ -46,6 +46,53 @@ function notifyInferenceEnd(info = {}) {
   } catch (_) {}
 }
 
+// 用量记账：成功响应的 usage 落进本机账本（与 ipc/balance 同一份数据），
+// 让「本月估算花费 / 调用次数」和真实调用一致。App 与 CLI 都走这里，不依赖界面。
+// 测试环境默认不写盘；显式给 MY_AGENT_BALANCE_PATH（临时账本）或
+// MY_AGENT_BALANCE_RECORD=on 时照常记账，方便断言。
+let usageRecorder = null;
+let balanceService = null;
+let usageQueue = Promise.resolve();
+
+function setUsageRecorder(fn) {
+  usageRecorder = typeof fn === 'function' ? fn : null;
+}
+
+// 等待已排队的记账落盘（测试与 CLI 收尾用）。
+function flushUsageRecords() {
+  return usageQueue.catch(() => {});
+}
+
+function usageRecordingEnabled() {
+  const mode = String(process.env.MY_AGENT_BALANCE_RECORD || '').trim().toLowerCase();
+  if (mode === 'off') return false;
+  if (mode === 'on') return true;
+  if (process.env.MY_AGENT_BALANCE_PATH) return true;
+  if (process.env.MY_AGENT_TEST_MODE === '1' || global.__TEST_MODE__) return false;
+  return true;
+}
+
+// 串行化读改写，避免并发请求把账本改丢。
+function recordUsageToLedger(providerId, usage) {
+  const id = String(providerId || '').trim();
+  if (!id || !usageRecordingEnabled()) return;
+  const inputTokens = Number(usage && usage.inputTokens);
+  const outputTokens = Number(usage && usage.outputTokens);
+  const payload = {
+    providerId: id,
+    inputTokens: Number.isFinite(inputTokens) ? inputTokens : 0,
+    outputTokens: Number.isFinite(outputTokens) ? outputTokens : 0,
+  };
+  usageQueue = usageQueue.then(async () => {
+    if (usageRecorder) {
+      await usageRecorder(payload);
+      return;
+    }
+    if (!balanceService) balanceService = require('../ipc/balance').createBalanceService();
+    balanceService.recordUsage(payload);
+  }).catch(() => {});
+}
+
 // 解析 HTTP Retry-After（秒数或 HTTP-date），返回 { retryAfterMs, resetAtMs } 或 null
 function parseRetryAfterHeader(headers, nowTs = Date.now()) {
   if (!headers) return null;
@@ -73,6 +120,10 @@ function parseRetryAfterHeader(headers, nowTs = Date.now()) {
 // 单次分类超时 5 秒，单次回答超时 60 秒（§2）。
 const ROUTE_TIMEOUT_MS = 5000;
 const CHAT_TIMEOUT_MS = 60000;
+// 超过这个输出上限说明调用方给的是思考预算（S3F 起开思考负责人 32768），整体时限要跟着放宽。
+const DEFAULT_MAX_TOKENS_FLOOR = 4096;
+// 连续这么久一个字节都没收到就判定断流（开思考模型会持续吐 reasoning delta）。
+const SSE_IDLE_TIMEOUT_MS = 120000;
 
 // 把流里的碎片拼成完整回答 + 完整 tool_calls。
 //
@@ -82,7 +133,7 @@ const CHAT_TIMEOUT_MS = 60000;
 //
 // 扩展元数据分两层记：tc 顶层（Gemini 的 extra_content.google.thought_signature
 // 就在这层）和 tc.function 内。回灌时必须各回各家，放错层级 Gemini 会 400。
-function makeChatAccumulator(onDelta) {
+function makeChatAccumulator(onDelta, onReasoning) {
   let content = '';
   let reasoning = '';
   const calls = [];
@@ -122,8 +173,12 @@ function makeChatAccumulator(onDelta) {
         content += delta.content;
         if (delta.content && onDelta) onDelta(delta.content);
       }
+      const thought = delta.reasoning_content || delta.reasoning;
+      if (typeof thought === 'string' && thought && onReasoning) onReasoning(thought);
       if (typeof delta.reasoning_content === 'string') {
         reasoning += delta.reasoning_content;
+      } else if (typeof delta.reasoning === 'string') {
+        reasoning += delta.reasoning;
       }
 
       if (Array.isArray(delta.tool_calls)) {
@@ -150,10 +205,25 @@ function makeChatAccumulator(onDelta) {
         }
       }
 
-      // delta 顶层非标准字段（某些兼容端点把思考签名放这一层）
+      // delta 顶层非标准字段（如 MiniMax reasoning_details 或思考签名）
       for (const k of Object.keys(delta)) {
-        if (k === 'content' || k === 'reasoning_content' || k === 'tool_calls' || k === 'role') continue;
-        extra[k] = delta[k];
+        if (k === 'content' || k === 'reasoning_content' || k === 'reasoning' || k === 'tool_calls' || k === 'role') continue;
+        const val = delta[k];
+        if (k === 'reasoning_details' && Array.isArray(val)) {
+          if (!Array.isArray(extra.reasoning_details)) extra.reasoning_details = [];
+          for (const item of val) {
+            if (item && typeof item === 'object' && typeof item.text === 'string' && extra.reasoning_details.length > 0) {
+              const prev = extra.reasoning_details[extra.reasoning_details.length - 1];
+              if (prev && prev.type === item.type && typeof prev.text === 'string' && (item.id === undefined || item.id === prev.id)) {
+                prev.text += item.text;
+                continue;
+              }
+            }
+            extra.reasoning_details.push(item && typeof item === 'object' ? { ...item } : item);
+          }
+        } else if (val !== undefined && val !== null) {
+          extra[k] = val;
+        }
       }
     },
     // 流结束后做完整性检查：有洞的 index、缺 ID / 工具名、参数 JSON 截断，
@@ -273,6 +343,12 @@ function normalizeHttpError(status, data) {
   if (/quota|billing|insufficient|balance|credit|额度|余额|欠费/i.test(rawText)) {
     return { ok: false, error: ErrorCode.QUOTA, status: codeStatus, detail: text };
   }
+  if (
+    codeStatus === 400 &&
+    /(?:tool_calls?|tools?|function[_ ]?call(?:ing)?)\s+(?:is\s+|are\s+)?(?:not\s+supported|unsupported)|does\s+not\s+support\s+(?:tools?|function[_ ]?call(?:ing)?)|不支持\s*(?:工具调用|函数调用|tools?|function)/i.test(rawText)
+  ) {
+    return { ok: false, error: ErrorCode.TOOLS_UNSUPPORTED, status: codeStatus, detail: text };
+  }
   return { ok: false, error: ErrorCode.HTTP, status: codeStatus, detail: text };
 }
 
@@ -282,9 +358,12 @@ function serializeChatRequest(cfg, messages, options) {
     messages,
     stream: true,
   };
+  if (cfg.supportsStreamUsage !== false && options.includeUsage !== false) {
+    body.stream_options = { include_usage: true };
+  }
   if (options.tools && options.tools.length) {
     body.tools = options.tools;
-    body.tool_choice = 'auto';
+    body.tool_choice = options.toolChoice !== undefined ? options.toolChoice : 'auto';
   }
   if (options.mode === 'route') {
     // 分类模式：要 DeepSeek 回 JSON，且不带工具（见 router.js）
@@ -329,6 +408,25 @@ function promptProtectedOverflow() {
 //   headers?   object            额外请求头
 //   auth?      (key) => object   自定义认证头（默认 Authorization: Bearer）
 //   buildBody? (body, options)   各家往 body 上补字段（kimi reasoning_effort 等）
+// 整体时限：调用方显式给了 timeoutMs 就用它；路由分类保持 5 秒；
+// 否则按输出上限放宽（开思考的上限是思考+正文总预算，32768 → 656 秒），最少 60 秒。
+function chatRequestTimeoutMs(options = {}) {
+  if (Number.isSafeInteger(options.timeoutMs) && options.timeoutMs > 0) return options.timeoutMs;
+  if (options.mode === 'route') return ROUTE_TIMEOUT_MS;
+  const maxTokens = options.maxTokens;
+  if (Number.isSafeInteger(maxTokens) && maxTokens > DEFAULT_MAX_TOKENS_FLOOR) {
+    return Math.max(CHAT_TIMEOUT_MS, Math.ceil(maxTokens / 50) * 1000);
+  }
+  return CHAT_TIMEOUT_MS;
+}
+
+// 空闲断流：任何一帧都算心跳；开思考模型会持续吐 reasoning delta，
+// 真卡住时不会再有字节，没必要等到整体时限。
+function chatIdleTimeoutMs(options = {}) {
+  if (Number.isSafeInteger(options.idleTimeoutMs) && options.idleTimeoutMs >= 0) return options.idleTimeoutMs;
+  return SSE_IDLE_TIMEOUT_MS;
+}
+
 async function chatCompletions(cfg, messages, options = {}) {
   if (!cfg.key) return { ok: false, error: ErrorCode.NO_KEY };
 
@@ -337,10 +435,25 @@ async function chatCompletions(cfg, messages, options = {}) {
     return promptProtectedOverflow();
   }
 
-  const timeoutMs = options.timeoutMs || (options.mode === 'route' ? ROUTE_TIMEOUT_MS : CHAT_TIMEOUT_MS);
+  // S3F2 复查：Muse 12-05 00:20 的放宽方向对（S3F 把开思考上限提到 32768 后，60 秒整体计时必然 TIMEOUT），
+  // 但只有整体计时会把「卡住的流」也一起等满 11 分钟，所以补一层空闲断流：
+  // 总时限按输出上限放宽（每 50 token 1 秒，最少 60 秒），另外连续 SSE_IDLE_TIMEOUT_MS 收不到任何字节就中止。
+  const timeoutMs = chatRequestTimeoutMs(options);
+  const idleTimeoutMs = chatIdleTimeoutMs(options);
 
   const controller = new AbortController();
+  let idleAborted = false;
+  let idleTimer = null;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const refreshIdle = () => {
+    if (!(idleTimeoutMs > 0)) return;
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      idleAborted = true;
+      controller.abort();
+    }, idleTimeoutMs);
+  };
+  refreshIdle();
   if (options.signal) {
     if (options.signal.aborted) {
       clearTimeout(timer);
@@ -370,6 +483,8 @@ async function chatCompletions(cfg, messages, options = {}) {
         resetAtMs: out && typeof out.resetAtMs === 'number' ? out.resetAtMs : null,
         startedAt,
       });
+      // 成功的调用（含没有 usage 帧的兼容端点）都记一次账：次数准，token 有则累加。
+      if (out && out.ok) recordUsageToLedger(cfg.providerId, out.usage);
     }
     return out;
   };
@@ -378,10 +493,14 @@ async function chatCompletions(cfg, messages, options = {}) {
     if (cfg.providerId) {
       startedAt = notifyInferenceStart({ providerId: cfg.providerId, channel: cfg.channel || null });
     }
-    const res = await fetch(cfg.url, {
+    const fetchImpl = typeof options.fetchFn === 'function'
+      ? options.fetchFn
+      : (typeof cfg.fetchFn === 'function' ? cfg.fetchFn : fetch);
+    const res = await fetchImpl(cfg.url, {
       method: 'POST',
       headers,
       body: payload,
+      ...(cfg.redirect ? { redirect: cfg.redirect } : {}),
       signal: controller.signal,
     });
 
@@ -411,11 +530,14 @@ async function chatCompletions(cfg, messages, options = {}) {
       return recordEnd({ ok: false, error: ErrorCode.BAD_RESPONSE, detail: '响应不是 SSE 流' });
     }
 
-    const acc = makeChatAccumulator(options.onDelta);
+    const acc = makeChatAccumulator(options.onDelta, options.onReasoning);
     let corruptJson = false;
     let streamError = null;
     let sawDone = false;
     let sawFinish = false;
+    let finishReason = null;
+    let observedModel = null;
+    let usage = null;
 
     const sse = createSSEDecoder((ev) => {
       const data = ev.data;
@@ -442,13 +564,47 @@ async function chatCompletions(cfg, messages, options = {}) {
         streamError = normalizeHttpError(errCodeStatus, json);
         return;
       }
+      if (json && typeof json.model === 'string' && json.model.trim()) {
+        observedModel = json.model.trim();
+      }
+      if (json && json.usage && typeof json.usage === 'object') {
+        const inp = Number(json.usage.prompt_tokens ?? json.usage.input_tokens);
+        const outTok = Number(json.usage.completion_tokens ?? json.usage.output_tokens);
+        const tot = Number(json.usage.total_tokens);
+        if (Number.isFinite(inp) || Number.isFinite(outTok) || Number.isFinite(tot)) {
+          // W1 ⑤：把厂商返回的缓存命中量留下来（DeepSeek prompt_cache_hit_tokens、OpenAI 系 cached_tokens），
+          // 只读不猜：没返回就是 0，绝不按比例假算命中率。
+          const cacheHitRaw = json.usage.prompt_cache_hit_tokens
+            ?? json.usage.cache_read_input_tokens
+            ?? (json.usage.prompt_tokens_details && json.usage.prompt_tokens_details.cached_tokens)
+            ?? json.usage.cached_tokens;
+          const cacheHit = Number(cacheHitRaw);
+          const cacheMissRaw = json.usage.prompt_cache_miss_tokens ?? json.usage.cache_creation_input_tokens;
+          const cacheMiss = Number(cacheMissRaw);
+          usage = {
+            inputTokens: Number.isFinite(inp) ? inp : 0,
+            outputTokens: Number.isFinite(outTok) ? outTok : 0,
+            totalTokens: Number.isFinite(tot) ? tot : ((Number.isFinite(inp) ? inp : 0) + (Number.isFinite(outTok) ? outTok : 0)),
+            cacheHitTokens: Number.isFinite(cacheHit) && cacheHit > 0 ? cacheHit : 0,
+            cacheMissTokens: Number.isFinite(cacheMiss) && cacheMiss > 0 ? cacheMiss : 0,
+            cacheReported: Number.isFinite(cacheHit) && cacheHit >= 0,
+          };
+        }
+      }
       const choice = json.choices?.[0];
-      if (choice?.finish_reason) sawFinish = true;
+      if (choice?.finish_reason) {
+        sawFinish = true;
+        // S3F：finish_reason 要留下来。开思考的模型把 max_tokens 花在思考上时正文为空、
+        // finish_reason='length'，上层要凭这个值区分「截断」与「真没写」（DeepSeek 文档：
+        // length 表示生成被 max_tokens 截断；json_object 模式下非 JSON 内容会被替换成空格）。
+        finishReason = String(choice.finish_reason);
+      }
       if (choice?.delta) acc.push(choice.delta);
       // 空 choices、用量帧、纯角色帧没有 delta，不产生正文（§6）
     });
 
     for await (const chunk of res.body) {
+      refreshIdle();
       sse.push(chunk);
     }
     sse.end();
@@ -463,21 +619,202 @@ async function chatCompletions(cfg, messages, options = {}) {
       return recordEnd({ ok: false, error: ErrorCode.BAD_RESPONSE, detail: '流缺少终止信号' });
     }
 
-    const out = { ok: true, message };
+    const out = { ok: true, message, usageReported: Boolean(usage) };
+    if (finishReason) out.finishReason = finishReason;
     if (meta) out.meta = meta;
+    if (observedModel) out.observedModel = observedModel;
+    if (usage) out.usage = usage;
     return recordEnd(out);
   } catch (err) {
+    if (idleAborted) {
+      return recordEnd({
+        ok: false,
+        error: ErrorCode.TIMEOUT,
+        detail: `流式响应 ${Math.round(idleTimeoutMs / 1000)} 秒没有新数据，已中止并释放等待。`,
+      });
+    }
     if (controller.signal.aborted) {
       return recordEnd({ ok: false, error: options.signal?.aborted ? ErrorCode.CANCELLED : ErrorCode.TIMEOUT });
     }
     return recordEnd({ ok: false, error: ErrorCode.NETWORK, detail: sanitizeErrorDetail(String((err && err.message) || err)) });
   } finally {
     clearTimeout(timer);
+    if (idleTimer) clearTimeout(idleTimer);
   }
+}
+
+// 将用户填写的 OpenAI 兼容基础地址（如 https://api.minimaxi.com/v1）自动补全为 /chat/completions。
+// 若地址已以 /chat/completions 结尾则原样保留。
+function deriveChatCompletionsUrl(rawUrl) {
+  const s = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+  if (!s) return '';
+  try {
+    const parsed = new URL(s);
+    if (/\/chat\/completions\/?$/i.test(parsed.pathname)) {
+      return parsed.href;
+    }
+    parsed.pathname = parsed.pathname.replace(/\/+$/, '') + '/chat/completions';
+    return parsed.href;
+  } catch (_) {
+    return s;
+  }
+}
+
+// 统一回灌 assistant 完整消息：保留 tool_calls、reasoning_content，以及厂商扩展字段（如 reasoning_details、callMeta）。
+// MiniMax-M4 / MiniMax-M3.1-Flash / Kimi / DeepSeek 等思考模型多轮工具调用必须带回完整思考内容，否则会丢思考链或报 400。
+function replayAssistantMessage(message, meta) {
+  if (!message || typeof message !== 'object') return message;
+  const out = { ...message };
+  if (Array.isArray(message.tool_calls)) {
+    const callMeta = meta && Array.isArray(meta.callMeta) ? meta.callMeta : null;
+    const callFnMeta = meta && Array.isArray(meta.callFnMeta) ? meta.callFnMeta : null;
+    out.tool_calls = message.tool_calls.map((tc, i) => {
+      const nextTc = {
+        ...tc,
+        ...(callMeta && callMeta[i] ? callMeta[i] : {}),
+      };
+      if (tc && tc.function && typeof tc.function === 'object') {
+        nextTc.function = {
+          ...tc.function,
+          ...(callFnMeta && callFnMeta[i] ? callFnMeta[i] : {}),
+        };
+      }
+      return nextTc;
+    });
+  }
+  if (meta && typeof meta.reasoning === 'string' && meta.reasoning) {
+    out.reasoning_content = meta.reasoning;
+  }
+  if (meta && meta.extra && typeof meta.extra === 'object') {
+    for (const [k, v] of Object.entries(meta.extra)) {
+      if (k === 'role' || k === 'content' || k === 'tool_calls' || k === 'reasoning_content') continue;
+      if (v !== undefined && v !== null) {
+        out[k] = Array.isArray(v) ? v.map((item) => (item && typeof item === 'object' ? { ...item } : item)) : v;
+      }
+    }
+  }
+  return out;
+}
+
+// 自定义 OpenAI 兼容 provider 工厂：贴 key + baseUrl + model 就能通过统一接口参与工具调用。
+// 不读 .env 兜底；key 仅取显式配置或进程环境变量，严禁外泄。
+function createOpenAICompatibleProvider(spec = {}) {
+  const id = typeof spec.id === 'string' && spec.id.trim() ? spec.id.trim() : 'custom-openai';
+  const label = typeof spec.label === 'string' && spec.label.trim() ? spec.label.trim() : id;
+  const keyEnv = typeof spec.keyEnv === 'string' && spec.keyEnv.trim() ? spec.keyEnv.trim() : null;
+  const modelEnv = typeof spec.modelEnv === 'string' && spec.modelEnv.trim() ? spec.modelEnv.trim() : null;
+  const baseUrlEnv = typeof spec.baseUrlEnv === 'string' && spec.baseUrlEnv.trim() ? spec.baseUrlEnv.trim() : null;
+  const defaultUrl = typeof spec.baseUrl === 'string' ? spec.baseUrl.trim() : '';
+  const defaultModel = typeof spec.model === 'string' ? spec.model.trim() : '';
+  const family = typeof spec.family === 'string' && spec.family.trim() ? spec.family.trim().toLowerCase() : id;
+  const supportsToolCalls = spec.supportsToolCalls !== false;
+  const staticKey = typeof spec.apiKey === 'string' ? spec.apiKey.trim() : '';
+  const extraHeaders = spec.headers && typeof spec.headers === 'object' ? { ...spec.headers } : undefined;
+  const auth = typeof spec.auth === 'function' ? spec.auth : undefined;
+  const buildBody = typeof spec.buildBody === 'function' ? spec.buildBody : undefined;
+  const fetchFn = typeof spec.fetchFn === 'function' ? spec.fetchFn : undefined;
+  const minCallIntervalMs = Number.isFinite(spec.minCallIntervalMs) && spec.minCallIntervalMs > 0
+    ? Math.floor(spec.minCallIntervalMs)
+    : 0;
+  const contextWindow = Number.isFinite(spec.contextWindow) && spec.contextWindow > 0
+    ? Math.floor(spec.contextWindow)
+    : null;
+  const modelContextWindows = spec.modelContextWindows && typeof spec.modelContextWindows === 'object'
+    ? Object.freeze({ ...spec.modelContextWindows })
+    : null;
+
+  function getProjectConfig(hostConfig = null) {
+    const cfg = hostConfig && typeof hostConfig === 'object' ? hostConfig : {};
+    const rawKey = typeof cfg.apiKey === 'string' && cfg.apiKey.trim()
+      ? cfg.apiKey.trim()
+      : (staticKey || (keyEnv && typeof process.env[keyEnv] === 'string' ? process.env[keyEnv].trim() : ''));
+    const rawUrl = typeof cfg.baseUrl === 'string' && cfg.baseUrl.trim()
+      ? cfg.baseUrl.trim()
+      : ((baseUrlEnv && typeof process.env[baseUrlEnv] === 'string' && process.env[baseUrlEnv].trim()) || defaultUrl);
+    const rawModel = typeof cfg.model === 'string' && cfg.model.trim()
+      ? cfg.model.trim()
+      : ((modelEnv && typeof process.env[modelEnv] === 'string' && process.env[modelEnv].trim()) || defaultModel);
+    return { key: rawKey, url: rawUrl, model: rawModel };
+  }
+
+  function getProjectAvailability(hostConfig = null) {
+    const { key, url } = getProjectConfig(hostConfig);
+    return { authKind: 'apiKey', available: Boolean(key && url) };
+  }
+
+  async function projectChat(messages, options = {}) {
+    if (options.signal && options.signal.aborted) {
+      return { ok: false, error: ErrorCode.CANCELLED };
+    }
+    if (!supportsToolCalls && Array.isArray(options.tools) && options.tools.length > 0) {
+      return {
+        ok: false,
+        error: ErrorCode.TOOLS_UNSUPPORTED,
+        detail: `${label} 不支持工具调用，不能当写手。`,
+      };
+    }
+    const { key, url, model } = getProjectConfig(options.hostConfig);
+    if (!key) return { ok: false, error: ErrorCode.NO_KEY };
+    if (!url) return { ok: false, error: ErrorCode.NETWORK, detail: `${label} 缺少接口地址（baseUrl）。` };
+    return chatCompletions(
+      {
+        providerId: id,
+        channel: id,
+        url: deriveChatCompletionsUrl(url),
+        key,
+        model,
+        headers: extraHeaders,
+        auth,
+        buildBody,
+        fetchFn,
+        redirect: 'error',
+      },
+      messages,
+      options
+    );
+  }
+
+  function replayAssistant(message, meta) {
+    if (typeof spec.replayAssistant === 'function') return spec.replayAssistant(message, meta);
+    return replayAssistantMessage(message, meta);
+  }
+
+  const vendorVerified = spec.vendorVerified === true;
+  const badgeLabel = typeof spec.badgeLabel === 'string' && spec.badgeLabel.trim()
+    ? spec.badgeLabel.trim()
+    : (vendorVerified ? '官方域名已核实' : '自定义（厂商未核实）');
+  const countsAsCrossVendor = spec.countsAsCrossVendor === true && vendorVerified;
+
+  return {
+    id,
+    label,
+    family,
+    keyEnv,
+    modelEnv,
+    DEFAULT_URL: defaultUrl,
+    DEFAULT_MODEL: defaultModel,
+    supportsToolCalls,
+    minCallIntervalMs,
+    ...(contextWindow ? { contextWindow } : {}),
+    ...(modelContextWindows ? { MODEL_CONTEXT_WINDOWS: modelContextWindows } : {}),
+    customOpenAICompatible: true,
+    vendorVerified,
+    badgeLabel,
+    countsAsCrossVendor,
+    getApiKey: () => getProjectConfig().key,
+    getProjectConfig,
+    getProjectAvailability,
+    projectChat,
+    chat: projectChat,
+    replayAssistant,
+  };
 }
 
 module.exports = {
   chatCompletions,
+  deriveChatCompletionsUrl,
+  replayAssistantMessage,
+  createOpenAICompatibleProvider,
   measureChatRequestBytes,
   promptProtectedOverflow,
   makeChatAccumulator,
@@ -488,7 +825,14 @@ module.exports = {
   getQuotaObserver,
   notifyInferenceStart,
   notifyInferenceEnd,
+  setUsageRecorder,
+  flushUsageRecords,
+  usageRecordingEnabled,
+  recordUsageToLedger,
   ErrorCode,
   ROUTE_TIMEOUT_MS,
   CHAT_TIMEOUT_MS,
+  SSE_IDLE_TIMEOUT_MS,
+  chatRequestTimeoutMs,
+  chatIdleTimeoutMs,
 };

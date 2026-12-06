@@ -1,0 +1,30 @@
+{
+  "at": "2026-12-03T06:30:25.835Z",
+  "provider": "stub",
+  "model": "stub-writer",
+  "passed": 1,
+  "total": 1,
+  "tokens": 9840,
+  "spendYuan": 0,
+  "turns": 2,
+  "toolCalls": 1,
+  "compactions": 0,
+  "rows": [
+    {
+      "id": "t01-slugify",
+      "kind": "add-feature",
+      "pass": true,
+      "detail": "ok",
+      "loopOk": false,
+      "code": "ECHO_UNVERIFIED",
+      "loopDetail": "Stub 写手（自证用） 实报模型 stub-writer 的厂商未核实（uncertain），拒绝交付。",
+      "turns": 2,
+      "toolCalls": 1,
+      "tokens": 9840,
+      "spendYuan": 0,
+      "compactions": 0,
+      "durationMs": 222,
+      "workspace": "/var/folders/rr/2qpzttyx1wx40qq10f3kf_1w0000gn/T/writer-exam-gte6jH/t01-slugify"
+    }
+  ]
+}

@@ -19,6 +19,16 @@ const KEY_ENV = 'OPENAI_API_KEY'; // 仅 API 模式用
 const MODEL_ENV = 'OPENAI_MODEL'; // 仅 API 模式用
 const DEFAULT_URL = 'https://api.openai.com/v1/chat/completions';
 const DEFAULT_MODEL = 'gpt-5-mini';
+// 模型上下文窗口（token），取自 OpenAI 官方文档与 docs/api-check.md
+const MODEL_CONTEXT_WINDOWS = Object.freeze({
+  'gpt-5-mini': 400000,
+  'gpt-5.2': 400000,
+  'gpt-5.4': 400000,
+  'gpt-5.4-mini': 400000,
+  'gpt-5.5': 400000,
+  'gpt-5.6-sol': 400000,
+  'gpt-6-astra': 400000,
+});
 
 // CLI 模式：GPT 不能调用本地工具，也不回灌历史的 tool 调用（§CLI）。
 const SUPPORTS_TOOL_CALLS = false;
@@ -733,6 +743,8 @@ module.exports = {
   label: LABEL,
   keyEnv: KEY_ENV,
   modelEnv: MODEL_ENV,
+  DEFAULT_MODEL,
+  MODEL_CONTEXT_WINDOWS,
   supportsToolCalls: SUPPORTS_TOOL_CALLS,
   chat,
   getApiKey,

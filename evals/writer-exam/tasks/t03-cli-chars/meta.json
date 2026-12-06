@@ -1,0 +1,10 @@
+{
+  "id": "t03-cli-chars",
+  "kind": "add-feature",
+  "brief": "bin/count.js 现在只统计行数并打印 `lines: N`。请加一个 --chars 开关：带 --chars 时改为打印 `chars: N`，N 是文件内容的字符数（含换行符）；不带时行为不变。参数顺序固定为 文件在前、开关在后。",
+  "testCommand": "printf 'a\\nbb\\n' > /tmp/x.txt && node bin/count.js /tmp/x.txt && node bin/count.js /tmp/x.txt --chars",
+  "maxTurns": 8,
+  "maxToolCalls": 10,
+  "maxTotalTokens": 80000,
+  "budgetNote": "轮数下限 2026-12-04 统一提到 8（原 5 轮贴地，末轮常是工具调用被截停）；工具与 token 上限不变，8 轮是兜底不是配额。"
+}

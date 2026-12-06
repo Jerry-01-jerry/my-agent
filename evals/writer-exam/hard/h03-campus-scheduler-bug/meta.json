@@ -1,0 +1,12 @@
+{
+  "id": "h03-campus-scheduler-bug",
+  "kind": "deep-bug-hunt",
+  "category": "medium-project-bug",
+  "brief": "这个排课系统把单周课和双周课排在同一间教室时会误报教室冲突，而且遇到逗号拼起来的多段周次还漏判冲突，帮我找出来修好，别影响别的功能。",
+  "testCommand": "node test/run-tests.js",
+  "minSteps": 10,
+  "budgetNote": "36 文件项目：搜索定位报错点→顺链路追到 week-expr.js→修复→验证，给 24 轮 / 28 工具 / 340k token。",
+  "maxTurns": 24,
+  "maxToolCalls": 28,
+  "maxTotalTokens": 340000
+}

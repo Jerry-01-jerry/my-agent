@@ -1,0 +1,10 @@
+{
+  "id": "t06-range-bug",
+  "kind": "fix-bug",
+  "brief": "lib/parse.js 的 parseRange 少输出最后一格：parseRange('1-3') 返回 [1,2]，应该返回 [1,2,3]；parseRange('5-5') 返回 []，应该返回 [5]。请修掉，保持格式非法时抛错的行为。",
+  "testCommand": "node -e \"console.log(require('./lib/parse').parseRange('1-3'))\"",
+  "maxTurns": 8,
+  "maxToolCalls": 8,
+  "maxTotalTokens": 60000,
+  "budgetNote": "轮数下限 2026-12-04 统一提到 8（原 4 轮贴地，末轮常是工具调用被截停）；工具与 token 上限不变，8 轮是兜底不是配额。"
+}

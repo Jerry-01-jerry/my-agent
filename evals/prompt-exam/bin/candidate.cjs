@@ -6,11 +6,21 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
+const { createSSEDecoder } = require('../../../providers/sse');
 
+const apiSeats = require('./api-seats.cjs');
 const EXAM_ROOT = path.resolve(__dirname, '..');
 const DEFAULT_CANDIDATES_PATH = path.join(EXAM_ROOT, 'candidates.json');
+const REQUESTED_MODEL_NOTE = '模型：请求值、未经回显';
+const DEEPSEEK_API_URL = 'https://api.deepseek.com/chat/completions';
+// DeepSeek official /chat/completions wire ID for DeepSeek-V4.1-Flash is `deepseek-flash`
+// (see providers/deepseek.js DEFAULT_MODEL and docs/api-check.md).
+const DEEPSEEK_WIRE_MODEL_MAP = Object.freeze({
+  'deepseek-v4.1-flash': 'deepseek-flash',
+});
+const EXAM_ENV_MARKER = '\n\n【考场环境】仅依据本题材料作答。不调用工具、不联网、不访问文件。\n\n';
 
-const ALLOWED_ADAPTERS = Object.freeze(new Set(['codex', 'dsh']));
+const ALLOWED_ADAPTERS = Object.freeze(new Set(['codex', 'dsh', 'api']));
 const FORBIDDEN_LABELS = Object.freeze(new Set(['kimi-code', 'kimi', 'auto']));
 const FORBIDDEN_MODEL_VALUES = Object.freeze(
   new Set(['auto', 'fusion', 'default', 'unknown', 'uncertain', 'any', ''])
@@ -80,7 +90,7 @@ function validateCandidateEntry(entry) {
   }
 
   const cliPath = typeof entry.cliPath === 'string' ? entry.cliPath : '';
-  if (!cliPath || CONTROL_CHAR_RE.test(cliPath) || !path.isAbsolute(cliPath)) {
+  if (adapter !== 'api' && (!cliPath || CONTROL_CHAR_RE.test(cliPath) || !path.isAbsolute(cliPath))) {
     throw makeError('INVALID_CLI_PATH', `cliPath for ${label} must be an absolute path without control chars.`);
   }
 
@@ -185,6 +195,450 @@ function resolveCandidateByLabel(label, candidatesPath = DEFAULT_CANDIDATES_PATH
   return candidate;
 }
 
+function isPinnedOpenAICodex(candidate, candidatesPath = DEFAULT_CANDIDATES_PATH) {
+  return path.resolve(candidatesPath) === DEFAULT_CANDIDATES_PATH &&
+    candidate.label === 'codex' && candidate.adapter === 'codex' && candidate.vendor === 'openai';
+}
+
+function isPinnedDeepSeekLeader(candidate, candidatesPath = DEFAULT_CANDIDATES_PATH) {
+  return path.resolve(candidatesPath) === DEFAULT_CANDIDATES_PATH &&
+    candidate.label === 'dsh' && candidate.vendor === 'deepseek';
+}
+
+function resolveDeepSeekWireModel(registeredModel) {
+  const key = typeof registeredModel === 'string' ? registeredModel.trim().toLowerCase() : '';
+  return DEEPSEEK_WIRE_MODEL_MAP[key] || registeredModel;
+}
+
+function buildDeepSeekLeaderMessages(promptStr) {
+  const idx = promptStr.indexOf(EXAM_ENV_MARKER);
+  if (idx >= 0) {
+    const skillContent = promptStr.slice(0, idx);
+    const caseWire = promptStr.slice(idx + EXAM_ENV_MARKER.length);
+    return [
+      {
+        role: 'system',
+        content: [
+          '你是多 AI 团队的项目技术负责人。你必须严格遵守下方 Skill 规则与 JSON 输出格式。',
+          '【负责人 Skill（实时热读）】',
+          skillContent,
+          '',
+          '【考场环境】仅依据本题材料作答。不调用工具、不联网、不访问文件。',
+        ].join('\n'),
+      },
+      { role: 'user', content: caseWire },
+    ];
+  }
+  return [
+    {
+      role: 'system',
+      content: '你是多 AI 团队的项目技术负责人。你必须严格遵守下方 Skill 规则与 JSON 输出格式。\n【考场环境】仅依据本题材料作答。不调用工具、不联网、不访问文件。',
+    },
+    { role: 'user', content: promptStr },
+  ];
+}
+
+function buildDeepSeekLeaderRequestBody(candidate, promptStr) {
+  // Matches product leader call in project/run.js + providers/deepseek.js (mode: 'chat', leaderMode: true).
+  return {
+    model: resolveDeepSeekWireModel(candidate.model),
+    messages: buildDeepSeekLeaderMessages(promptStr),
+    stream: true,
+    thinking: { type: 'enabled' },
+  };
+}
+
+function sanitizeApiErrorDetail(raw) {
+  if (typeof raw !== 'string') return '';
+  let s = raw.trim();
+  if (!s) return '';
+  s = s.replace(/(https?:\/\/[^\s"'<>)\]}?#]+)[?#][^\s"'<>)\]}]*/gi, '$1');
+  s = s.replace(/(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '$1 [REDACTED]');
+  s = s.replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, '[REDACTED]');
+  s = s.replace(/\s+/g, ' ').trim();
+  return s.length > 240 ? `${s.slice(0, 239)}…` : s;
+}
+
+function classifyHttpStatus(status, rawText) {
+  if (status === 401 || status === 403) return 'AUTH';
+  if (status === 402) return 'QUOTA';
+  if (status === 429) {
+    if (/quota|exceeded|billing|insufficient|balance|credit|额度|余额|欠费/i.test(rawText)) return 'QUOTA';
+    return 'RATE_LIMIT';
+  }
+  if (status === 503) return 'OVERLOADED';
+  if (/quota|billing|insufficient|balance|credit|额度|余额|欠费/i.test(rawText)) return 'QUOTA';
+  return 'HTTP';
+}
+
+function parseDeepSeekApiUsage(rawUsage) {
+  if (!rawUsage || typeof rawUsage !== 'object') return null;
+  const inputTokens =
+    typeof rawUsage.prompt_tokens === 'number'
+      ? rawUsage.prompt_tokens
+      : typeof rawUsage.input_tokens === 'number'
+        ? rawUsage.input_tokens
+        : typeof rawUsage.inputTokens === 'number'
+          ? rawUsage.inputTokens
+          : null;
+  const outputTokens =
+    typeof rawUsage.completion_tokens === 'number'
+      ? rawUsage.completion_tokens
+      : typeof rawUsage.output_tokens === 'number'
+        ? rawUsage.output_tokens
+        : typeof rawUsage.outputTokens === 'number'
+          ? rawUsage.outputTokens
+          : null;
+  const cachedInputTokens =
+    typeof rawUsage.prompt_cache_hit_tokens === 'number'
+      ? rawUsage.prompt_cache_hit_tokens
+      : typeof rawUsage.prompt_tokens_details?.cached_tokens === 'number'
+        ? rawUsage.prompt_tokens_details.cached_tokens
+        : typeof rawUsage.cached_input_tokens === 'number'
+          ? rawUsage.cached_input_tokens
+          : typeof rawUsage.cachedInputTokens === 'number'
+            ? rawUsage.cachedInputTokens
+            : null;
+  if (inputTokens === null && outputTokens === null && cachedInputTokens === null) return null;
+  return { inputTokens, outputTokens, cachedInputTokens };
+}
+
+function collectToolCallsFromDelta(toolCallMap, rawCalls) {
+  if (!Array.isArray(rawCalls)) return;
+  for (const tc of rawCalls) {
+    if (!tc || typeof tc !== 'object') continue;
+    const key = typeof tc.index === 'number' ? tc.index : (tc.id || toolCallMap.size);
+    const entry = toolCallMap.get(key) || { type: 'tool_call', name: '' };
+    if (typeof tc.function?.name === 'string') entry.name += tc.function.name;
+    else if (typeof tc.name === 'string' && !entry.name) entry.name = tc.name;
+    toolCallMap.set(key, entry);
+  }
+}
+
+async function readDeepSeekApiResponse(res, maxOutputBytes) {
+  const ctype = String(res.headers?.get?.('content-type') || '').toLowerCase();
+  if (ctype.includes('application/json') && !ctype.includes('text/event-stream')) {
+    const rawText = await res.text();
+    if (Buffer.byteLength(rawText, 'utf8') > maxOutputBytes) {
+      return { outputExceeded: true };
+    }
+    let body;
+    try {
+      body = JSON.parse(rawText);
+    } catch (_) {
+      return { corruptJson: true };
+    }
+    const choice = body?.choices?.[0];
+    const msg = choice?.message;
+    const toolCallMap = new Map();
+    collectToolCallsFromDelta(toolCallMap, msg?.tool_calls);
+    return {
+      outputExceeded: false,
+      corruptJson: false,
+      streamError: null,
+      sawDone: true,
+      sawFinish: Boolean(choice?.finish_reason || msg),
+      eventsCount: 1,
+      reportedModel: pickString(body?.model),
+      finalText: typeof msg?.content === 'string' ? msg.content : '',
+      usage: parseDeepSeekApiUsage(body?.usage),
+      toolCalls: [...toolCallMap.values()].map((tc) => (tc.name ? tc : { type: 'tool_call' })),
+    };
+  }
+
+  if (!ctype.includes('text/event-stream') || !res.body) {
+    try { res.body?.cancel?.(); } catch (_) {}
+    return { nonSse: true };
+  }
+
+  let content = '';
+  let contentBytes = 0;
+  let totalStreamBytes = 0;
+  let outputExceeded = false;
+  let corruptJson = false;
+  let streamError = null;
+  let sawDone = false;
+  let sawFinish = false;
+  let eventsCount = 0;
+  let reportedModel = null;
+  let usage = null;
+  const toolCallMap = new Map();
+
+  const sse = createSSEDecoder((ev) => {
+    const data = ev.data;
+    if (data === '[DONE]') {
+      sawDone = true;
+      return;
+    }
+    let json;
+    try {
+      json = JSON.parse(data);
+    } catch (_) {
+      corruptJson = true;
+      return;
+    }
+    if (!json || typeof json !== 'object') return;
+    eventsCount += 1;
+    if (json.error) {
+      const errStatus =
+        typeof json.error.code === 'number'
+          ? json.error.code
+          : typeof json.error.status === 'number'
+            ? json.error.status
+            : 0;
+      const errMsg = pickString(json.error.message, typeof json.error === 'string' ? json.error : null) || 'DeepSeek stream error';
+      streamError = {
+        code: classifyHttpStatus(errStatus, errMsg),
+        detail: sanitizeApiErrorDetail(errMsg),
+      };
+      return;
+    }
+    const evModel = pickString(json.model);
+    if (evModel) reportedModel = evModel;
+    if (json.usage && typeof json.usage === 'object') {
+      const u = parseDeepSeekApiUsage(json.usage);
+      if (u) usage = u;
+    }
+    const choice = json.choices?.[0];
+    if (choice?.finish_reason) sawFinish = true;
+    const delta = choice?.delta;
+    if (delta && typeof delta === 'object') {
+      if (typeof delta.content === 'string' && delta.content.length > 0) {
+        contentBytes += Buffer.byteLength(delta.content, 'utf8');
+        if (contentBytes > maxOutputBytes) {
+          outputExceeded = true;
+          return;
+        }
+        content += delta.content;
+      }
+      collectToolCallsFromDelta(toolCallMap, delta.tool_calls);
+    }
+  });
+
+  // Cap raw SSE bytes at 8x maxOutputBytes so runaway reasoning/noise streams cannot OOM.
+  const maxRawStreamBytes = maxOutputBytes * 8;
+  for await (const chunk of res.body) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    totalStreamBytes += buf.length;
+    if (totalStreamBytes > maxRawStreamBytes) {
+      outputExceeded = true;
+      try { res.body?.cancel?.(); } catch (_) {}
+      break;
+    }
+    sse.push(buf);
+    if (outputExceeded) {
+      try { res.body?.cancel?.(); } catch (_) {}
+      break;
+    }
+  }
+  if (!outputExceeded) sse.end();
+
+  return {
+    outputExceeded,
+    corruptJson,
+    streamError,
+    nonSse: false,
+    sawDone,
+    sawFinish,
+    eventsCount,
+    reportedModel,
+    finalText: content,
+    usage,
+    toolCalls: [...toolCallMap.values()].map((tc) => (tc.name ? tc : { type: 'tool_call' })),
+  };
+}
+
+async function runDeepSeekLeaderApiInvocation({
+  candidate,
+  promptStr,
+  promptBuf,
+  caseId,
+  repeatIndex,
+  sidecarDir,
+  effectiveTimeoutMs,
+  startedAt,
+  fetchFn = globalThis.fetch,
+  endpointUrl = null,
+}) {
+  const seat = candidate.adapter === 'api' ? apiSeats.seats.get(candidate.label) : null;
+  const keyEnv = seat?.keyEnv || 'DEEPSEEK_API_KEY';
+  const apiKey = process.env[keyEnv]?.trim();
+  const url = seat?.url || endpointUrl || DEEPSEEK_API_URL;
+  const wireModel = seat ? candidate.model : resolveDeepSeekWireModel(candidate.model);
+
+  let ok = false;
+  let errorCode = null;
+  let errorDetail = '';
+  let modelEchoMatched = false;
+  let modelIdentitySource = null;
+  let vendorIdentitySource = null;
+  let scoreEligible = false;
+  let actualModel = null;
+  let actualVendor = null;
+  let reportedModel = null;
+  let finalText = '';
+  let usage = null;
+  let eventsCount = 0;
+  let toolCalls = [];
+  let httpStatus = null;
+
+  if (!apiKey) {
+    errorCode = 'AUTH';
+    errorDetail = 'Missing ' + keyEnv + ' environment variable (exam runner never reads .env).';
+  } else if (typeof fetchFn !== 'function') {
+    errorCode = 'NETWORK';
+    errorDetail = 'No fetch implementation available for DeepSeek API.';
+  } else {
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, effectiveTimeoutMs);
+
+    try {
+      const payload = JSON.stringify(seat ? { model: wireModel, messages: buildDeepSeekLeaderMessages(promptStr), stream: true, ...seat.body } : buildDeepSeekLeaderRequestBody(candidate, promptStr));
+      const res = await fetchFn(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: payload,
+        redirect: 'error',
+        signal: controller.signal,
+      });
+      httpStatus = typeof res?.status === 'number' ? res.status : null;
+
+      if (!res || !res.ok) {
+        const rawErr = res && typeof res.text === 'function' ? await res.text().catch(() => '') : '';
+        let msg = rawErr;
+        if (rawErr && !rawErr.trim().startsWith('<')) {
+          try {
+            const parsedErr = JSON.parse(rawErr);
+            msg = pickString(parsedErr?.error?.message, parsedErr?.message, parsedErr?.error?.code) || rawErr;
+          } catch (_) {}
+        }
+        errorCode = classifyHttpStatus(httpStatus || 0, String(msg || ''));
+        errorDetail = `${candidate.vendor} API HTTP ${httpStatus ?? 'error'}${msg ? `: ${sanitizeApiErrorDetail(String(msg))}` : ''}`;
+      } else {
+        const parsed = await readDeepSeekApiResponse(res, candidate.maxOutputBytes);
+        eventsCount = parsed.eventsCount || 0;
+        usage = parsed.usage || null;
+        toolCalls = Array.isArray(parsed.toolCalls) ? parsed.toolCalls : [];
+        reportedModel = parsed.reportedModel || null;
+
+        if (parsed.outputExceeded) {
+          errorCode = 'OUTPUT_LIMIT_EXCEEDED';
+          errorDetail = `Candidate ${candidate.label} exceeded maxOutputBytes (${candidate.maxOutputBytes}).`;
+        } else if (parsed.nonSse) {
+          errorCode = 'BAD_RESPONSE';
+          errorDetail = 'API response was neither SSE nor JSON.';
+        } else if (parsed.streamError) {
+          errorCode = parsed.streamError.code;
+          errorDetail = parsed.streamError.detail;
+        } else if (parsed.corruptJson) {
+          errorCode = 'BAD_RESPONSE';
+          errorDetail = 'API SSE stream contained malformed JSON.';
+        } else if (!parsed.sawDone && !parsed.sawFinish) {
+          errorCode = 'BAD_RESPONSE';
+          errorDetail = 'API stream ended without finish_reason or [DONE].';
+        } else if (typeof parsed.finalText !== 'string' || parsed.finalText.length === 0) {
+          errorCode = 'MISSING_FINAL_ANSWER';
+          errorDetail = 'API completed without final answer text.';
+        } else {
+          finalText = parsed.finalText;
+          // Canonicalize DeepSeek's wire ID (`deepseek-flash`) to registered `deepseek-v4.1-flash`
+          // while preserving exact `reportedModel` in the sidecar for auditability.
+          if (reportedModel) {
+            const lowered = reportedModel.toLowerCase();
+            if (lowered === candidate.model.toLowerCase() || lowered === wireModel.toLowerCase()) {
+              actualModel = candidate.model;
+            } else {
+              actualModel = reportedModel;
+            }
+          }
+          actualVendor = candidate.vendor;
+          const policy = evaluateIdentityAndPolicy(candidate, {
+            actualModel,
+            actualVendor,
+            toolCalls,
+          });
+          modelEchoMatched = policy.modelEchoMatched;
+          modelIdentitySource = actualModel ? 'api-response' : null;
+          vendorIdentitySource = 'api-endpoint';
+          scoreEligible = policy.scoreEligible;
+          errorCode = policy.errorCode;
+          errorDetail = policy.errorDetail;
+          ok = policy.scoreEligible;
+        }
+      }
+    } catch (err) {
+      if (timedOut || controller.signal.aborted) {
+        errorCode = 'TIMEOUT';
+        errorDetail = `Candidate ${candidate.label} timed out after ${effectiveTimeoutMs}ms.`;
+      } else {
+        errorCode = 'NETWORK';
+        errorDetail = sanitizeApiErrorDetail(err?.message || String(err));
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  const rawAnswer = typeof finalText === 'string' ? finalText : '';
+  const rawAnswerBuf = Buffer.from(rawAnswer, 'utf8');
+  const record = {
+    candidateLabel: candidate.label,
+    caseId,
+    repeatIndex,
+    transport: candidate.vendor + '-chat-api',
+    registeredModel: candidate.model,
+    registeredVendor: candidate.vendor,
+    registeredTier: candidate.tier,
+    requestedWireModel: wireModel,
+    reportedModel,
+    actualModel,
+    actualVendor,
+    modelEchoMatched,
+    modelIdentitySource,
+    vendorIdentitySource,
+    modelNote: null,
+    scoreEligible,
+    ok,
+    errorCode,
+    errorDetail,
+    exitCode: ok ? 0 : (httpStatus || 1),
+    signal: null,
+    durationMs: Date.now() - startedAt,
+    promptBytes: promptBuf.length,
+    promptSha256: sha256Hex(promptBuf),
+    rawAnswer,
+    rawAnswerBytes: rawAnswerBuf.length,
+    rawAnswerSha256: sha256Hex(rawAnswerBuf),
+    trimmedDiffers: rawAnswer !== rawAnswer.trim(),
+    toolCalls,
+    toolCallsCount: toolCalls.length,
+    usage,
+    eventsCount,
+    isolatedCwd: null,
+    timestamp: new Date().toISOString(),
+  };
+
+  const sidecarPath = writeSidecarRecord(sidecarDir, record);
+  return {
+    ...record,
+    finalText: ok ? rawAnswer : '',
+    sidecarPath,
+  };
+}
+
+function hasRequestedCodexModel(candidate, record, candidatesPath) {
+  return isPinnedOpenAICodex(candidate, candidatesPath) && record.actualModel === null &&
+    record.modelEchoMatched === false && record.modelIdentitySource === 'request-value';
+}
+
 function writeDshReadOnlyPatch(isolatedCwd) {
   const patchPath = path.join(isolatedCwd, '.dsh-exam-readonly-patch.yml');
   const lines = ['plugins:', '  disabled:'];
@@ -197,7 +651,7 @@ function writeDshReadOnlyPatch(isolatedCwd) {
 
 // Fixed CLI argv per adapter. Test variables and prompt text NEVER participate in
 // constructing the executable name or CLI options.
-function buildCandidateArgv(candidate, { isolatedCwd, patchPath = null } = {}) {
+function buildCandidateArgv(candidate, { isolatedCwd, patchPath = null, useCodexKeyring = false } = {}) {
   if (!isolatedCwd || !path.isAbsolute(isolatedCwd) || CONTROL_CHAR_RE.test(isolatedCwd)) {
     throw makeError('INVALID_ISOLATED_CWD', 'isolatedCwd must be a valid absolute path.');
   }
@@ -224,8 +678,17 @@ function buildCandidateArgv(candidate, { isolatedCwd, patchPath = null } = {}) {
       'multi_agent',
       '--disable',
       'view_image',
+      '--disable',
+      'shell_tool',
+      '--disable',
+      'unified_exec',
+      '--disable',
+      'shell_snapshot',
       '-c',
       'web_search="disabled"',
+      '-c',
+      'model_provider="openai"',
+      ...(useCodexKeyring ? ['-c', 'cli_auth_credentials_store="keyring"'] : []),
       '-m',
       candidate.model,
       '-c',
@@ -272,7 +735,7 @@ function buildTrustedPath(cliPath) {
   return dirs.join(path.delimiter);
 }
 
-function buildCandidateEnv({ cliPath, isolatedCwd, extraSafeEnv = {} } = {}) {
+function buildCandidateEnv({ cliPath, isolatedCwd, extraSafeEnv = {}, adapter, codexKeyringHome, codexKeyringUserHome } = {}) {
   const env = {
     PATH: buildTrustedPath(cliPath),
     LANG: process.env.LANG || 'en_US.UTF-8',
@@ -290,6 +753,12 @@ function buildCandidateEnv({ cliPath, isolatedCwd, extraSafeEnv = {} } = {}) {
       env[k] = String(v);
     }
   }
+  if (adapter === 'codex' && codexKeyringHome) {
+    env.CODEX_HOME = codexKeyringHome;
+    // macOS resolves the login Keychain using HOME. Codex still loads auth from CODEX_HOME.
+    if (codexKeyringUserHome) env.HOME = codexKeyringUserHome;
+  }
+  if (adapter === 'dsh' && process.env.DEEPSEEK_API_KEY?.trim()) env.DEEPSEEK_API_KEY = process.env.DEEPSEEK_API_KEY;
   return env;
 }
 
@@ -498,11 +967,11 @@ function parseCandidateJsonl(rawStdout) {
   };
 }
 
-function evaluateIdentityAndPolicy(candidate, parsed) {
+function evaluateIdentityAndPolicy(candidate, parsed, { allowPinnedCodex = false } = {}) {
   const actualModel = typeof parsed.actualModel === 'string' ? parsed.actualModel.trim() : '';
   const actualVendor = typeof parsed.actualVendor === 'string' ? parsed.actualVendor.trim().toLowerCase() : '';
 
-  if (!actualModel) {
+  if (!actualModel && !allowPinnedCodex) {
     return {
       modelEchoMatched: false,
       vendorEchoMatched: !actualVendor || actualVendor === candidate.vendor,
@@ -512,7 +981,7 @@ function evaluateIdentityAndPolicy(candidate, parsed) {
     };
   }
 
-  if (FORBIDDEN_MODEL_VALUES.has(actualModel.toLowerCase())) {
+  if (actualModel && FORBIDDEN_MODEL_VALUES.has(actualModel.toLowerCase())) {
     return {
       modelEchoMatched: false,
       vendorEchoMatched: !actualVendor || actualVendor === candidate.vendor,
@@ -522,7 +991,7 @@ function evaluateIdentityAndPolicy(candidate, parsed) {
     };
   }
 
-  if (actualModel.toLowerCase() !== candidate.model.toLowerCase()) {
+  if (actualModel && actualModel.toLowerCase() !== candidate.model.toLowerCase()) {
     return {
       modelEchoMatched: false,
       vendorEchoMatched: !actualVendor || actualVendor === candidate.vendor,
@@ -534,7 +1003,7 @@ function evaluateIdentityAndPolicy(candidate, parsed) {
 
   if (actualVendor && actualVendor !== candidate.vendor) {
     return {
-      modelEchoMatched: true,
+      modelEchoMatched: Boolean(actualModel),
       vendorEchoMatched: false,
       scoreEligible: false,
       errorCode: 'VENDOR_ECHO_MISMATCH',
@@ -544,7 +1013,7 @@ function evaluateIdentityAndPolicy(candidate, parsed) {
 
   if (Array.isArray(parsed.toolCalls) && parsed.toolCalls.length > 0) {
     return {
-      modelEchoMatched: true,
+      modelEchoMatched: Boolean(actualModel),
       vendorEchoMatched: true,
       scoreEligible: false,
       errorCode: 'TOOLS_INVOKED',
@@ -553,7 +1022,9 @@ function evaluateIdentityAndPolicy(candidate, parsed) {
   }
 
   return {
-    modelEchoMatched: true,
+    modelEchoMatched: Boolean(actualModel),
+    modelIdentitySource: actualModel ? 'cli-output' : 'request-value',
+    vendorIdentitySource: actualVendor ? 'cli-output' : allowPinnedCodex ? 'pinned-provider' : null,
     vendorEchoMatched: true,
     scoreEligible: true,
     errorCode: null,
@@ -576,10 +1047,14 @@ async function runCandidateInvocation({
   candidateLabel,
   prompt,
   caseId = 'unknown',
+  repeatIndex = null,
   candidatesPath = DEFAULT_CANDIDATES_PATH,
   sidecarDir = process.env.PROMPT_EXAM_SIDECAR_DIR || null,
   timeoutMs = null,
   spawnFn = spawn,
+  fetchFn = globalThis.fetch,
+  endpointUrl = null,
+  useDeepSeekApi = null,
   extraSafeEnv = {},
 } = {}) {
   const startedAt = Date.now();
@@ -591,6 +1066,7 @@ async function runCandidateInvocation({
     const rec = {
       candidateLabel: candidate.label,
       caseId,
+      repeatIndex,
       registeredModel: candidate.model,
       registeredVendor: candidate.vendor,
       registeredTier: candidate.tier,
@@ -623,6 +1099,24 @@ async function runCandidateInvocation({
 
   const effectiveTimeoutMs =
     Number.isInteger(timeoutMs) && timeoutMs > 0 ? timeoutMs : candidate.timeoutMs;
+  const apiCandidate = candidate.adapter === 'api';
+  if (apiCandidate && (path.resolve(candidatesPath) !== apiSeats.registryPath || !apiSeats.seats.has(candidateLabel))) {
+    throw makeError('UNREGISTERED_API_SEAT', 'API candidate requires the registered endpoint.');
+  }
+  if (apiCandidate || useDeepSeekApi === true || (useDeepSeekApi !== false && isPinnedDeepSeekLeader(candidate, candidatesPath))) {
+    return runDeepSeekLeaderApiInvocation({
+      candidate,
+      promptStr,
+      promptBuf,
+      caseId,
+      repeatIndex,
+      sidecarDir,
+      effectiveTimeoutMs,
+      startedAt,
+      fetchFn,
+      endpointUrl,
+    });
+  }
   const isolatedCwd = fs.realpathSync(
     fs.mkdtempSync(path.join(os.tmpdir(), `prompt-exam-cand-${candidate.label}-`))
   );
@@ -630,11 +1124,15 @@ async function runCandidateInvocation({
   if (candidate.adapter === 'dsh') {
     patchPath = writeDshReadOnlyPatch(isolatedCwd);
   }
-  const argv = buildCandidateArgv(candidate, { isolatedCwd, patchPath });
+  const codexKeyringHome = candidate.adapter === 'codex' ? process.env.PROMPT_EXAM_CODEX_KEYRING_HOME : null;
+  const argv = buildCandidateArgv(candidate, { isolatedCwd, patchPath, useCodexKeyring: Boolean(codexKeyringHome) });
   const env = buildCandidateEnv({
     cliPath: candidate.cliPath,
     isolatedCwd,
     extraSafeEnv,
+    adapter: candidate.adapter,
+    codexKeyringHome,
+    codexKeyringUserHome: process.env.PROMPT_EXAM_CODEX_KEYRING_USER_HOME,
   });
 
   let child = null;
@@ -752,6 +1250,8 @@ async function runCandidateInvocation({
   let errorCode = null;
   let errorDetail = '';
   let modelEchoMatched = false;
+  let modelIdentitySource = null;
+  let vendorIdentitySource = null;
   let scoreEligible = false;
 
   if (rawRun.spawnError) {
@@ -776,8 +1276,12 @@ async function runCandidateInvocation({
     errorCode = 'MISSING_FINAL_ANSWER';
     errorDetail = 'CLI completed without a final answer text.';
   } else {
-    const policy = evaluateIdentityAndPolicy(candidate, parsed);
+    const policy = evaluateIdentityAndPolicy(candidate, parsed, {
+      allowPinnedCodex: isPinnedOpenAICodex(candidate, candidatesPath),
+    });
     modelEchoMatched = policy.modelEchoMatched;
+    modelIdentitySource = policy.modelIdentitySource ?? null;
+    vendorIdentitySource = policy.vendorIdentitySource ?? null;
     scoreEligible = policy.scoreEligible;
     errorCode = policy.errorCode;
     errorDetail = policy.errorDetail;
@@ -789,12 +1293,16 @@ async function runCandidateInvocation({
   const record = {
     candidateLabel: candidate.label,
     caseId,
+    repeatIndex,
     registeredModel: candidate.model,
     registeredVendor: candidate.vendor,
     registeredTier: candidate.tier,
     actualModel: parsed.actualModel,
     actualVendor: parsed.actualVendor,
     modelEchoMatched,
+    modelIdentitySource,
+    vendorIdentitySource,
+    modelNote: modelIdentitySource === 'request-value' ? REQUESTED_MODEL_NOTE : null,
     scoreEligible,
     ok,
     errorCode,
@@ -824,18 +1332,19 @@ async function runCandidateInvocation({
   };
 }
 
-function extractCaseIdFromContextArg(contextArg) {
-  if (typeof contextArg !== 'string' || !contextArg.trim()) return 'unknown';
+function readPromptfooContext(contextArg) {
+  const metadata = { caseId: 'unknown', repeatIndex: null };
+  if (typeof contextArg !== 'string' || !contextArg.trim()) return metadata;
   try {
     const ctx = JSON.parse(contextArg);
     if (ctx && ctx.vars && typeof ctx.vars.caseId === 'string' && ctx.vars.caseId.trim()) {
-      return ctx.vars.caseId.trim();
+      metadata.caseId = ctx.vars.caseId.trim();
+    } else if (ctx && ctx.test && typeof ctx.test.description === 'string' && ctx.test.description.trim()) {
+      metadata.caseId = ctx.test.description.trim().slice(0, 48);
     }
-    if (ctx && ctx.test && typeof ctx.test.description === 'string' && ctx.test.description.trim()) {
-      return ctx.test.description.trim().slice(0, 48);
-    }
+    if (Number.isInteger(ctx?.repeatIndex) && ctx.repeatIndex >= 0) metadata.repeatIndex = ctx.repeatIndex;
   } catch (_) {}
-  return 'unknown';
+  return metadata;
 }
 
 function readAllStdin() {
@@ -865,16 +1374,20 @@ async function main() {
     promptText = promptArg;
   }
 
-  const caseId = extractCaseIdFromContextArg(contextArg);
   try {
     const res = await runCandidateInvocation({
       candidateLabel,
       prompt: promptText,
-      caseId,
+      ...readPromptfooContext(contextArg),
       candidatesPath,
     });
     if (!res.ok || !res.scoreEligible) {
-      process.stderr.write(`[${res.errorCode || 'CANDIDATE_FAILED'}] ${res.errorDetail}\n`);
+      if (contextArg && process.env.PROMPT_EXAM_SIDECAR_DIR) {
+        // Promptfoo retries error messages marked as transient. Keep the exact reason in the sidecar.
+        process.stderr.write('[CANDIDATE_FAILED] See the exam sidecar.\n');
+      } else {
+        process.stderr.write(`[${res.errorCode || 'CANDIDATE_FAILED'}] ${res.errorDetail}\n`);
+      }
       process.exit(1);
     }
     process.stdout.write(res.finalText);
@@ -891,6 +1404,10 @@ if (require.main === module) {
 module.exports = {
   EXAM_ROOT,
   DEFAULT_CANDIDATES_PATH,
+  REQUESTED_MODEL_NOTE,
+  DEEPSEEK_API_URL,
+  DEEPSEEK_WIRE_MODEL_MAP,
+  EXAM_ENV_MARKER,
   ALLOWED_ADAPTERS,
   FORBIDDEN_LABELS,
   FORBIDDEN_MODEL_VALUES,
@@ -901,6 +1418,12 @@ module.exports = {
   writeDshReadOnlyPatch,
   buildCandidateArgv,
   buildCandidateEnv,
+  hasRequestedCodexModel,
+  isPinnedOpenAICodex,
+  isPinnedDeepSeekLeader,
+  resolveDeepSeekWireModel,
+  buildDeepSeekLeaderMessages,
+  buildDeepSeekLeaderRequestBody,
   killProcGroup,
   parseCandidateJsonl,
   evaluateIdentityAndPolicy,

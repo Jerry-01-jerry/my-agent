@@ -1,0 +1,262 @@
+{
+  "version": "1.1.0",
+  "description": "my-agent 工具箱模板库（D2）：6 套 PPT 模板 + 3 套报告模板 + 5 套网页模板，均采用 MIT / Apache-2.0 / CC0-1.0 开源许可或照 docs/ui-mockups/design-system.html 自研。",
+  "templates": [
+    {
+      "id": "reveal-editorial",
+      "kind": "ppt",
+      "name": "极简编辑演讲风",
+      "description": "深炭黑封面搭配靛蓝强调条与高对比排版，适合产品发布、主题演讲与项目宣讲。",
+      "tags": ["演讲", "发布", "极简", "暗色封面", "editorial", "keynote", "minimal"],
+      "legacyThemeAliases": ["minimal"],
+      "path": "ppt/reveal-editorial",
+      "screenshot": "../../docs/d2-assets/ppt-reveal-editorial.png",
+      "sampleFile": "ppt/reveal-editorial/sample.pptx",
+      "source": {
+        "repo": "hakimel/reveal.js",
+        "url": "https://github.com/hakimel/reveal.js",
+        "license": "MIT",
+        "licenseUrl": "https://github.com/hakimel/reveal.js/blob/master/LICENSE",
+        "author": "Hakim El Hattab",
+        "adaptationNote": "借鉴 reveal.js 经典高对比标题层级与深色开场视觉体系，改写为纯 OOXML 16:9 PPTX 模板配置。"
+      }
+    },
+    {
+      "id": "marp-gaia",
+      "kind": "ppt",
+      "name": "暖雅学术答辩风",
+      "description": "象牙暖底配合学术深蓝与琥珀金点缀，适合课程汇报、毕业答辩、科研综述与高校/学院介绍。",
+      "tags": ["学术", "答辩", "论文", "学校", "大学", "高校", "教育", "研究", "介绍", "academic", "gaia", "warm"],
+      "legacyThemeAliases": ["academic"],
+      "path": "ppt/marp-gaia",
+      "screenshot": "../../docs/d2-assets/ppt-marp-gaia.png",
+      "sampleFile": "ppt/marp-gaia/sample.pptx",
+      "source": {
+        "repo": "marp-team/marp-core",
+        "url": "https://github.com/marp-team/marp-core",
+        "license": "MIT",
+        "licenseUrl": "https://github.com/marp-team/marp-core/blob/main/LICENSE",
+        "author": "Marp team (Yuki Hattori)",
+        "adaptationNote": "借鉴 marp-core 官方 Gaia 主题的暖象牙色底板与高可读学术排版，改写为纯 OOXML 16:9 PPTX 模板配置。"
+      }
+    },
+    {
+      "id": "slidev-dev",
+      "kind": "ppt",
+      "name": "开发者暗色科技风",
+      "description": "全套午夜深蓝底色配青碧与天蓝高亮，适合技术架构分享、开源项目路演与工程设计评审。",
+      "tags": ["技术", "开发", "架构", "开源", "科技", "AI", "暗色", "tech", "dev", "dark"],
+      "legacyThemeAliases": ["tech"],
+      "path": "ppt/slidev-dev",
+      "screenshot": "../../docs/d2-assets/ppt-slidev-dev.png",
+      "sampleFile": "ppt/slidev-dev/sample.pptx",
+      "source": {
+        "repo": "slidevjs/slidev",
+        "url": "https://github.com/slidevjs/slidev",
+        "license": "MIT",
+        "licenseUrl": "https://github.com/slidevjs/slidev/blob/main/LICENSE",
+        "author": "Anthony Fu",
+        "adaptationNote": "借鉴 Slidev 开发者演示文稿的暗色画布、青蓝强调色与模块化卡片布局，改写为纯 OOXML 16:9 PPTX 模板配置。"
+      }
+    },
+    {
+      "id": "pptxgen-exec",
+      "kind": "ppt",
+      "name": "商务高管汇报风",
+      "description": "经典藏青深蓝配商务天蓝与冰蓝卡片，适合管理层周月报、商业提案、KPI 指标复盘与融资路演。",
+      "tags": ["商务", "汇报", "高管", "提案", "商业", "融资", "KPI", "business", "executive"],
+      "legacyThemeAliases": [],
+      "path": "ppt/pptxgen-exec",
+      "screenshot": "../../docs/d2-assets/ppt-pptxgen-exec.png",
+      "sampleFile": "ppt/pptxgen-exec/sample.pptx",
+      "source": {
+        "repo": "gitbrent/PptxGenJS",
+        "url": "https://github.com/gitbrent/PptxGenJS",
+        "license": "MIT",
+        "licenseUrl": "https://github.com/gitbrent/PptxGenJS/blob/master/LICENSE",
+        "author": "Brent Ely",
+        "adaptationNote": "借鉴 PptxGenJS 商务母版配色、顶部导航栏与 KPI 卡片布局范式，改写为纯 OOXML 16:9 PPTX 模板配置。"
+      }
+    },
+    {
+      "id": "m3dev-report",
+      "kind": "ppt",
+      "name": "工程复盘与运营季报风",
+      "description": "森林深绿配暖橙强调与柔和浅绿数据卡片，适合季度运营复盘、研发效能评估与绿色环保专题。",
+      "tags": ["复盘", "季度", "运营", "报告", "总结", "森林", "数据", "forest", "report", "quarterly"],
+      "legacyThemeAliases": ["forest"],
+      "path": "ppt/m3dev-report",
+      "screenshot": "../../docs/d2-assets/ppt-m3dev-report.png",
+      "sampleFile": "ppt/m3dev-report/sample.pptx",
+      "source": {
+        "repo": "m3dev/pptx-template",
+        "url": "https://github.com/m3dev/pptx-template",
+        "license": "Apache-2.0",
+        "licenseUrl": "https://github.com/m3dev/pptx-template",
+        "author": "M3, Inc. (m3dev)",
+        "adaptationNote": "借鉴 m3dev/pptx-template 数据驱动报表母版结构与清晰分栏层次，改写为纯 OOXML 16:9 PPTX 模板配置。"
+      }
+    },
+    {
+      "id": "myagent-obsidian",
+      "kind": "ppt",
+      "name": "暗夜极简设计规范风",
+      "description": "纯黑与深灰层级卡片配单一翡翠绿强调色，适合产品设计评审、AI 工具展示与黑底极简演示。",
+      "tags": ["设计", "规范", "评审", "黑底", "极简", "工作台", "obsidian", "design-system"],
+      "legacyThemeAliases": [],
+      "path": "ppt/myagent-obsidian",
+      "screenshot": "../../docs/d2-assets/ppt-myagent-obsidian.png",
+      "sampleFile": "ppt/myagent-obsidian/sample.pptx",
+      "source": {
+        "repo": "docs/ui-mockups/design-system.html",
+        "url": "docs/ui-mockups/design-system.html",
+        "license": "CC0-1.0",
+        "author": "my-agent 设计规范 v1（项目自研）",
+        "adaptationNote": "直接参照本项目 docs/ui-mockups/design-system.html 配色体系制作 16:9 PPTX 模板。"
+      }
+    },
+    {
+      "id": "design-system-minimal",
+      "kind": "report",
+      "name": "极简工程规范报告风",
+      "description": "黑白灰层级配翡翠绿强调条，高留白低干扰，适合技术方案、架构设计、研发评审与产品说明书。",
+      "tags": ["技术", "工程", "架构", "研发", "方案", "评审", "规范", "产品", "极简", "design-system", "tech", "minimal"],
+      "path": "report/design-system-minimal",
+      "screenshot": "../../docs/d2-assets/report-design-system-minimal.png",
+      "sampleFile": "report/design-system-minimal/sample.pdf",
+      "source": {
+        "repo": "docs/ui-mockups/design-system.html",
+        "url": "docs/ui-mockups/design-system.html",
+        "license": "CC0-1.0",
+        "author": "my-agent 设计规范 v1（项目自研）",
+        "adaptationNote": "直接参照本项目 docs/ui-mockups/design-system.html 配色与文字层级，适配白底阅读与打印友好的 Word/PDF 报告主题。"
+      }
+    },
+    {
+      "id": "academic-gaia",
+      "kind": "report",
+      "name": "暖雅学术调研报告风",
+      "description": "学术深蓝配琥珀金分割线与暖象牙摘要框，适合课程报告、文献综述、高校调研与实验分析。",
+      "tags": ["学术", "调研", "论文", "课程", "学校", "大学", "实验", "研究", "综述", "教育", "academic", "research", "gaia"],
+      "path": "report/academic-gaia",
+      "screenshot": "../../docs/d2-assets/report-academic-gaia.png",
+      "sampleFile": "report/academic-gaia/sample.pdf",
+      "source": {
+        "repo": "marp-team/marp-core",
+        "url": "https://github.com/marp-team/marp-core",
+        "license": "MIT",
+        "licenseUrl": "https://github.com/marp-team/marp-core/blob/main/LICENSE",
+        "author": "Marp team (Yuki Hattori)",
+        "adaptationNote": "借鉴 marp-core 官方 Gaia 主题的学术深蓝与暖象牙色板，改写为 Word/PDF 学术报告主题。"
+      }
+    },
+    {
+      "id": "executive-navy",
+      "kind": "report",
+      "name": "商务高管简报报告风",
+      "description": "藏青深蓝配商务天蓝与冰蓝摘要卡，适合管理层周月报、商业提案、市场分析与运营复盘。",
+      "tags": ["商务", "高管", "汇报", "周报", "月报", "季报", "复盘", "商业", "市场", "运营", "KPI", "business", "executive"],
+      "path": "report/executive-navy",
+      "screenshot": "../../docs/d2-assets/report-executive-navy.png",
+      "sampleFile": "report/executive-navy/sample.pdf",
+      "source": {
+        "repo": "gitbrent/PptxGenJS",
+        "url": "https://github.com/gitbrent/PptxGenJS",
+        "license": "MIT",
+        "licenseUrl": "https://github.com/gitbrent/PptxGenJS/blob/master/LICENSE",
+        "author": "Brent Ely",
+        "adaptationNote": "借鉴 PptxGenJS 商务藏青与天蓝层次体系，改写为高管决策导向的 Word/PDF 简报主题。"
+      }
+    },
+    {
+      "id": "creative-landing",
+      "kind": "web",
+      "name": "产品发布与品牌落地页",
+      "description": "深色沉浸式首屏 Hero、品牌主张横幅、四宫格卖点与作品展示区，适合产品官网、活动宣传与项目首页。",
+      "tags": ["官网", "落地页", "产品", "宣传", "首页", "发布", "landing", "product", "marketing"],
+      "path": "web/creative-landing",
+      "screenshot": "web/creative-landing/preview.png",
+      "sampleFile": "web/creative-landing/sample.html",
+      "source": {
+        "repo": "StartBootstrap/startbootstrap-creative",
+        "url": "https://github.com/StartBootstrap/startbootstrap-creative",
+        "license": "MIT",
+        "licenseUrl": "https://github.com/StartBootstrap/startbootstrap-creative/blob/master/LICENSE",
+        "author": "Start Bootstrap LLC (David Miller)",
+        "adaptationNote": "改写自 Start Bootstrap Creative 单页结构与暖橙对比视觉，移除外部 CDN 依赖，改为纯离线语义化 HTML/CSS 模板。"
+      }
+    },
+    {
+      "id": "resume-portfolio",
+      "kind": "web",
+      "name": "个人简历与作品集主页",
+      "description": "左侧固定暖陶色导航栏加右侧清爽时间轴内容区，适合个人简介、求职简历、开发者主页与作品集。",
+      "tags": ["简历", "个人", "作品集", "主页", "求职", "履历", "resume", "portfolio", "profile"],
+      "path": "web/resume-portfolio",
+      "screenshot": "web/resume-portfolio/preview.png",
+      "sampleFile": "web/resume-portfolio/sample.html",
+      "source": {
+        "repo": "StartBootstrap/startbootstrap-resume",
+        "url": "https://github.com/StartBootstrap/startbootstrap-resume",
+        "license": "MIT",
+        "licenseUrl": "https://github.com/StartBootstrap/startbootstrap-resume/blob/master/LICENSE",
+        "author": "Start Bootstrap LLC (David Miller)",
+        "adaptationNote": "改写自 Start Bootstrap Resume 侧边栏+时间轴单页架构，移除外部 CDN 依赖，支持中文字体与离线自适应排版。"
+      }
+    },
+    {
+      "id": "clean-blog",
+      "kind": "web",
+      "name": "极简博客与项目日志页",
+      "description": "宽屏文章头图、居中易读正文栏与文章目录列表，适合技术博客、更新日志、文档专栏与新闻发布。",
+      "tags": ["博客", "文章", "日志", "文档", "专栏", "新闻", "blog", "article", "docs"],
+      "path": "web/clean-blog",
+      "screenshot": "web/clean-blog/preview.png",
+      "sampleFile": "web/clean-blog/sample.html",
+      "source": {
+        "repo": "StartBootstrap/startbootstrap-clean-blog",
+        "url": "https://github.com/StartBootstrap/startbootstrap-clean-blog",
+        "license": "MIT",
+        "licenseUrl": "https://github.com/StartBootstrap/startbootstrap-clean-blog/blob/master/package.json",
+        "author": "Start Bootstrap LLC (David Miller)",
+        "adaptationNote": "改写自 Start Bootstrap Clean Blog 阅读排版与头图结构，移除外部 CDN 依赖，优化中文行高与段落节奏。"
+      }
+    },
+    {
+      "id": "tabler-dashboard",
+      "kind": "web",
+      "name": "数据看板与业务总览页",
+      "description": "深色侧栏配合浅灰工作台、4 张 KPI 指标卡、横向进度对比条与明细数据表，适合数据分析与监控看板。",
+      "tags": ["看板", "数据", "仪表盘", "统计", "监控", "指标", "dashboard", "analytics", "kpi"],
+      "path": "web/tabler-dashboard",
+      "screenshot": "web/tabler-dashboard/preview.png",
+      "sampleFile": "web/tabler-dashboard/sample.html",
+      "source": {
+        "repo": "tabler/tabler",
+        "url": "https://github.com/tabler/tabler",
+        "license": "MIT",
+        "licenseUrl": "https://github.com/tabler/tabler",
+        "author": "Tabler Authors (Paweł Kuna)",
+        "adaptationNote": "改写自 Tabler 后台看板视觉体系（侧栏、KPI 卡片、状态标签与数据表），零外部依赖纯离线实现。"
+      }
+    },
+    {
+      "id": "simple-admin",
+      "kind": "web",
+      "name": "运营管理与多模块控制台",
+      "description": "清爽白顶栏加石板灰菜单、四色汇总卡、双栏分析面板与操作记录表，适合后台管理、工具控制台与工单系统。",
+      "tags": ["后台", "管理", "控制台", "运营", "系统", "工具", "admin", "console", "panel"],
+      "path": "web/simple-admin",
+      "screenshot": "web/simple-admin/preview.png",
+      "sampleFile": "web/simple-admin/sample.html",
+      "source": {
+        "repo": "alexisbriandev/bootstrap-simple-admin-template",
+        "url": "https://github.com/alexisbriandev/bootstrap-simple-admin-template",
+        "license": "Apache-2.0",
+        "licenseUrl": "https://github.com/alexisbriandev/bootstrap-simple-admin-template",
+        "author": "Pro Dev Ph / Alexis Brian",
+        "adaptationNote": "改写自 Bootstrap Simple Admin Template 顶栏+侧栏+四色指标卡控制台结构，零外部依赖纯离线实现。"
+      }
+    }
+  ]
+}

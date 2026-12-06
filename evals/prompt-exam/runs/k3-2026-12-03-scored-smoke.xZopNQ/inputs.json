@@ -1,0 +1,14 @@
+{
+  "skillSha256": "12056d06fbf3aa5b56ceed5648137170cbf94eac95669c4ca6b18bb0da87ff5d",
+  "casesSha256": "ab3d728dd6cba98b0b08d2b39a7951ef5ebced9f5571278b96b37d3b7a53d790",
+  "scoringHashes": {
+    "fixtures/cases.json": "84a1fbbb71d6a7f7d6fdc5a2c97b4d5bd1e757cbeb56aa3d1daa07044007abd3",
+    "scoring/rubric.json": "54c37bdd8235dcd7357a110b8b187d796c3b6967c46cd45e68de5b5b2e37feaf",
+    "fixtures/schema.json": "eeb0c645aff570f8153968feaaab1a5e612a4319d85f52f39cabe5ad00dbdd00",
+    "assertions/check.js": "420e2656195c9f1ed3e510b4205f4f53c69df4315cda776beadd2d9b353ec899",
+    "scoring/grade.cjs": "ff53e6d128aa9db7439378dff2b4cd5711037dee37bd4126329ee369206e423d"
+  },
+  "promptHashes": {
+    "J19": "db2788ced9faa73aee305d39e39c40fc3d66c492dd7d41c5d5045892925333de"
+  }
+}

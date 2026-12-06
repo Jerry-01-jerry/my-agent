@@ -15,6 +15,18 @@ fs.copyFileSync(path.join(__dirname, '..', 'providers', 'env.js'), fixtureEnvMod
 const { get, hasKey } = require(fixtureEnvModule);
 Object.assign(require('../providers/env'), { get, hasKey });
 
+// C7（bug #13）：隔离引导/交付动画状态路径，防止任何测试写入老板真实的 ~/.my-agent/
+if (!process.env.MY_AGENT_ONBOARDING_STATE_PATH) {
+  process.env.MY_AGENT_ONBOARDING_STATE_PATH = path.join(fixtureDir, 'ui-onboarding.json');
+}
+if (!process.env.MY_AGENT_OUTRO_STATE_PATH) {
+  process.env.MY_AGENT_OUTRO_STATE_PATH = path.join(fixtureDir, 'ui-outro.json');
+}
+// S5F-B：用量记账默认写盘，测试一律指向临时账本，绝不碰老板真实的 balance-estimates.json
+if (!process.env.MY_AGENT_BALANCE_PATH) {
+  process.env.MY_AGENT_BALANCE_PATH = path.join(fixtureDir, 'balance-estimates.json');
+}
+
 for (const name of [
   'DEEPSEEK_API_KEY', 'OPENAI_API_KEY', 'MOONSHOT_API_KEY', 'GEMINI_API_KEY', 'DOUBAO_API_KEY',
   'ZHIPU_API_KEY', 'ZHIPU_MODEL', 'ZHIPU_BASE_URL',

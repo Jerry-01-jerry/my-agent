@@ -969,8 +969,36 @@ function createLeader(deps = {}) {
     Array.isArray(deps.providerIds) && deps.providerIds.length
       ? deps.providerIds.slice()
       : DEFAULT_PROVIDER_ORDER.slice();
-  // 只有合法选择才允许持久化，避免非法 providerId 污染 selectedLeaderProvider 后锁死后续缺省调用。
-  const isValidLeaderSelection = (id) => id === 'auto' || providerOrder.includes(id);
+  const getDefaultLeader = typeof deps.getDefaultLeader === 'function' ? deps.getDefaultLeader : () => 'auto';
+  // X9：允许所有已配 API 成员（含智谱、千问及自定义服务）与外部 Codex CLI 担任项目经理。
+  const isValidLeaderSelection = (id) => {
+    if (typeof id !== 'string' || !id.trim()) return false;
+    if (id === 'auto' || providerOrder.includes(id) || id === 'zhipu' || id === 'qwen') return true;
+    if (typeof deps.isValidLeaderProvider === 'function' && deps.isValidLeaderProvider(id)) return true;
+    if (typeof getProvider === 'function' && getProvider(id)) return true;
+    return false;
+  };
+  const DEFAULT_API_LEADER_ORDER = ['deepseek', 'kimi', 'doubao', 'zhipu', 'qwen', 'gemini'];
+  function buildAutoApiLeaderCandidates(workers = []) {
+    const seen = new Set();
+    const out = [];
+    const push = (id) => {
+      if (!id || id === 'openai' || seen.has(id)) return;
+      seen.add(id);
+      out.push(id);
+    };
+    for (const id of DEFAULT_API_LEADER_ORDER) push(id);
+    for (const id of providerOrder) push(id);
+    for (const w of Array.isArray(workers) ? workers : []) {
+      if (w && w.id) push(w.id);
+    }
+    try {
+      for (const cp of providersIndex.listCustomProviders()) {
+        if (cp && cp.id) push(cp.id);
+      }
+    } catch (_) {}
+    return out;
+  }
   const getConfig =
     typeof deps.loadLeaderConfig === 'function' ? deps.loadLeaderConfig : loadLeaderConfig;
   const toolLoopFn =
@@ -1191,10 +1219,55 @@ function createLeader(deps = {}) {
     return store ? store.approveDraftingCard({ card, ownerWho, requestId }) : { ok: false, error: 'AUTONOMY_DISABLED' };
   }
 
+  // S7F P1-3: 统一运行时预算上限读取/写入接口（由 main.js settingsStore 注入并实时推送，供 S7F-A 硬停读取）
+  let budgetLimitsOverride = null;
+  function normalizeBudgetLimits(raw, fallbackSource = 'default') {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const perRound = Number(src.budgetPerRoundCny);
+    const monthly = Number(src.budgetMonthlyCny);
+    return {
+      budgetPerRoundCny: Number.isFinite(perRound) && perRound > 0 ? perRound : 3,
+      budgetMonthlyCny: Number.isFinite(monthly) && monthly > 0 ? monthly : 50,
+      budgetWarnAt80: src.budgetWarnAt80 !== undefined ? Boolean(src.budgetWarnAt80) : true,
+      source: typeof src.source === 'string' && src.source ? src.source : fallbackSource,
+    };
+  }
+  function getBudgetLimits() {
+    if (budgetLimitsOverride) {
+      return { ...budgetLimitsOverride };
+    }
+    if (typeof deps.getBudgetLimits === 'function') {
+      try {
+        const live = deps.getBudgetLimits();
+        if (live && typeof live === 'object') {
+          return normalizeBudgetLimits(live, 'settings');
+        }
+      } catch {}
+    }
+    return normalizeBudgetLimits(null, 'default');
+  }
+  function setBudgetLimits(next) {
+    if (!next || typeof next !== 'object') {
+      budgetLimitsOverride = null;
+      return getBudgetLimits();
+    }
+    const base = getBudgetLimits();
+    budgetLimitsOverride = normalizeBudgetLimits({
+      ...base,
+      ...next,
+      source: next.source || 'settings',
+    }, 'settings');
+    if (projectManager && typeof projectManager.setBudgetLimits === 'function') {
+      try { projectManager.setBudgetLimits({ ...budgetLimitsOverride }); } catch {}
+    }
+    return { ...budgetLimitsOverride };
+  }
+
   // 第六轮项目多轮管理器（有项目文件夹绑定时走此路径，普通派工完全保留原路径）
   const projectManager = createProjectManager({
     groupChat,
     spaceId,
+    getBudgetLimits,
     parseMemberPlan: parseProjectMemberProposal,
     memberDataDir: deps.memberDataDir || (deps.backupBaseDir ? path.join(path.dirname(deps.backupBaseDir), 'r9-members') : null),
     autonomyEventsV2,
@@ -1203,7 +1276,9 @@ function createLeader(deps = {}) {
     defaultDiscussionMaxCalls: deps.defaultDiscussionMaxCalls,
     now: deps.now,
     getSpaceLeaderBinding: deps.getSpaceLeaderBinding,
+    getDefaultLeader: deps.getDefaultLeader,
     onLeaderBindingActivated: deps.onLeaderBindingActivated,
+    desktopProjectWorkflow: deps.desktopProjectWorkflow === true,
     onCollaborationModeChanged: deps.onCollaborationModeChanged,
     memberQuestionOptions: deps.memberQuestionOptions,
     getProvider,
@@ -1247,6 +1322,14 @@ function createLeader(deps = {}) {
     forceUnsandboxedTests: deps.forceUnsandboxedTests,
     onEvent: (ev) => emit(ev),
     appendLog,
+    getConversationLog: () => leaderLog,
+    replaceLog: (id, patch) => {
+      const entry = leaderLog.find(item => item.id === id);
+      if (!entry) return;
+      Object.assign(entry, patch);
+      emit({ type: 'log-update', entry: { ...entry } });
+      persistNow();
+    },
   });
 
   // Host-only entry points for the project-member surface. Its desktop entry
@@ -1358,6 +1441,7 @@ function createLeader(deps = {}) {
         deepseekModel: cfg.deepseekModel,
         preferences: cfg.preferences,
       },
+      budgetLimits: getBudgetLimits(),
       draft: sanitizeDraft(draft),
       activeDraft: activeDraft
         ? { draftId: activeDraft.draftId, status: activeDraft.status }
@@ -1398,7 +1482,7 @@ function createLeader(deps = {}) {
 
   function resetSession(nextSessionId = null) {
     const pState = projectManager.getState();
-    if (activeDraft || activePlanRun || (pState && (pState.activeDraft || pState.activeRun))) {
+    if (activeDraft || activePlanRun || projectManager.isOwnerChatBusy() || (pState && (pState.activeDraft || pState.activeRun))) {
       return { ok: false, error: 'BUSY', detail: '负责人当前有进行中的任务，请停止后再清空上下文。' };
     }
     sessionId = nextSessionId || newGlobalId('lsess');
@@ -1465,60 +1549,75 @@ function createLeader(deps = {}) {
     const workers = typeof getProviderStatus === 'function' ? await getProviderStatus() : [];
     const gptCli = await checkOpenAiCliAvailability();
 
+    // X9：API 成员排前面（DeepSeek → Kimi → 豆包 → 智谱 → 千问 → Gemini → 自定义服务），外部软件 Codex CLI 放最后。
     const leaderProviders = [];
-    for (const id of providerOrder) {
+    const apiIds = buildAutoApiLeaderCandidates(workers);
+    for (const id of apiIds) {
       const w = workers.find((p) => p.id === id);
-      if (id === 'openai') {
-        const availability =
-          gptCli.available === true ? 'ready' : gptCli.available === false ? 'unavailable' : 'unknown';
-        leaderProviders.push({
-          id: 'openai',
-          label: `${labelOf('openai', labels)} (Codex CLI)`,
-          authKind: 'cli',
-          availability,
-          hasKey: gptCli.available === true,
-          ...(gptCli.error ? { error: gptCli.error } : {}),
-        });
+      const prov = typeof getProvider === 'function' ? getProvider(id) : null;
+      let avail;
+      if (w) {
+        avail = w.availability;
+      } else if (prov && typeof prov.getProjectAvailability === 'function') {
+        const pa = await prov.getProjectAvailability();
+        avail = pa && pa.available === true ? 'ready' : 'unavailable';
       } else {
-        const avail = w ? w.availability : (await checkWorkerAvailability(id)).available === true ? 'ready' : 'unavailable';
-        leaderProviders.push({
-          id,
-          label: id === 'deepseek' ? `${labelOf(id, labels)} Pro (${cfg.deepseekModel})` : labelOf(id, labels),
-          authKind: (w && w.authKind) || 'apiKey',
-          availability: avail,
-          hasKey: avail === 'ready',
-          ...(w && w.error ? { error: w.error } : {}),
-        });
+        avail = (await checkWorkerAvailability(id)).available === true ? 'ready' : 'unavailable';
       }
+      const baseLabel = (prov && prov.label) || (w && w.label) || labelOf(id, labels);
+      leaderProviders.push({
+        id,
+        label: id === 'deepseek' ? `${baseLabel} Pro (${cfg.deepseekModel})` : baseLabel,
+        authKind: (w && w.authKind) || 'apiKey',
+        availability: avail,
+        hasKey: avail === 'ready',
+        isExternal: false,
+        ...(w && w.error ? { error: w.error } : {}),
+      });
     }
+    const gptAvailability =
+      gptCli.available === true ? 'ready' : gptCli.available === false ? 'unavailable' : 'unknown';
+    leaderProviders.push({
+      id: 'openai',
+      label: `${labelOf('openai', labels)} Codex CLI（外部软件）`,
+      authKind: 'cli',
+      availability: gptAvailability,
+      hasKey: gptCli.available === true,
+      isExternal: true,
+      ...(gptCli.error ? { error: gptCli.error } : {}),
+    });
 
-    const dsEntry = leaderProviders.find((p) => p.id === 'deepseek');
+    const globalDef = typeof getDefaultLeader === 'function' ? String(getDefaultLeader() || 'auto').trim() : 'auto';
+    const globalEntry = globalDef && globalDef !== 'auto' ? leaderProviders.find((p) => p.id === globalDef && p.availability === 'ready') : null;
+    const firstReadyApi = leaderProviders.find((p) => !p.isExternal && p.availability === 'ready');
+    const openaiEntry = leaderProviders.find((p) => p.id === 'openai');
     let defaultPreview;
-    if (gptCli.available === false) {
-      if (dsEntry && dsEntry.availability === 'ready') {
-        defaultPreview = {
-          mode: 'auto',
-          providerId: 'deepseek',
-          model: cfg.deepseekModel,
-          fallback: {
-            from: 'openai',
-            to: 'deepseek',
-            error: gptCli.error || 'CLI_NOT_FOUND',
-          },
-        };
-      } else {
-        defaultPreview = {
-          mode: 'auto',
-          providerId: null,
-          error: gptCli.error || 'CLI_NOT_FOUND',
-        };
-      }
-    } else {
+    if (globalEntry) {
+      defaultPreview = {
+        mode: 'auto',
+        providerId: globalEntry.id,
+        model: globalEntry.id === 'deepseek' ? cfg.deepseekModel : (globalEntry.id === 'openai' ? 'codex-cli' : null),
+        fallback: null,
+      };
+    } else if (firstReadyApi) {
+      defaultPreview = {
+        mode: 'auto',
+        providerId: firstReadyApi.id,
+        model: firstReadyApi.id === 'deepseek' ? cfg.deepseekModel : null,
+        fallback: null,
+      };
+    } else if (openaiEntry && openaiEntry.availability !== 'unavailable') {
       defaultPreview = {
         mode: 'auto',
         providerId: 'openai',
         model: 'codex-cli',
         fallback: null,
+      };
+    } else {
+      defaultPreview = {
+        mode: 'auto',
+        providerId: null,
+        error: 'NO_KEY',
       };
     }
 
@@ -1542,10 +1641,10 @@ function createLeader(deps = {}) {
     };
   }
 
-  // 解析负责人模型与回退规则：
-  // - 默认（auto）：GPT Codex CLI，GPT 明确不可用（available === false）自动回退 DeepSeek Pro；
-  //   GPT 可用或 unknown 时使用 GPT CLI，并允许运行中遇到明确登录/CLI 不可用错误最多切一次。
-  // - 手动选择：必须是 ready 模型（GPT 按 CLI 查），不允许自动回退。
+  // 解析负责人模型与回退规则（X9）：
+  // - 默认（auto）：优先全局默认项目经理（若已配），否则按 DeepSeek → Kimi → 其他已配 API 成员顺序，
+  //   全部未配时才退回外部软件 GPT Codex CLI。
+  // - 手动选择：支持任意已配 API 成员（含智谱、千问、自定义服务）或 Codex CLI，不自动切换。
   async function resolveLeaderRuntime(requestedProviderId) {
     const cfg = getConfig();
     const sel =
@@ -1553,65 +1652,132 @@ function createLeader(deps = {}) {
         ? requestedProviderId
         : 'auto';
 
+    const checkCandidateReady = async (id) => {
+      if (id === 'openai') {
+        const a = await checkOpenAiCliAvailability();
+        const cd = Boolean(quotaService && typeof quotaService.isOnCooldown === 'function' && quotaService.isOnCooldown('openai', 'openai_codex'));
+        return { ok: Boolean(a && a.available === true && !cd), avail: a, cooledDown: cd };
+      }
+      let a = await checkWorkerAvailability(id);
+      if (!a || a.available !== true) {
+        const prov = typeof getProvider === 'function' ? getProvider(id) : null;
+        if (prov && typeof prov.getProjectAvailability === 'function') {
+          const pa = await prov.getProjectAvailability();
+          if (pa && pa.available === true) a = pa;
+        }
+      }
+      const cd = Boolean(quotaService && typeof quotaService.isOnCooldown === 'function' && quotaService.isOnCooldown(id, id));
+      return { ok: Boolean(a && a.available === true && !cd), avail: a, cooledDown: cd };
+    };
+
     if (sel === 'auto') {
+      const globalDef = typeof getDefaultLeader === 'function' ? String(getDefaultLeader() || 'auto').trim() : 'auto';
+      let openaiPrecheckFallback = null;
+      if (globalDef && globalDef !== 'auto' && isValidLeaderSelection(globalDef)) {
+        const gChk = await checkCandidateReady(globalDef);
+        if (gChk.ok) {
+          return {
+            ok: true,
+            runtime: {
+              mode: 'auto',
+              providerId: globalDef,
+              model: globalDef === 'deepseek' ? cfg.deepseekModel : (globalDef === 'openai' ? 'codex-cli' : null),
+              allowFallback: globalDef === 'openai',
+              usedFallback: false,
+              fallback: null,
+            },
+          };
+        }
+        if (globalDef === 'openai') {
+          const errCode = (gChk.avail && gChk.avail.error) || (gChk.cooledDown ? 'QUOTA' : 'AUTH');
+          openaiPrecheckFallback = {
+            from: 'openai',
+            to: 'deepseek',
+            error: errCode,
+            reason: `GPT Codex CLI 不可用（${friendlyError(errCode, 'openai')}），已切换 DeepSeek Pro（${cfg.deepseekModel}）。`,
+          };
+        }
+      }
+
+      if (autonomyEventsV2) {
+        const gptCli = await checkOpenAiCliAvailability();
+        const gptCooledDown = Boolean(
+          quotaService &&
+          typeof quotaService.isOnCooldown === 'function' &&
+          quotaService.isOnCooldown('openai', 'openai_codex')
+        );
+        if (gptCli && gptCli.available !== false && !gptCooledDown) {
+          return {
+            ok: true,
+            runtime: {
+              mode: 'auto',
+              providerId: 'openai',
+              model: 'codex-cli',
+              allowFallback: true,
+              usedFallback: false,
+              fallback: null,
+            },
+          };
+        }
+        return {
+          ok: false,
+          error: 'PAID_DRAFTING_UNAUTHORIZED',
+          detail: '自动模式不得静默选用付费模型，请显式选择付费负责人并批准起草卡。',
+        };
+      }
+
+      const apiCandidates = buildAutoApiLeaderCandidates();
+      for (const candId of apiCandidates) {
+        const chk = await checkCandidateReady(candId);
+        if (chk.ok) {
+          const fb = candId === 'deepseek' ? openaiPrecheckFallback : null;
+          return {
+            ok: true,
+            runtime: {
+              mode: 'auto',
+              providerId: candId,
+              model: candId === 'deepseek' ? cfg.deepseekModel : null,
+              allowFallback: false,
+              usedFallback: Boolean(fb),
+              fallback: fb,
+            },
+          };
+        }
+      }
+
+      // 所有 API 成员都未配置时，最后尝试外部软件 GPT Codex CLI
       const gptCli = await checkOpenAiCliAvailability();
       const gptCooledDown = Boolean(
         quotaService &&
         typeof quotaService.isOnCooldown === 'function' &&
         quotaService.isOnCooldown('openai', 'openai_codex')
       );
-      if (gptCli.available === false || gptCooledDown) {
-        const errCode = gptCooledDown ? 'QUOTA' : (gptCli.error || 'CLI_NOT_FOUND');
-        const dsAvail = await checkWorkerAvailability('deepseek');
-        const dsCooledDown = Boolean(
-          quotaService &&
-          typeof quotaService.isOnCooldown === 'function' &&
-          quotaService.isOnCooldown('deepseek', 'deepseek')
-        );
-        if (dsAvail && dsAvail.available === true && !dsCooledDown) {
-          if (autonomyEventsV2) return { ok: false, error: 'PAID_DRAFTING_UNAUTHORIZED', detail: '自动模式不能切换为付费负责人。' };
-          return {
-            ok: true,
-            runtime: {
-              mode: 'auto',
-              providerId: 'deepseek',
-              model: cfg.deepseekModel,
-              allowFallback: false,
-              usedFallback: true,
-              fallback: {
-                from: 'openai',
-                to: 'deepseek',
-                error: errCode,
-                reason: `GPT Codex CLI 不可用（${friendlyError(errCode, 'openai')}），已自动回退 DeepSeek Pro（${cfg.deepseekModel}）。`,
-              },
-            },
-          };
-        }
+      if (gptCli && gptCli.available !== false && !gptCooledDown) {
         return {
-          ok: false,
-          error: errCode,
-          detail: `默认负责人 GPT Codex CLI 不可用（${friendlyError(errCode, 'openai')}），且回退模型 DeepSeek 也不可用。`,
+          ok: true,
+          runtime: {
+            mode: 'auto',
+            providerId: 'openai',
+            model: 'codex-cli',
+            allowFallback: true,
+            usedFallback: false,
+            fallback: null,
+          },
         };
       }
-
       return {
-        ok: true,
-        runtime: {
-          mode: 'auto',
-          providerId: 'openai',
-          model: 'codex-cli',
-          allowFallback: true,
-          usedFallback: false,
-          fallback: null,
-        },
+        ok: false,
+        error: 'NO_KEY',
+        detail: '当前没有可用的项目经理模型（请先在设置中配置 DeepSeek、Kimi 或其他 API key）。',
       };
     }
 
-    if (!providerOrder.includes(sel)) {
+    if (!isValidLeaderSelection(sel)) {
       return { ok: false, error: 'INVALID_LEADER_PROVIDER', detail: `不支持的负责人模型：${sel}` };
     }
 
-    const avail = sel === 'openai' ? await checkOpenAiCliAvailability() : await checkWorkerAvailability(sel);
+    const selChk = await checkCandidateReady(sel);
+    const avail = selChk.avail;
     if (!avail || avail.available !== true) {
       const errCode = (avail && avail.error) || (sel === 'openai' ? 'AUTH' : 'NO_KEY');
       return {
@@ -3508,6 +3674,8 @@ function createLeader(deps = {}) {
 
   return {
     getState,
+    getBudgetLimits,
+    setBudgetLimits,
     getSessionId,
     exportPersistState,
     resetSession,
@@ -3558,7 +3726,9 @@ function createLeader(deps = {}) {
     closeMemberStores: projectManager.closeMemberStores,
     approveDraftingCard,
     listDispatchableMembers: projectManager.listDispatchableMembers,
+    handleMemberEscalation: projectManager.handleMemberEscalation,
     resolveAction: (payload) => projectManager.resolveAction(payload),
+    resumeWriterTask: projectManager.resumeWriterTask,
     previewUndo: (payload) => projectManager.previewUndo(payload),
     undoRound: (payload) => projectManager.undoRound(payload),
     answerClarification: (payload) => projectManager.answerClarification(payload),

@@ -1,0 +1,12 @@
+{
+  "id": "t12-shared-util",
+  "kind": "long-task",
+  "brief": "src/a.js、src/b.js、src/c.js 各自内联了一份完全相同的 slug()，还各带一个自己的 name_* 函数。请新建 src/util.js 只放这一份 slug 并导出，然后把三个文件改成 require('./util') 复用，删掉三处内联实现；name_a/name_b/name_c 的导出和返回值保持不变，行为也不能变。",
+  "testCommand": "node -e \"console.log(require('./src/a').slug('A B'))\"",
+  "minSteps": 11,
+  "budgetNote": "最少必要 11 步：读 a/b/c、写 src/util.js、改写 a/b/c、跑 testCommand、按导出/行为修正（含压缩后重读与一次返工）。工具上限 11×2=22，轮数 22+1=23；token 按 15k/轮同口径给 345k。",
+  "maxTurns": 23,
+  "maxToolCalls": 22,
+  "maxTotalTokens": 345000,
+  "compactThresholdTokens": 3000
+}

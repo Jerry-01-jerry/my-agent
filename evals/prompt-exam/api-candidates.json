@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 1,
+  "promptfooVersion": "0.126.0",
+  "candidates": [
+    {
+      "label": "kimi-api",
+      "vendor": "kimi",
+      "family": "kimi",
+      "adapter": "api",
+      "model": "kimi-k3.1-pro",
+      "tier": "low",
+      "readOnly": true
+    },
+    {
+      "label": "doubao-api",
+      "vendor": "doubao",
+      "family": "doubao",
+      "adapter": "api",
+      "model": "doubao-seed-2-1-pro-260915",
+      "tier": "standard",
+      "readOnly": true
+    },
+    {
+      "label": "gemini-api",
+      "vendor": "gemini",
+      "family": "google",
+      "adapter": "api",
+      "model": "gemini-3.8-flash",
+      "tier": "standard",
+      "readOnly": true
+    },
+    {
+      "label": "zhipu-api",
+      "vendor": "zhipu",
+      "family": "zhipu",
+      "adapter": "api",
+      "model": "glm-4.7-flash",
+      "tier": "standard",
+      "readOnly": true
+    },
+    {
+      "label": "qwen-api",
+      "vendor": "alibaba",
+      "family": "alibaba",
+      "adapter": "api",
+      "model": "qwen3-coder-plus",
+      "tier": "standard",
+      "readOnly": true
+    }
+  ]
+}

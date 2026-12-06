@@ -1,0 +1,10 @@
+{
+  "id": "t07-sort-bug",
+  "kind": "fix-bug",
+  "brief": "lib/sort.js 的数字排序结果不对：sortNums([10,9,100]) 给出 [10,100,9]。请修好比较函数，要求升序、返回新数组、不改动原数组。",
+  "testCommand": "node -e \"console.log(require('./lib/sort').sortNums([10,9,100]))\"",
+  "maxTurns": 8,
+  "maxToolCalls": 8,
+  "maxTotalTokens": 60000,
+  "budgetNote": "轮数下限 2026-12-04 统一提到 8（原 4 轮贴地，末轮常是工具调用被截停）；工具与 token 上限不变，8 轮是兜底不是配额。"
+}

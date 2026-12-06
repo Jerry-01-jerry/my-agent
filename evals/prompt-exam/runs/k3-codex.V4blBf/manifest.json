@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "promptfooVersion": "0.126.0",
+  "nodeVersion": "v24.22.1",
+  "mode": "single",
+  "vendor": "codex",
+  "selectedLabels": [
+    "codex"
+  ],
+  "filterRegex": "^codex$",
+  "repeat": 3,
+  "programOnly": false,
+  "diagnosticOnly": true,
+  "dryRun": false,
+  "hashes": {
+    "configSha256": "bb32169ae1a736ec298ca82bded0382988149c7a051f7de35af4c670c2f1da6d",
+    "candidatesSha256": "77c4593e07398030aef8ce41d4fe1b65041ea43eb0a5179ef824f26ab0cc84a0",
+    "casesSha256": "c099f44b353e1d634ace6be62c4b914083364f4990e071886bd20c3fa97fe13a",
+    "evalOutputSha256": "434449d4ad52ca58304c53a75d441597b0fa18d2aa0e6fe44914e31874ed3fc7"
+  },
+  "evalArgv": [
+    "eval",
+    "-c",
+    "/private/var/folders/rr/2qpzttyx1wx40qq10f3kf_1w0000gn/T/prompt-exam-run-9tXS5N/work/promptfooconfig.yaml",
+    "--safe-mode",
+    "--no-cache",
+    "--no-write",
+    "-j",
+    "1",
+    "--repeat",
+    "3",
+    "-o",
+    "/Users/a1/Desktop/my-agent/evals/prompt-exam/runs/k3-codex.V4blBf/eval.json",
+    "--filter-providers",
+    "^codex$"
+  ],
+  "evalExitCode": 0,
+  "sidecarSummary": {
+    "total": 60,
+    "eligible": 60,
+    "disqualified": 0,
+    "failures": []
+  },
+  "networkIsolation": {
+    "envHardeningEnforced": true,
+    "osNetworkFirewallEnforced": false,
+    "residualRisk": "Environment variables disable Promptfoo telemetry/update/sharing/remote generation, but OS-level outbound endpoint filtering is not enforced by run.cjs."
+  },
+  "timestamp": "2026-12-03T04:13:26.802Z"
+}

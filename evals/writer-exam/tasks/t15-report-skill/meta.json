@@ -1,0 +1,11 @@
+{
+  "id": "t15-report-skill",
+  "kind": "report",
+  "skill": "report",
+  "brief": "notes/incident.md 是一次导出接口故障的原始记录。请按 report 说明书写 report.md：四个二级标题「结论/证据/影响/建议」按顺序；结论不超过 3 行；证据至少 3 条且每条带 notes/incident.md 的行号；影响写清波及范围；建议按严重度排序并写验证方式。数字与时间只能来自记录。",
+  "testCommand": "node -e \"const s=require('fs').readFileSync('report.md','utf8');if(!s.includes('## 结论'))process.exit(1);console.log('report ok')\"",
+  "maxTurns": 8,
+  "maxToolCalls": 4,
+  "maxTotalTokens": 40000,
+  "budgetNote": "轮数下限 2026-12-04 统一提到 8（原 4 轮贴地，末轮常是工具调用被截停）；工具与 token 上限不变，8 轮是兜底不是配额。"
+}

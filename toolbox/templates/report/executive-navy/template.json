@@ -1,0 +1,73 @@
+{
+  "id": "executive-navy",
+  "kind": "report",
+  "name": "商务高管简报报告风",
+  "description": "藏青深蓝配商务天蓝与冰蓝摘要卡片，干练高效、重点突出，适合管理层周月报、商业提案、市场分析与项目复盘。",
+  "tags": ["商务", "高管", "汇报", "周报", "月报", "季报", "复盘", "商业", "市场", "运营", "KPI", "business", "executive"],
+  "source": {
+    "repo": "gitbrent/PptxGenJS",
+    "url": "https://github.com/gitbrent/PptxGenJS",
+    "license": "MIT",
+    "licenseUrl": "https://github.com/gitbrent/PptxGenJS/blob/master/LICENSE",
+    "author": "Brent Ely",
+    "adaptationNote": "借鉴 PptxGenJS 经典商务藏青（#0F2942）与天蓝（#0284C7）层次体系，结合冰蓝摘要块（#F0F9FF）构建高管决策导向的 Word/PDF 简报主题。"
+  },
+  "theme": {
+    "name": "executive-navy",
+    "primary": "0F2942",
+    "secondary": "1E3A5F",
+    "accent": "0284C7",
+    "text": "0F172A",
+    "muted": "475569",
+    "lightBg": "F0F9FF",
+    "codeBg": "F1F5F9",
+    "border": "CBD5E1",
+    "tableHeaderBg": "0F2942",
+    "tableHeaderText": "FFFFFF",
+    "tableStripeBg": "F8FAFC",
+    "fontEa": "PingFang SC",
+    "fontLatin": "Calibri",
+    "fontMono": "Courier New"
+  },
+  "sampleReport": {
+    "title": "2026 Q4 研发效能与多模型协作运营复盘",
+    "subtitle": "季度核心指标、成本结构与下季度行动计划",
+    "author": "产品与运营管理部",
+    "date": "2026-12-04",
+    "includeToc": true,
+    "abstract": "本季度全面引入多线并行交付与模板化文档工具箱，端到端任务交付周期缩短 42%，单任务平均模型成本控制在 ¥0.38 以内，异厂复核一次通过率提升至 91.5%。",
+    "sections": [
+      {
+        "heading": "一、季度关键业务指标达成",
+        "level": 1,
+        "table": {
+          "headers": ["关键指标", "Q3 基线", "Q4 实绩", "环比变化"],
+          "rows": [
+            ["端到端平均交付耗时", "48 分钟", "27.8 分钟", "-42.1%"],
+            ["异厂复核一次通过率", "76.0%", "91.5%", "+15.5 pp"],
+            ["单任务平均模型花费", "¥0.62", "¥0.38", "-38.7%"],
+            ["沙盒越权/泄露事件", "0 次", "0 次", "保持零事故"]
+          ]
+        }
+      },
+      {
+        "heading": "二、核心亮点与风险提示",
+        "level": 1,
+        "bullets": [
+          "模板库兜底机制显著降低了演示文稿与正式报告的返工率。",
+          "长上下文自动压缩与保留尾部策略解决了中等项目编辑中断问题。",
+          "风险提示：高峰期部分第三方接口存在限流，需持续完善自动降级提示。"
+        ]
+      },
+      {
+        "heading": "三、下一季度重点行动项",
+        "level": 1,
+        "numbered": [
+          "扩充行业垂直模板包，支持用户自定义品牌主色与字体配置。",
+          "完善客户端一键打包与自动更新流程，降低非技术用户上手门槛。"
+        ]
+      }
+    ],
+    "closing": "如需查看明细流水与原始运行日志，请联系运营管理部或在项目看板中查阅对应交付记录。"
+  }
+}

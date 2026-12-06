@@ -1,0 +1,16 @@
+/skills/leader
+/skills/leader/SKILL.md
+/skills/library
+/skills/library/README.md
+/skills/library/code
+/skills/library/code/SKILL.md
+/skills/library/permission
+/skills/library/permission/SKILL.md
+/skills/library/ppt
+/skills/library/ppt/SKILL.md
+/skills/library/report
+/skills/library/report/SKILL.md
+/skills/library/review
+/skills/library/review/SKILL.md
+/skills/library/ui-design
+/skills/library/ui-design/SKILL.md

@@ -1,0 +1,37 @@
+Node: v24.22.1
+  ok  C1-1 窗口壳与颜色：无系统标题栏配置、html/body/左栏全透明透系统毛玻璃、右聊天区实色深灰 #19191c
+  ok  C1-2 常驻细栏(52px)与固定折叠键：上文件夹/新对话、下设置/头像(无用户名)、折叠键永远不动
+  ok  C1-3 展开态左栏(324px)与底部额度卡：my-agent、全部 AI 重叠头像、底部只有额度卡(无设置)
+  ok  C1-4 收起与悬停揭开：折叠键不动、聊天区滑到 52px、悬停文件夹浮出项目面板、移开收回
+  ok  C1-5 顶栏与渐隐遮罩：去掉旧栏位、只留 #频道名 + ⋯、滚动区上下渐隐
+  ok  C1-6 v32 输入框：大圆角卡、上行提示、@胶囊、+、联网、出计划、自动▾、麦克风、32px 白色圆形发送键
+  ok  C1-7 全部 AI 抽屉右键置顶 + 点头像进全局私聊
+  ok  C1-8 真实建项目：项目树展开 主群/圆桌/办公室/私聊、改名与归档、单聊 scope 隔离
+  ok  C1-9 单窗口内嵌负责人：点击负责人/旧按钮/旧 IPC 均进私聊、复用 leader:* IPC、全程不开第二窗口
+
+9 passed, 0 failed
+=== C2 测试：HUD 小条 + 设置页 + 跨线接线 ===
+  PASS  C2-U1 设置状态持久化、0600 权限、零密钥、默认值与防越界校验
+  PASS  C2-U2 HUD 停靠坐标计算与边缘吸附判定（left / top / right）
+(electron) 'safeStorage.isEncryptionAvailable' is deprecated and will be removed. Please use 'safeStorage.isAsyncEncryptionAvailable' instead.
+  PASS  C2-E1 启动态主窗口干净（不私自多弹窗）且 settings/keys/balance/mcp/external/auth IPC 全通
+(electron) 'safeStorage.encryptString' is deprecated and will be removed. Please use 'safeStorage.encryptStringAsync' instead.
+(electron) 'safeStorage.decryptString' is deprecated and will be removed. Please use 'safeStorage.decryptStringAsync' instead.
+  PASS  C2-E2 打开真实设置窗口、渲染导航与 AI 账户/MCP/外部软件、保存设置实时隐藏圆桌与办公室
+  PASS  C2-E3 悬浮 HUD 窗口显隐、三边停靠（left / top / right）与真实项目快照渲染
+
+5 passed, 0 failed
+PASS: 1. build/icons 全套 icon-F2 图标资产合法（.icns / .ico / .svg / 多尺寸 PNG）
+PASS: 2. 引导页状态持久化与 IPC 契约（约 3.5 秒定稿 + 贴 key→选成员→建项目 + 零密钥落盘）
+PASS: 3. 交付动画门控：只在整轮交付且测试+复核都过才播、每版本一次、可关可跳
+PASS: 4. 前端产物完整性检查（离线字体、零 CDN、关键交互元素齐全）
+4 passed, 0 failed
+=== C4 测试：群聊气泡 + 权限卡讲人话 + 角色身份卡 + 私聊交给负责人 ===
+  PASS  C4-U1 权限卡讲人话（K-QX A）：程序填事实、风险色不可被 AI 轻描淡写降级、附人话解释
+  PASS  C4-U2 群聊结构化事件转人话气泡（绝不作为命令解析源）
+  PASS  C4-U3 角色身份卡两层结构（位子层 5 栏程序固定 + 这次的活 3 栏，与口吻卡分离）
+  PASS  C4-E1 真窗口渲染权限卡：高风险红色防降级、点击「这是什么意思？」展开、零 XSS
+  PASS  C4-E2 真窗口群聊人话气泡投影 + 点成员弹出 5 栏角色身份卡弹窗
+  PASS  C4-E3 项目内私聊成员显示「交给负责人」按钮、走结构化上报 IPC 并渲染上报回执气泡
+
+6 passed, 0 failed

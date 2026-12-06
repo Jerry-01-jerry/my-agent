@@ -1,0 +1,8 @@
+# S5 真跑日志（B1 MCP + S5F-B 记账/写手 MCP/自动规划 + BX 对标改进 + B2 自接 API 与余额）
+Node 版本：v24.22.1
+耗时：6.3s
+
+- [PASS] B1-MCP: server=secure-filesystem-server@2.4.1, tools=16, readResult=S5_MCP_FILESYSTEM_OK
+- [PASS] S5F-B-Writer: model=deepseek-v4.1-flash, mcpConnected=1, mcpTools=official-fs(16), mcpCalls=mcp__official-fs__read_file/ok, marker=S5FB_WRITER_MCP_OK, planPhase=on(deepseek-v4.1-flash,1轮), subtaskRuns=1, turns=4
+- [PASS] BX-Harness: model=deepseek-flash, projectMap=true, todos=4, turns=5, testPassed=true
+- [PASS] B2-Keys-Balance: guides=6, call=ok, recorded[doubao: calls=1, in=900, out=120, fen=0.1], doubaoReadBack=本月估算已用约 ¥0.0010（1 次调用 · 本地估算）, balances=[deepseek:¥13.15（官方余额） | kimi:¥7.31（官方余额） | doubao:本月估算已用约 ¥0.0010（1 次调用 · 本地估算） | zhipu:本月估算已用约 ¥0.00（0 次调用 · 本地估算） | gemini:本月估算已用约 ¥0.00（0 次调用 · 本地估算） | openai:未配置 key（本地估算）]

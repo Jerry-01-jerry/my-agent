@@ -224,6 +224,7 @@
   #propose-btn { height: 48px; }
   .empty-state { color: #808691; font-size: 13px; line-height: 1.7; padding: 12px 4px; }
 </style>
+<link rel="stylesheet" href="ui/leader-shell.css">
 </head>
 <body>
   <header>
@@ -352,8 +353,9 @@
           </div>
           <div id="proj-notes-notice" class="notice-box" style="display:none"></div>
           <div id="proj-selection-meta" class="task-sub" style="display:none;white-space:pre-wrap;"></div>
+          <div id="proj-search-status" class="task-sub"></div>
           <details id="proj-collapsible-details" hidden>
-            <summary>技术假设与折叠细节（默认收起）</summary>
+            <summary>查看来源、已有方案与技术假设</summary>
             <div id="proj-collapsible-details-text" class="diff-pre"></div>
           </details>
           <div class="proj-field">
@@ -1115,6 +1117,29 @@
       `残余风险：${qs.residualRisk || '发布后你自己运行项目代码，这一步不在沙盒里。'}`;
   }
 
+  function draftSearchLine(search) {
+    const status = search?.performed ? '查了' : '本次未联网';
+    const failures = search?.pages?.filter(page => page.status === 'unavailable').length || 0;
+    return [`联网：${status}`, search?.note, failures && `${failures} 个网址打不开`].filter(Boolean).join(' · ');
+  }
+
+  function showSourceLinks(container, text) {
+    container.replaceChildren();
+    for (const line of text.split('\n')) {
+      if (container.hasChildNodes()) container.append('\n');
+      if (line.startsWith('来源：https://') || line.startsWith('来源：http://')) {
+        const link = document.createElement('a');
+        link.href = line.slice(3);
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.textContent = line.slice(3);
+        container.append('来源：', link);
+      } else {
+        container.append(line);
+      }
+    }
+  }
+
   function formatCollapsibleDetailsText(cd) {
     if (!cd || typeof cd !== 'object') return '';
     const lines = [];
@@ -1125,8 +1150,14 @@
     if (Array.isArray(cd.clarificationSummary) && cd.clarificationSummary.length > 0) {
       lines.push('方向澄清记录：\n' + cd.clarificationSummary.map((s) => `• ${s}`).join('\n'));
     }
-    if (Array.isArray(cd.existingSolutions) && cd.existingSolutions.length > 0) {
-      lines.push('已有方案/结论：\n' + cd.existingSolutions.map((s) => `• ${typeof s === 'string' ? s : JSON.stringify(s)}`).join('\n'));
+    for (const page of cd.webSearch?.pages || []) {
+      const result = page.fact || (page.status === 'unavailable' ? '网址打不开（未取得可核实的正文）' : '未核实网址内容');
+      lines.push(`${result}\n来源：${page.url}`);
+    }
+    if (cd.existingSolutions?.length) {
+      const usage = { use_as_is: '直接用', adapt: '改着用', build_own: '自己做' };
+      lines.push('已有方案：\n' + cd.existingSolutions.map(s => typeof s === 'string' ? s :
+        [s.name, s.summary, s.license && `许可证：${s.license}`, usage[s.recommendation]].filter(Boolean).join(' · ') + (s.sourceUrl ? `\n来源：${s.sourceUrl}` : '')).join('\n'));
     }
     if (Array.isArray(cd.planChanges) && cd.planChanges.length > 0) {
       lines.push('轮间计划调整：\n' + cd.planChanges.map((c) => `• 第 ${c.round} 轮 v${c.revision}: ${c.reason || ''}`).join('\n'));
@@ -1226,6 +1257,7 @@
         const totalCalls = indep.totalEstimate?.calls ?? indep.totalEstimate?.estimatedCalls ?? '-';
         leaderIndepMeta.textContent = [
           `目标：${indep.goal || ''}`,
+          draftSearchLine(indep.collapsibleDetails?.webSearch),
           `测试命令：${indep.testCommand || '待填写'}`,
           `费用提示：${indep.multiplierNotice || `同规格约 ${indep.count} 倍额度`}`,
           `单份基准：约 ${baselineCalls} 次调用 ｜ 对照/复核估算：${cmpCalls} 次调用 ｜ 合计：约 ${totalCalls} 次调用`,
@@ -1666,6 +1698,7 @@
             projSelectionMeta.textContent = '';
           }
         }
+        document.getElementById('proj-search-status').textContent = draftSearchLine(projDraft.collapsibleDetails?.webSearch);
         const draftKey = `${projDraft.planId}:${projDraft.revision}`;
         if (projCollapsibleDetails) {
           const detailsTxt = formatCollapsibleDetailsText(projDraft.collapsibleDetails);
@@ -1674,7 +1707,7 @@
           }
           if (detailsTxt) {
             projCollapsibleDetails.hidden = false;
-            projCollapsibleDetailsText.textContent = detailsTxt;
+            showSourceLinks(projCollapsibleDetailsText, detailsTxt);
           } else {
             projCollapsibleDetails.hidden = true;
             projCollapsibleDetails.open = false;
@@ -3021,7 +3054,12 @@
           leaderRoleSplitMeta.textContent = `原因：${pDelta.reason || ''}\n新增路径：${(pDelta.delta?.addedPaths || []).join('、') || '无'} ｜ 追加次数：${pDelta.delta?.addedCalls ?? 0}${staleDeltaLine}${lastPubLine}`;
         } else if (pMerge) {
           leaderRoleSplitTitle.textContent = `R11 合并发布确认卡（${pMerge.mergeCardId} · v${pMerge.mergeCardVersion}）`;
-          leaderRoleSplitMeta.textContent = `基线散列：${pMerge.baselineTreeHash || '-'}\n冻结散列：${pMerge.finalTreeHash || '-'}\n变更数：${(pMerge.ops || []).length} ｜ 敏感操作：${(pMerge.sensitiveOps || []).length}${lastPubLine}${staleDeltaLine}`;
+          const echo = pMerge.modelEchoSummary;
+          const echoLine = [
+            echo?.requestValue?.length && `\n模型：请求值、未经回显（${echo.requestValue.join('、')}）`,
+            echo?.echoVerified?.length && `\n模型：CLI 已回显（${echo.echoVerified.join('、')}）`,
+          ].filter(Boolean).join('');
+          leaderRoleSplitMeta.textContent = `基线散列：${pMerge.baselineTreeHash || '-'}\n冻结散列：${pMerge.finalTreeHash || '-'}\n变更数：${(pMerge.ops || []).length} ｜ 敏感操作：${(pMerge.sensitiveOps || []).length}${echoLine}${lastPubLine}${staleDeltaLine}`;
         }
         // R11-GF3 ①：负责人窗里分工卡本身是唯一待办时，父容器 #plan-content 也必须是可见的。
         revealRoleSplitOnlyPanel();

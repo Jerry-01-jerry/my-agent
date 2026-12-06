@@ -392,7 +392,7 @@ function dshCredentialStatus({ env = process.env } = {}) {
     code: 'DSH_CREDENTIAL_MISSING',
     reason: 'MISSING_CREDENTIAL',
     detail: 'dsh headless 只认环境变量 DEEPSEEK_API_KEY（该预设禁用了本地凭据与账号插件），当前没有，'
-      + '模型调用会以 MISSING_CREDENTIAL 退出。老板要做的：启动应用前设置 DEEPSEEK_API_KEY（或改用桌面端登录的 profile），再重启应用。',
+      + '模型调用会以 MISSING_CREDENTIAL 退出。老板要做的：请在普通 DeepSeek 成员使用的项目配置中填写 DEEPSEEK_API_KEY，再重启应用。',
   };
 }
 

@@ -1,0 +1,50 @@
+{
+  "id": "creative-landing",
+  "kind": "web",
+  "name": "产品发布与品牌落地页",
+  "description": "深色沉浸式首屏 Hero、品牌主张横幅、四宫格卖点与作品展示区，适合产品官网、活动宣传与项目首页。",
+  "source": {
+    "repo": "StartBootstrap/startbootstrap-creative",
+    "url": "https://github.com/StartBootstrap/startbootstrap-creative",
+    "license": "MIT",
+    "licenseUrl": "https://github.com/StartBootstrap/startbootstrap-creative/blob/master/LICENSE",
+    "author": "Start Bootstrap LLC (David Miller)",
+    "adaptationNote": "改写自 Start Bootstrap Creative 单页结构与暖橙对比视觉，移除外部 CDN 依赖，改为纯离线语义化 HTML/CSS 模板。"
+  },
+  "slots": [
+    "pageTitle", "brand", "navItems", "heroTag", "heroTitle", "heroSubtitle",
+    "ctaText", "ctaHref", "aboutTitle", "aboutBody", "featuresTitle", "features",
+    "showcaseTitle", "showcaseItems", "footerText"
+  ],
+  "sampleData": {
+    "pageTitle": "星舟协作平台 — 多智能体工程交付工作台",
+    "brand": "星舟 StarCraft",
+    "navItems": [
+      { "label": "核心优势", "href": "#about" },
+      { "label": "功能特性", "href": "#features" },
+      { "label": "场景案例", "href": "#showcase" },
+      { "label": "开始使用", "href": "#contact" }
+    ],
+    "heroTag": "2026 全新发布 · 模板驱动交付",
+    "heroTitle": "把想法更快变成可验收的真实成品",
+    "heroSubtitle": "从需求拆解、沙盒编码到 PPT 与网页模板一键生成，全流程隔离执行、自动化测试验收，让团队专注创造本身。",
+    "ctaText": "立即体验工作台",
+    "ctaHref": "#features",
+    "aboutTitle": "为什么团队选择先选模板再填内容？",
+    "aboutBody": "传统自由生成容易排版失控、样式零散。我们内置 10 套经 MIT / Apache-2.0 核验的开源改写模板，先锁版式骨架与设计变量，再填充业务数据，交付一次成型。",
+    "featuresTitle": "四大核心能力",
+    "features": [
+      { "badge": "01", "title": "私有副本隔离", "body": "每次改动都在独立沙盒副本完成，合并前逐项确认，不误伤主仓库。" },
+      { "badge": "02", "title": "双轨模板库", "body": "涵盖 5 套 16:9 演示模板与 5 套离线网页模板，适配学术、商务与工程场景。" },
+      { "badge": "03", "title": "自动视觉校验", "body": "内置无头浏览器截图能力，桌面与移动双视口验收对齐、对比度与留白。" },
+      { "badge": "04", "title": "零外部依赖", "body": "生成的网页与 PPT 全部离线自包含，无外部 CDN，内网与答辩现场即开即用。" }
+    ],
+    "showcaseTitle": "典型交付场景",
+    "showcaseItems": [
+      { "category": "学术答辩", "title": "课程设计与论文汇报", "detail": "暖雅学术模板 + 结论句结构，10 分钟完成 8 页答辩稿。" },
+      { "category": "企业汇报", "title": "季度经营与 KPI 复盘", "detail": "藏青商务母版直出指标卡片与时间轴，管理层一眼看清重点。" },
+      { "category": "产品官网", "title": "新品发布与活动专题", "detail": "响应速度极快的纯静态落地页，轻松部署至任意静态托管。" }
+    ],
+    "footerText": "星舟 StarCraft · 模板 creative-landing 改写自 StartBootstrap/startbootstrap-creative (MIT License)"
+  }
+}

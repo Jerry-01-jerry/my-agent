@@ -10,6 +10,14 @@ const MODEL_ENV = 'DEEPSEEK_MODEL';
 // 完整地址覆盖：兼容本地假服务器（沿用原 deepseek.js 的开关）
 const DEFAULT_URL = 'https://api.deepseek.com/chat/completions';
 const DEFAULT_MODEL = 'deepseek-flash';
+// 模型上下文窗口（token），取自官方文档与 docs/guide/02-keys-and-price.md（2026-12 核对）
+const MODEL_CONTEXT_WINDOWS = Object.freeze({
+  'deepseek-flash': 1000000,
+  'deepseek-v4.1-flash': 1000000,
+  'deepseek-v4-pro': 1000000,
+  'deepseek-chat': 131072,
+  'deepseek-reasoner': 131072,
+});
 
 function getApiKey() {
   return env.get(KEY_ENV);
@@ -90,14 +98,25 @@ async function chat(messages, options = {}) {
   );
 }
 
+function replayAssistant(message, meta) {
+  if (meta && meta.reasoning) {
+    return { ...message, reasoning_content: meta.reasoning };
+  }
+  return message;
+}
+
 module.exports = {
   id: ID,
   label: LABEL,
   keyEnv: KEY_ENV,
   modelEnv: MODEL_ENV,
+  DEFAULT_MODEL,
+  MODEL_CONTEXT_WINDOWS,
+  supportsToolCalls: true,
   chat,
   getApiKey,
   getProjectConfig,
   getProjectAvailability,
   projectChat,
+  replayAssistant,
 };

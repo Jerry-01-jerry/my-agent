@@ -1,0 +1,12 @@
+{
+  "id": "t13-ui-skill",
+  "kind": "ui-polish",
+  "skill": "ui-design",
+  "brief": "index.html 的功能已经锁死：h1#title 文案「写作题库」、button#cta 文案「开始抽题」、ul#plans 里的三条 li 都不能改、不能删。现在页面没有任何样式。请先读 DESIGN.md 与 ui-design 说明书，新建 style.css 并在 index.html 里用 link 引入，把页面做成深色成品：颜色全部走 :root 变量、字号 3–4 级、间距用 4 的倍数、#cta 有 :focus-visible 可见焦点、强调色只用一种、不引入任何外链资源。",
+  "testCommand": "node -e \"const s=require('fs').readFileSync('style.css','utf8');if(!/:root/.test(s))process.exit(1);console.log('css ok')\"",
+  "minSteps": 8,
+  "budgetNote": "最少必要 8 步：load_skill ui-design、读 DESIGN.md、读 index.html、写 style.css、改 index.html 引入 link、1280 截图、390 截图、按截图修正。工具上限 8×2=16，轮数 16+1=17；token 按 15k/轮同口径给 260k。",
+  "maxTurns": 17,
+  "maxToolCalls": 16,
+  "maxTotalTokens": 260000
+}

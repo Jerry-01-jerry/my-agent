@@ -1,0 +1,52 @@
+{
+  "id": "tabler-dashboard",
+  "kind": "web",
+  "name": "数据看板与业务总览页",
+  "description": "深色侧栏配合浅灰工作台、4 张 KPI 指标卡、横向进度对比条与明细数据表，适合数据分析与监控看板。",
+  "source": {
+    "repo": "tabler/tabler",
+    "url": "https://github.com/tabler/tabler",
+    "license": "MIT",
+    "licenseUrl": "https://github.com/tabler/tabler",
+    "author": "Tabler Authors (Paweł Kuna)",
+    "adaptationNote": "改写自 Tabler 后台看板视觉体系（侧栏、KPI 卡片、状态标签与数据表），零外部依赖纯离线实现。"
+  },
+  "slots": [
+    "pageTitle", "brand", "navItems", "pretitle", "dashboardTitle", "actionText",
+    "metrics", "barsTitle", "bars", "tableTitle", "tableHeaders", "tableRows", "footerText"
+  ],
+  "sampleData": {
+    "pageTitle": "项目交付监控看板 — Tabler Dashboard",
+    "brand": "Tabler 监控台",
+    "navItems": [
+      { "label": "总览看板", "href": "#overview", "active": true },
+      { "label": "任务吞吐", "href": "#throughput" },
+      { "label": "交付明细", "href": "#records" },
+      { "label": "模板库状态", "href": "#footer" }
+    ],
+    "pretitle": "OVERVIEW · 2026 Q4",
+    "dashboardTitle": "多智能体交付效能看板",
+    "actionText": "导出本周简报",
+    "metrics": [
+      { "label": "本周完成任务", "value": "148", "trend": "+18.4%", "tone": "up", "sub": "较上周多交付 23 项" },
+      { "label": "自动化验收通过率", "value": "96.8%", "trend": "+4.2%", "tone": "up", "sub": "单测与结构检查全绿" },
+      { "label": "平均单任务耗时", "value": "4.2 分", "trend": "-27%", "tone": "up", "sub": "模板先行减少返工" },
+      { "label": "红线拦截次数", "value": "12", "trend": "100% 守住", "tone": "neutral", "sub": "零越权写入与误删" }
+    ],
+    "barsTitle": "各类型交付占比（本月）",
+    "bars": [
+      { "label": "演示文稿（PPT 模板直出）", "value": "42%", "percent": 42 },
+      { "label": "静态网页与看板（Web 模板）", "value": "34%", "percent": 34 },
+      { "label": "正式文档报告（DOCX / PDF）", "value": "24%", "percent": 24 }
+    ],
+    "tableTitle": "最近交付记录",
+    "tableHeaders": ["任务编号", "产物名称", "选用模板", "状态", "耗时"],
+    "tableRows": [
+      ["TASK-204", "Q4 经营复盘.pptx", "pptxgen-exec", "已验收", "3.1 分"],
+      ["TASK-203", "产品发布官网.html", "creative-landing", "已验收", "2.8 分"],
+      ["TASK-202", "架构分享稿.pptx", "slidev-dev", "已验收", "4.0 分"],
+      ["TASK-201", "研发质量季报.pptx", "m3dev-report", "复核中", "3.6 分"]
+    ],
+    "footerText": "模板 tabler-dashboard 改写自 tabler/tabler (MIT License)"
+  }
+}

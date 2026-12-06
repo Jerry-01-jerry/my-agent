@@ -159,6 +159,7 @@ function makeFixture({ writerEcho = 'verified', reviewerVerdict = 'pass', writer
 
   const prov = (id) => (id === 'gemini' ? { chat: async () => ({ ok: true, message: { content: '读完了' } }) } : null);
   const pm = createManager({
+    getDefaultLeader: () => 'openai',
     spaceId: SPACE_ID,
     groupChat: createGroupChat({ spaceId: SPACE_ID, getProvider: prov, availabilityOf: async (id) => id === 'gemini' }),
     getProvider: prov,

@@ -1,0 +1,61 @@
+{
+  "id": "simple-admin",
+  "kind": "web",
+  "name": "运营管理与多模块控制台",
+  "description": "清爽白顶栏加石板灰菜单、四色汇总卡、双栏分析面板与操作记录表，适合后台管理、工具控制台与工单系统。",
+  "source": {
+    "repo": "alexisbriandev/bootstrap-simple-admin-template",
+    "url": "https://github.com/alexisbriandev/bootstrap-simple-admin-template",
+    "license": "Apache-2.0",
+    "licenseUrl": "https://github.com/alexisbriandev/bootstrap-simple-admin-template",
+    "author": "Pro Dev Ph / Alexis Brian",
+    "adaptationNote": "改写自 Bootstrap Simple Admin Template 顶栏+侧栏+四色指标卡控制台结构，零外部依赖纯离线实现。"
+  },
+  "slots": [
+    "pageTitle", "brand", "topbarRight", "navItems", "consoleTitle", "consoleSubtitle",
+    "tiles", "leftPanelTitle", "channels", "rightPanelTitle", "statuses",
+    "tableTitle", "tableHeaders", "tableRows", "footerText"
+  ],
+  "sampleData": {
+    "pageTitle": "模板库与工单运营控制台 — Simple Admin",
+    "brand": "Simple Admin",
+    "topbarRight": "运营控制台 · Apache-2.0",
+    "navItems": [
+      { "label": "运行总览", "href": "#summary", "active": true },
+      { "label": "模板分发", "href": "#analytics" },
+      { "label": "工单日志", "href": "#audit" },
+      { "label": "系统设置", "href": "#footer" }
+    ],
+    "consoleTitle": "工具箱运营控制台",
+    "consoleSubtitle": "实时掌握模板选用分布、系统健康度与最近工单执行状态",
+    "tiles": [
+      { "tone": "indigo", "label": "活跃模板总数", "value": "10 套", "foot": "PPT 5 套 · 网页 5 套" },
+      { "tone": "emerald", "label": "今日调用成功", "value": "312 次", "foot": "成功率 99.4%" },
+      { "tone": "amber", "label": "待人工确认", "value": "3 项", "foot": "红线门控正常生效" },
+      { "tone": "sky", "label": "合规协议校验", "value": "100%", "foot": "全量 MIT / Apache-2.0" }
+    ],
+    "leftPanelTitle": "热门模板调用占比",
+    "channels": [
+      { "name": "creative-landing（产品落地页）", "count": "94 次", "percent": 78 },
+      { "name": "pptxgen-exec（商务高管风）", "count": "82 次", "percent": 68 },
+      { "name": "tabler-dashboard（数据看板）", "count": "71 次", "percent": 59 },
+      { "name": "marp-gaia（学术答辩风）", "count": "65 次", "percent": 54 }
+    ],
+    "rightPanelTitle": "子系统运行状态",
+    "statuses": [
+      { "name": "OOXML PPTX 渲染器", "state": "正常", "detail": "平均耗时 18ms" },
+      { "name": "网页模板槽位引擎", "state": "正常", "detail": "HTML 转义已开启" },
+      { "name": "路径沙盒守卫", "state": "正常", "detail": "零越权拦截记录" },
+      { "name": "无头截图验收服务", "state": "正常", "detail": "Electron Offscreen 就绪" }
+    ],
+    "tableTitle": "最近工单执行记录",
+    "tableHeaders": ["工单 ID", "模块", "选用模板", "结果", "更新时间"],
+    "tableRows": [
+      ["OPS-901", "网页生成", "simple-admin", "已交付", "12-03 14:20"],
+      ["OPS-900", "PPT 生成", "m3dev-report", "已交付", "12-03 13:55"],
+      ["OPS-899", "网页生成", "clean-blog", "已交付", "12-03 13:18"],
+      ["OPS-898", "PPT 生成", "reveal-editorial", "已交付", "12-03 12:42"]
+    ],
+    "footerText": "模板 simple-admin 改写自 alexisbriandev/bootstrap-simple-admin-template (Apache-2.0 License)"
+  }
+}

@@ -22,6 +22,7 @@ const { redactText } = require('../context');
 const CASUAL_SPACE_ID = 'casual';
 const SPACE_ID_RE = /^(casual|spc-[a-z0-9_-]{4,48})$/;
 const DEFAULT_PROVIDER_ORDER = ['deepseek', 'openai', 'kimi', 'gemini', 'doubao'];
+const NON_CHAT_MEMBER_IDS = new Set(['qoder', 'codebuddy', 'kiro', 'autoclaw', 'copilot', 'dsh']);
 const MAX_MESSAGES_PER_CHANNEL = 2000; // P2-1: 每群每通道保留最近 2000 条，更早只留摘要
 
 function isValidSpaceId(id) {
@@ -134,6 +135,19 @@ function sanitizeSourcesForDisk(sources, secrets) {
   return out.length ? out : undefined;
 }
 
+function copyMessageAttachments(out, message, secrets) {
+  if (typeof message.displayText === 'string') out.displayText = redactText(message.displayText, secrets);
+  if (Array.isArray(message.images)) {
+    out.images = message.images.filter(file => typeof file === 'string').slice(0, 4);
+  }
+  if (Array.isArray(message.attachments)) {
+    out.attachments = message.attachments.filter(item => item && typeof item.path === 'string').slice(0, 4).map(item => ({
+      path: item.path,
+      name: redactText(String(item.name || ''), secrets),
+    }));
+  }
+}
+
 function sanitizeSingleMsgForDisk(m, secrets) {
   if (!m || typeof m !== 'object') return null;
   const role = m.role === 'user' || m.role === 'assistant' || m.role === 'notice' ? m.role : null;
@@ -146,6 +160,8 @@ function sanitizeSingleMsgForDisk(m, secrets) {
     status: m.status === 'streaming' ? 'interrupted' : (m.status || 'complete'),
     origin: m.origin === 'project_local' || m.origin === 'mixed' ? 'project_local' : 'public',
   };
+  copyMessageAttachments(out, m, secrets);
+  if (typeof m.dmMemberId === 'string' && m.dmMemberId) out.dmMemberId = m.dmMemberId;
   if (typeof m.provider === 'string' && m.provider) out.provider = m.provider;
   if (typeof m.reason === 'string' && m.reason) out.reason = redactText(m.reason, secrets).slice(0, 200);
   if (typeof m.requestId === 'string' && m.requestId) out.requestId = m.requestId;
@@ -174,6 +190,7 @@ function sanitizeGroupMsgForDisk(m, secrets) {
     status: m.status === 'streaming' ? 'interrupted' : (m.status || 'complete'),
     origin: m.origin === 'project_local' || m.origin === 'mixed' ? 'project_local' : 'public',
   };
+  copyMessageAttachments(out, m, secrets);
   if (typeof m.errorCode === 'string' && m.errorCode) out.errorCode = m.errorCode;
   if (typeof m.errorStatus === 'number' && m.errorStatus > 0) out.errorStatus = m.errorStatus;
   if (typeof m.errorDetail === 'string' && m.errorDetail) out.errorDetail = redactText(m.errorDetail, secrets).slice(0, 200);
@@ -193,6 +210,44 @@ function sanitizeLeaderLogForDisk(e, secrets) {
     kind: typeof e.kind === 'string' ? e.kind : 'notice',
     text: redactText(typeof e.text === 'string' ? e.text : '', secrets),
   };
+  copyMessageAttachments(out, e, secrets);
+  if (e.chatView === 'leader' || e.chatView === 'main') out.chatView = e.chatView;
+  if (typeof e.displayText === 'string') out.displayText = redactText(e.displayText, secrets);
+  if (e.kind === 'user' && e.planAction === true) out.planAction = true;
+  if (typeof e.cardId === 'string') out.cardId = e.cardId;
+  if (['manager', 'engineer', 'reviewer'].includes(e.workRole)) out.workRole = e.workRole;
+  if (['answered', 'dispatched', 'approved', 'rejected'].includes(e.resolvedStatus)) out.resolvedStatus = e.resolvedStatus;
+  if (Array.isArray(e.selectedLabels)) {
+    out.selectedLabels = e.selectedLabels.filter(s => typeof s === 'string').map(s => redactText(s, secrets));
+  }
+  if (e.selectedOptionIds && typeof e.selectedOptionIds === 'object' && !Array.isArray(e.selectedOptionIds)) {
+    const clean = {};
+    for (const [k, v] of Object.entries(e.selectedOptionIds)) {
+      if (typeof k === 'string' && typeof v === 'string') clean[k] = v;
+    }
+    if (Object.keys(clean).length) out.selectedOptionIds = clean;
+  }
+  if (e.kind === 'work_clarification' && Array.isArray(e.questions)) {
+    out.questions = e.questions.map(q => ({ id: q.id, prompt: redactText(q.prompt, secrets),
+      options: q.options.map(o => ({ id: o.id, label: redactText(o.label, secrets), recommended: o.recommended })) }));
+  }
+  if (e.kind === 'delivery') {
+    out.technicalDetail = redactText(String(e.technicalDetail || ''), secrets);
+    out.deliverables = (e.deliverables || []).filter(file => typeof file === 'string').map(file => redactText(file, secrets));
+    out.canContinue = Boolean(e.canContinue);
+    if (e.continueContext && out.canContinue) {
+      const { text, ownerWords, files } = e.continueContext;
+      out.continueContext = {
+        text: redactText(String(text || ''), secrets),
+        ownerWords: redactText(String(ownerWords || ''), secrets),
+        files: (files || []).filter(file => typeof file === 'string').map(file => redactText(file, secrets)),
+      };
+    }
+  }
+  if (e.kind === 'work_progress' && Number.isSafeInteger(e.repeatCount)) out.repeatCount = e.repeatCount;
+
+  if (typeof e.providerId === 'string') out.providerId = e.providerId;
+  if (typeof e.model === 'string') out.model = e.model;
   if (typeof e.runId === 'string') out.runId = e.runId;
   if (typeof e.planId === 'string') out.planId = e.planId;
   if (typeof e.revision === 'number') out.revision = e.revision;
@@ -318,6 +373,18 @@ function createSpacesManager(deps = {}) {
   const onGroupEvent = typeof deps.onGroupEvent === 'function' ? deps.onGroupEvent : () => {};
   const onLeaderEvent = typeof deps.onLeaderEvent === 'function' ? deps.onLeaderEvent : () => {};
   const runtimeFactoryDeps = deps.runtimeDeps || {};
+  const isValidLeaderProvider = typeof deps.isValidLeaderProvider === 'function'
+    ? (id) => Boolean(deps.isValidLeaderProvider(id))
+    : (id) => typeof id === 'string' && (
+        id === 'auto' ||
+        providerOrder.includes(id) ||
+        id === 'zhipu' ||
+        id === 'qwen' ||
+        /^[a-z0-9][a-z0-9_-]{0,47}$/i.test(id)
+      );
+  const resolveDefaultLeaderProvider = typeof deps.resolveDefaultLeaderProvider === 'function'
+    ? deps.resolveDefaultLeaderProvider
+    : () => 'deepseek';
   const isSpaceAutonomyV2Enabled = typeof deps.isSpaceAutonomyV2Enabled === 'function'
     ? (sid) => Boolean(deps.isSpaceAutonomyV2Enabled(sid))
     : (sid) => Boolean(
@@ -348,11 +415,11 @@ function createSpacesManager(deps = {}) {
   }
 
   function normalizeLeaderBinding(raw, fallbackProvider = 'auto') {
-    const prov = typeof raw?.providerId === 'string' && (raw.providerId === 'auto' || providerOrder.includes(raw.providerId))
+    const prov = typeof raw?.providerId === 'string' && isValidLeaderProvider(raw.providerId)
       ? raw.providerId
-      : (typeof fallbackProvider === 'string' && (fallbackProvider === 'auto' || providerOrder.includes(fallbackProvider)) ? fallbackProvider : 'auto');
+      : (typeof fallbackProvider === 'string' && isValidLeaderProvider(fallbackProvider) ? fallbackProvider : 'auto');
     const pendingRaw = raw && raw.pending && typeof raw.pending === 'object' ? raw.pending : null;
-    const pending = pendingRaw && typeof pendingRaw.providerId === 'string' && (pendingRaw.providerId === 'auto' || providerOrder.includes(pendingRaw.providerId))
+    const pending = pendingRaw && typeof pendingRaw.providerId === 'string' && isValidLeaderProvider(pendingRaw.providerId)
       ? {
           providerId: pendingRaw.providerId,
           model: typeof pendingRaw.model === 'string' && pendingRaw.model ? pendingRaw.model : null,
@@ -433,6 +500,7 @@ function createSpacesManager(deps = {}) {
     const secrets = getExtraSecrets();
     const st = spaceStates.get(spaceId) || createEmptySpaceState(spaceId);
     const rt = runtimes.get(spaceId);
+    const retainHistory = entries => spaceId === CASUAL_SPACE_ID ? entries.slice(-MAX_MESSAGES_PER_CHANNEL) : entries;
 
     const out = {
       schemaVersion: 1,
@@ -440,8 +508,7 @@ function createSpacesManager(deps = {}) {
       single: {
         sessionId: rt ? rt.single.sessionId : st.single.sessionId,
         seq: rt ? rt.single.seq : st.single.seq,
-        messages: (rt ? rt.single.messages : st.single.messages)
-          .slice(-MAX_MESSAGES_PER_CHANNEL)
+        messages: retainHistory(rt ? rt.single.messages : st.single.messages)
           .map((m) => sanitizeSingleMsgForDisk(m, secrets))
           .filter(Boolean),
         summary: sanitizeSummaryForDisk(rt ? rt.single.summary : st.single.summary, secrets),
@@ -452,7 +519,7 @@ function createSpacesManager(deps = {}) {
           return {
             sessionId: g.sessionId,
             seq: g.seq,
-            messages: (g.messages || []).slice(-MAX_MESSAGES_PER_CHANNEL).map((m) => sanitizeGroupMsgForDisk(m, secrets)).filter(Boolean),
+            messages: retainHistory(g.messages || []).map((m) => sanitizeGroupMsgForDisk(m, secrets)).filter(Boolean),
             summary: sanitizeSummaryForDisk(g.summary, secrets),
             lastTopic: typeof g.lastTopic === 'string' && g.lastTopic ? redactText(g.lastTopic, secrets) : null,
             completedRounds: Number(g.completedRounds || 0),
@@ -461,7 +528,7 @@ function createSpacesManager(deps = {}) {
         return {
           sessionId: st.group.sessionId,
           seq: st.group.seq,
-          messages: (st.group.messages || []).slice(-MAX_MESSAGES_PER_CHANNEL).map((m) => sanitizeGroupMsgForDisk(m, secrets)).filter(Boolean),
+          messages: retainHistory(st.group.messages || []).map((m) => sanitizeGroupMsgForDisk(m, secrets)).filter(Boolean),
           summary: sanitizeSummaryForDisk(st.group.summary, secrets),
           lastTopic: st.group.lastTopic ? redactText(st.group.lastTopic, secrets) : null,
           completedRounds: st.group.completedRounds || 0,
@@ -473,7 +540,7 @@ function createSpacesManager(deps = {}) {
           return {
             sessionId: l.sessionId,
             seq: l.seq,
-            log: (l.log || []).slice(-MAX_MESSAGES_PER_CHANNEL).map((e) => sanitizeLeaderLogForDisk(e, secrets)).filter(Boolean),
+            log: retainHistory(l.log || []).map((e) => sanitizeLeaderLogForDisk(e, secrets)).filter(Boolean),
             summary: sanitizeSummaryForDisk(l.summary, secrets),
             selectedLeaderProvider: l.selectedLeaderProvider || 'auto',
             draftConversation: (l.draftConversation || []).map((t) => ({
@@ -826,7 +893,7 @@ function createSpacesManager(deps = {}) {
             : channel === 'leader' ? (rt.leader.getSessionId ? rt.leader.getSessionId() : null)
               : null;
       if (curSid && curSid !== scope.sessionId) {
-        return { ok: false, error: 'STALE_CONTEXT', detail: '该会话已清空重建，旧操作已作废。' };
+        return { ok: false, error: 'STALE_CONTEXT', detail: '这次操作已过期，请刷新后重试。' };
       }
     }
     return { ok: true, spaceId: reqSpaceId, selectionRevision };
@@ -1021,7 +1088,7 @@ function createSpacesManager(deps = {}) {
     };
   }
 
-  function createSpace({ rawDir, name = '', memberIds = null, restoreArchived = true } = {}) {
+  function createSpace({ rawDir, name = '', memberIds = null, leaderProviderId = null, leaderOnlyInitial = true, restoreArchived = true } = {}) {
     const v = validateProjectFolder(rawDir, { appRoot });
     if (!v.ok) return v;
 
@@ -1092,16 +1159,20 @@ function createSpacesManager(deps = {}) {
       typeof name === 'string' && name.trim()
         ? name.trim().slice(0, 60)
         : path.basename(v.realPath) || '新项目';
+    // X12：新建项目第一步选项目经理（默认 DeepSeek），初始主群仅老板 + 项目经理；显式传 memberIds 时尊重调用方
+    const chosenLeader = typeof leaderProviderId === 'string' && leaderProviderId.trim()
+      ? leaderProviderId.trim()
+      : 'deepseek';
     const validMembers = Array.isArray(memberIds)
-      ? memberIds.filter((id) => providerOrder.includes(id))
-      : providerOrder.slice();
+      ? memberIds.filter((id) => typeof id === 'string' && id.trim() && !NON_CHAT_MEMBER_IDS.has(id.trim()))
+      : (leaderOnlyInitial ? [chosenLeader] : providerOrder.slice());
 
     const now = Date.now();
     const meta = {
       spaceId,
       name: cleanName,
       isCasual: false,
-      memberIds: validMembers.length ? validMembers : providerOrder.slice(),
+      memberIds: validMembers.length ? validMembers : [chosenLeader],
       archived: false,
       binding: {
         projectId: v.projectId,
@@ -1113,7 +1184,9 @@ function createSpacesManager(deps = {}) {
       },
       bindingStatus: 'ok',
       bindingWarning: null,
-      leaderBinding: normalizeLeaderBinding(null, 'auto'),
+      leaderBinding: (typeof leaderProviderId === 'string' && leaderProviderId.trim())
+        ? normalizeLeaderBinding({ mode: 'pinned', providerId: chosenLeader }, 'pinned')
+        : normalizeLeaderBinding(null, 'auto'),
       collaborationMode: normalizeCollaborationMode(null),
       createdAt: now,
       updatedAt: now,
@@ -1244,7 +1317,7 @@ function createSpacesManager(deps = {}) {
     if (meta.archived) {
       return { ok: false, error: 'SPACE_ARCHIVED', detail: '已归档项目群不可修改负责人设置。' };
     }
-    if (typeof providerId !== 'string' || (providerId !== 'auto' && !providerOrder.includes(providerId))) {
+    if (typeof providerId !== 'string' || !isValidLeaderProvider(providerId)) {
       return { ok: false, error: 'INVALID_LEADER_PROVIDER', detail: `不支持的负责人模型：${providerId}` };
     }
     const curBinding = normalizeLeaderBinding(meta.leaderBinding);
@@ -1259,7 +1332,7 @@ function createSpacesManager(deps = {}) {
     const v2On = isSpaceAutonomyV2Enabled(spaceId);
 
     if (activeRun) {
-      const targetProvider = providerId === 'auto' ? 'openai' : providerId;
+      const targetProvider = providerId === 'auto' ? (resolveDefaultLeaderProvider() || 'deepseek') : providerId;
       const targetModel = model || (targetProvider === 'openai' ? 'codex-cli' : targetProvider === 'deepseek' ? (rt?.leader?.getState?.()?.config?.deepseekModel || 'deepseek-v4-pro') : null);
       if (v2On && activeRun.roundLeader && typeof rt?.leader?.projectManager?.scheduleRoundLeader === 'function') {
         const sched = rt.leader.projectManager.scheduleRoundLeader({
@@ -1401,6 +1474,9 @@ function createSpacesManager(deps = {}) {
     if (!['single', 'group', 'leader'].includes(channel)) {
       return { ok: false, error: 'INVALID_CHANNEL', detail: '无效的会话入口。' };
     }
+    if (spaceId !== CASUAL_SPACE_ID) {
+      return { ok: false, error: 'PROJECT_HISTORY_PROTECTED', detail: '项目对话会保留。' };
+    }
     const rt = getRuntime(spaceId);
     if (!rt) return { ok: false, error: 'SPACE_NOT_FOUND', detail: '空间运行时不可用。' };
 
@@ -1487,6 +1563,23 @@ function createSpacesManager(deps = {}) {
     archiveSpace,
     unarchiveSpace,
     setMembers,
+    admitMembers: (spaceId, toAdd = []) => {
+      const meta = spacesMeta.get(spaceId);
+      if (!meta || meta.isCasual) return { ok: false, error: 'SPACE_NOT_FOUND' };
+      const cur = Array.isArray(meta.memberIds) ? meta.memberIds.slice() : [];
+      const added = [];
+      for (const id of (Array.isArray(toAdd) ? toAdd : [])) {
+        const cid = typeof id === 'string' ? id.trim() : '';
+        if (cid && !NON_CHAT_MEMBER_IDS.has(cid) && !cur.includes(cid)) {
+          cur.push(cid);
+          added.push(cid);
+        }
+      }
+      meta.memberIds = cur;
+      meta.updatedAt = Date.now();
+      commitIndexSync();
+      return { ok: true, spaceId, memberIds: cur.slice(), added, space: toPublicSpace(meta) };
+    },
     setSpaceLeader,
     isSpaceAutonomyV2Enabled,
     resetSession,

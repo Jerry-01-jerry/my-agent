@@ -7,16 +7,111 @@
     "start": "electron .",
     "test": "node test/unit.js",
     "test:integration": "electron test/integration.js",
-    "bakeoff": "node scripts/bakeoff.js"
+    "bakeoff": "node scripts/bakeoff.js",
+    "dist:mac": "electron-builder --mac",
+    "dist:chat": "electron-builder --mac --config build/electron-builder-chat.yml",
+    "dist:cli": "node build/make-cli-package.js",
+    "dist:all": "npm run dist:cli && npm run dist:mac && npm run dist:chat"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "type": "commonjs",
   "devDependencies": {
-    "electron": "^45.3.2"
+    "electron": "^45.3.2",
+    "electron-builder": "26.0.12"
   },
   "dependencies": {
     "acorn": "8.18.0"
+  },
+  "build": {
+    "appId": "com.myagent.harness",
+    "productName": "my-agent",
+    "artifactName": "my-agent-${version}-mac-${arch}.${ext}",
+    "copyright": "Copyright © 2026 my-agent",
+    "asar": true,
+    "npmRebuild": false,
+    "electronLanguages": [
+      "en",
+      "zh_CN",
+      "zh_TW"
+    ],
+    "directories": {
+      "output": "build/dist",
+      "buildResources": "build"
+    },
+    "extraMetadata": {
+      "name": "my-agent",
+      "description": "my-agent：多 AI 协作桌面应用（负责人 + 写手 + 测试员 + 复核员）",
+      "author": {
+        "name": "my-agent"
+      }
+    },
+    "files": [
+      "package.json",
+      "main.js",
+      "preload.js",
+      "leader-preload.js",
+      "index.html",
+      "leader.html",
+      "leader.js",
+      "group-chat.js",
+      "context.js",
+      "tools.js",
+      "agent-tools.js",
+      "router.js",
+      "deepseek.js",
+      "config.json",
+      "providers/**/*",
+      "workers/**/*",
+      "project/**/*",
+      "skills/**/*",
+      "toolbox/**/*",
+      "auth/**/*",
+      "ipc/**/*",
+      "ui/**/*",
+      "scripts/sandbox/**/*",
+      "!**/.env",
+      "!**/.env.*",
+      "!**/*.md",
+      "skills/**/*.md",
+      "!**/*.map",
+      "!**/__pycache__/**",
+      "!**/*.pyc"
+    ],
+    "afterPack": "build/after-pack.js",
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ],
+      "category": "public.app-category.developer-tools",
+      "icon": "build/icons/icon.icns",
+      "identity": null,
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "darkModeSupport": true,
+      "minimumSystemVersion": "12.0"
+    },
+    "dmg": {
+      "title": "my-agent ${version}",
+      "icon": "build/icons/icon.icns",
+      "contents": [
+        {
+          "x": 140,
+          "y": 200
+        },
+        {
+          "x": 400,
+          "y": 200,
+          "type": "link",
+          "path": "/Applications"
+        }
+      ]
+    }
   }
 }

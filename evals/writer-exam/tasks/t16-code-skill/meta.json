@@ -1,0 +1,11 @@
+{
+  "id": "t16-code-skill",
+  "kind": "feature",
+  "skill": "code",
+  "brief": "按 code 说明书改 lib/orders.js，让 tests/run.js 通过：普通会员不打折（1000），vip 打 9 折（900），student 打 8 折（800）；subtotal 行为不能变。先读 PROJECT.md、先跑一遍测试拿基线，改完再跑同一命令，交付时说明改了什么。",
+  "testCommand": "node tests/run.js",
+  "maxTurns": 8,
+  "maxToolCalls": 8,
+  "maxTotalTokens": 60000,
+  "budgetNote": "轮数下限 2026-12-04 统一提到 8（原 5 轮贴地，末轮常是工具调用被截停）；工具与 token 上限不变，8 轮是兜底不是配额。"
+}

@@ -1,0 +1,87 @@
+{
+  "id": "pptxgen-exec",
+  "kind": "ppt",
+  "name": "商务高管汇报风",
+  "description": "经典藏青深蓝配商务天蓝与冰蓝卡片，适合管理层周月报、商业提案、KPI 指标复盘与融资路演。",
+  "source": {
+    "repo": "gitbrent/PptxGenJS",
+    "url": "https://github.com/gitbrent/PptxGenJS",
+    "license": "MIT",
+    "licenseUrl": "https://github.com/gitbrent/PptxGenJS/blob/master/LICENSE",
+    "author": "Brent Ely",
+    "adaptationNote": "借鉴 PptxGenJS 商务母版配色、顶部导航栏与 KPI 卡片布局范式，改写为纯 OOXML 16:9 PPTX 模板配置。"
+  },
+  "theme": {
+    "name": "pptxgen-exec",
+    "coverStyle": "exec-classic",
+    "primary": "003366",
+    "accent": "0088CC",
+    "dark": "001F3F",
+    "text": "0F172A",
+    "muted": "475569",
+    "bg": "FFFFFF",
+    "cardBg": "F0F6FC",
+    "border": "C8DCF0",
+    "coverBg": "003366",
+    "coverText": "FFFFFF",
+    "coverSubtext": "D6E8F8",
+    "fontEa": "PingFang SC",
+    "fontLatin": "Calibri"
+  },
+  "recommendedLayouts": ["cover", "metrics", "two-column", "cards", "closing"],
+  "sampleDeck": {
+    "title": "2026 Q4 业务增长与核心指标复盘",
+    "subtitle": "季度经营简报 · 战略执行与下一阶段资源配置",
+    "author": "战略运营中心",
+    "date": "2026-12",
+    "tag": "EXECUTIVE BRIEFING · Q4",
+    "footer": "pptxgen-exec · 改写自 gitbrent/PptxGenJS (MIT)",
+    "slides": [
+      {
+        "layout": "cover",
+        "tag": "EXECUTIVE SUMMARY · 2026 Q4",
+        "title": "2026 Q4 经营增长复盘",
+        "subtitle": "核心收入超预期达成，企业级订阅留存创年度新高",
+        "meta": "战略运营中心  |  2026 年 12 月"
+      },
+      {
+        "layout": "metrics",
+        "title": "核心经营指标全面超额达成",
+        "subtitle": "对比 Q4 季度预算目标（单位：人民币）",
+        "metrics": [
+          { "value": "¥4,820万", "label": "季度总营收", "detail": "达成率 112.6% · 环比 +24%" },
+          { "value": "128%", "label": "净收入留存 NRR", "detail": "大客户增购驱动" },
+          { "value": "68.4%", "label": "综合毛利率", "detail": "同比提升 5.2 个百分点" },
+          { "value": "34 天", "label": "回款周期 DSO", "detail": "优于行业均值 11 天" }
+        ]
+      },
+      {
+        "layout": "two-column",
+        "title": "增长驱动因素与待解瓶颈",
+        "left": {
+          "title": "三大正向拉动",
+          "bullets": ["华东/华南行业标杆客户集中签约", "模板化交付使实施周期缩短 40%", "老客转介绍贡献 31% 新增商机"]
+        },
+        "right": {
+          "title": "重点风险与应对",
+          "bullets": ["长尾中小客续费率略低于预期", "定制需求占比偏高，推进标准包", "增配售前架构师覆盖重点区域"]
+        }
+      },
+      {
+        "layout": "cards",
+        "title": "2027 Q1 三大优先举措",
+        "cards": [
+          { "title": "渠道扩张", "bullets": ["新增 12 家区域伙伴", "联合方案标准报价", "季度赋能培训"] },
+          { "title": "产品升级", "bullets": ["上线行业模板市场", "开放 API 自动化对接", "优化移动端审批"] },
+          { "title": "效率提升", "bullets": ["交付人天下降 25%", "自动化巡检覆盖 95%", "建立客户健康度预警"] }
+        ]
+      },
+      {
+        "layout": "closing",
+        "tag": "DECISION REQUIRED",
+        "title": "请管理层审批 Q1 预算方案",
+        "subtitle": "目标新增研发与渠道投入 ¥650 万，预计 Q2 实现正向回收"
+      }
+    ]
+  }
+}

@@ -1,0 +1,46 @@
+{
+  "at": "2026-12-04T03:18:11.466Z",
+  "provider": "stub",
+  "model": "stub-writer",
+  "passed": 2,
+  "total": 2,
+  "tokens": 29400,
+  "spendYuan": 0,
+  "turns": 5,
+  "toolCalls": 3,
+  "compactions": 0,
+  "rows": [
+    {
+      "id": "t13-ui-skill",
+      "kind": "ui-polish",
+      "pass": true,
+      "detail": "ok（字号 3 级，间距声明 3 处）",
+      "loopOk": true,
+      "code": null,
+      "loopDetail": "",
+      "turns": 3,
+      "toolCalls": 2,
+      "tokens": 19560,
+      "spendYuan": 0,
+      "compactions": 0,
+      "durationMs": 50,
+      "workspace": "/var/folders/rr/2qpzttyx1wx40qq10f3kf_1w0000gn/T/writer-exam-TRPwgD/t13-ui-skill"
+    },
+    {
+      "id": "t14-ppt-skill",
+      "kind": "deck",
+      "pass": true,
+      "detail": "ok（6 页，sources 3 条）",
+      "loopOk": true,
+      "code": null,
+      "loopDetail": "",
+      "turns": 2,
+      "toolCalls": 1,
+      "tokens": 9840,
+      "spendYuan": 0,
+      "compactions": 0,
+      "durationMs": 37,
+      "workspace": "/var/folders/rr/2qpzttyx1wx40qq10f3kf_1w0000gn/T/writer-exam-TyjquS/t14-ppt-skill"
+    }
+  ]
+}
