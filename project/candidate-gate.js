@@ -1091,7 +1091,7 @@ async function evaluateCandidate(input = {}) {
   if (!baselineDir || !candidateDir) {
     const reasons = [
       { code: 'MISSING_DIRECTORY', detail: '缺少基线目录或候选目录。' },
-      { code: 'CREDENTIAL_SCAN_INCOMPLETE', detail: '无法开始凭证扫描，拒绝复核及发布。' },
+      { code: 'CREDENTIAL_SCAN_INCOMPLETE', detail: '没能检查改动里有没有密钥，这次先不合并。' },
     ];
     return {
       status: 'blocked',
@@ -1200,7 +1200,7 @@ async function evaluateCandidate(input = {}) {
   if (dependencyChanges.requiresHostRebuild) {
     reasons.push({
       code: 'DEPENDENCIES_CHANGED',
-      detail: '候选改了依赖或安装配置，需要老板确认，并由宿主按清单重建（沙盒内不装包）。',
+      detail: '这版改了依赖或安装设置，确认后会按新设置安装。',
     });
   }
 

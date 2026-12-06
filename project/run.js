@@ -117,6 +117,7 @@ const {
   DISABLED_STATUS_TEXT: AUTOCLAW_DISABLED_STATUS_TEXT,
 } = require('../workers/autoclaw');
 const { ErrorCode, sanitizeErrorDetail, getQuotaObserver, measureChatRequestBytes, promptProtectedOverflow } = require('../providers/chat-completions');
+const { sourcesForReply, captureThought } = require('../providers/chat-display');
 const { createNotionLogger } = require('./notion');
 const {
   PROXY_PRE_ESTABLISH_FIN_CONSTRAINT,
@@ -699,7 +700,7 @@ function checkProjectSensitiveFiles(binding) {
   return {
     ok: false,
     error: 'SENSITIVE_PROJECT_FILES',
-    detail: `项目内包含敏感文件（${hits.map((h) => `${h.relPath}［${h.category}］`).join('、')}）。写手 CLI 可读取项目目录内任意文件，为保护凭证安全已拒绝理解/派发。请先将这些文件移出项目目录后重试。`,
+    detail: `项目里有可能含密钥的文件（${hits.map(h => h.relPath).join('、')}），移出项目文件夹后再试。`,
     sensitiveFiles: hits.map((h) => ({ relPath: h.relPath, category: h.category })),
   };
 }
@@ -744,7 +745,7 @@ function loadLeaderSkill(skillPath = DEFAULT_SKILL_PATH, { autonomyEventsV2 = fa
     return {
       ok: false,
       error: 'SKILL_MISSING',
-      detail: `找不到负责人 Skill 文件（${skillPath}），请检查或恢复 skills/leader/SKILL.md。`,
+      detail: `项目经理的工作说明没加载出来，重启 App 再试。`,
     };
   }
   if (!st.isFile() || st.isSymbolicLink()) {
@@ -1491,7 +1492,7 @@ async function runIndependentReview({
         providerId: prefId,
         model: null,
         error: 'REVIEWER_PREFERENCE_REJECTED',
-        detail: `负责人指定的复核员 ${prefId} 被程序门禁过滤（未就绪/同厂/非群成员），已回退默认顺序。`,
+        detail: `原选的评审专家用不了，改找其他可用的评审专家。`,
         calls: 0,
       });
     }
@@ -1512,7 +1513,7 @@ async function runIndependentReview({
         providerId: cand.id,
         model: cand.model,
         error: 'SAME_VENDOR_REVIEWER',
-        detail: '写手为 GPT（OpenAI），Copilot Auto 无法在调用前确认异厂，已在调用前跳过（不消耗额度）。',
+        detail: '还不能确认 Copilot 和工程师来自不同厂商，这次换一家评审。',
         calls: 0,
       });
       continue;
@@ -1623,7 +1624,7 @@ async function runIndependentReview({
           allChunksOk = false;
           lastErr = {
             error: 'REVIEW_SEND_CAP',
-            detail: `智谱单次复核最多 ${maxSendsPerReview} 发，已达上限，换下一家复核。`,
+            detail: `智谱这次评审已到上限，换一家继续。`,
           };
           break;
         }
@@ -1631,7 +1632,7 @@ async function runIndependentReview({
         for (let retryIdx = 0; retryIdx <= maxChunkRetries; retryIdx++) {
           if (totalCalls >= maxSendsPerReview) break;
           if (reserveReviewCall && !reserveReviewCall()) {
-            res = { ok: false, error: 'MEMBER_CALL_BUDGET', detail: '已达到确认卡的复核调用或时间上限。' };
+            res = { ok: false, error: 'MEMBER_CALL_BUDGET', detail: '评审已到这次的次数或时间上限。' };
             break;
           }
           try {
@@ -1843,7 +1844,7 @@ async function runIndependentReview({
       pauseRequired: true,
       pauseType: 'paused_quota',
       expectedRecovery: rec,
-      detail: `所有异厂独立复核候选均额度耗尽或限流（${rec}）。本轮代码改动与测试结果已保留，可等待恢复后点击「重新检查并继续」或停止。`,
+      detail: `评审专家暂时没额度了，改动和测试结果都在，恢复后点「重新检查并继续」。`,
       attempts,
       totalSpentCalls,
     };
@@ -1854,7 +1855,7 @@ async function runIndependentReview({
     error: 'NO_INDEPENDENT_REVIEWER',
     pauseRequired: true,
     pauseType: 'no_independent_reviewer',
-    detail: 'Kimi、豆包、DeepSeek Pro 及可用 CLI 独立复核均不可用或未能确认异厂（按规则严禁回退给写手同家模型），已暂停等待用户处理。',
+    detail: '还没有别家 AI 能做评审，先到设置里加一家。',
     attempts,
     totalSpentCalls,
   };
@@ -2605,10 +2606,10 @@ function createProjectManager(deps = {}) {
   function answerClarification({ requirementId, answers = null, skip = false, ownerWho = memberOwner } = {}) {
     if (!autonomyEventsV2) return { ok: false, error: 'AUTONOMY_DISABLED' };
     if (!ownerWho || ownerWho.role !== 'owner' || ownerWho.id !== memberOwner.id) {
-      return { ok: false, error: 'INVALID_ROLE', detail: '只有老板本人可以回答或跳过方向澄清。' };
+      return { ok: false, error: 'INVALID_ROLE', detail: '这几个选择要由你在计划卡上确认。' };
     }
     const state = readClarificationState(requirementId);
-    if (!state) return { ok: false, error: 'CLARIFICATION_NOT_FOUND', detail: '未找到待处理的方向澄清。' };
+    if (!state) return { ok: false, error: 'CLARIFICATION_NOT_FOUND', detail: '没有要回答的问题，回项目查看最新进度。' };
     if (state.status === 'answered') {
       if (pendingClarification && pendingClarification.requirementId === requirementId) pendingClarification = null;
       return { ok: true, repeated: true, requirementId, resolved: state.resolved };
@@ -4422,12 +4423,12 @@ function createProjectManager(deps = {}) {
     const readyLabels = guaranteedOrder.map((x) => x.label);
     const copilotNote =
       copilotReady && activeWriterFamily === 'openai'
-        ? '；Copilot CLI 已就绪但不纳入（写手为 GPT，Auto 无法在调用前确认异厂）'
+        ? '。Copilot 暂时不能确认与工程师来自不同厂商'
         : '';
     const preferenceNote = preference
       ? (preference.accepted
-        ? `；负责人指定本轮复核员 ${preference.providerId}（${preference.selectionReason}），程序校验通过并置顶`
-        : `；负责人指定 ${preference.providerId} 未通过程序把关（${preference.reason}），已回退默认顺序`)
+        ? `。优先请 ${preference.providerId} 评审（${preference.selectionReason}）`
+        : `。原选的评审专家用不了（${preference.reason}），会换一家`)
       : '';
 
     const writerSameVendorText = activeWriter === 'qoder' ? '不与 Qoder（阿里）同家' : '不与 GPT 同家';
@@ -4438,9 +4439,9 @@ function createProjectManager(deps = {}) {
       if (!kimiReady && guaranteedOrder.length === 1 && dsReady) missingNotes.push('Kimi 不可用');
       const extraNote = missingNotes.length > 0 ? `；${missingNotes.join('、')}` : '';
       const readyWord = guaranteedOrder.length > 1 ? '均已就绪' : '已就绪';
-      notice = `独立复核：${readyLabels.join(' → ')}（${readyWord}${extraNote}，仅提交脱敏 diff 与测试结果，${writerSameVendorText}）${copilotNote}${preferenceNote}`;
+      notice = `评审专家：${readyLabels.join(' → ')}（${readyWord}${extraNote}，只发送去掉敏感信息的改动与测试结果，${writerSameVendorText}）${copilotNote}${preferenceNote}`;
     } else {
-      notice = `独立复核不可用（Kimi、豆包、DeepSeek Pro、智谱及 CLI 复核均未就绪，派发后将在复核阶段暂停且无法判定「完成」）${copilotNote}${preferenceNote}`;
+      notice = `缺少评审专家，去设置里的 AI 账户加一家${copilotNote}${preferenceNote}`;
     }
 
     return {
@@ -4647,26 +4648,26 @@ function createProjectManager(deps = {}) {
       writerSandbox: ws,
       writeInterceptionMode: d.writeInterceptionMode,
       writeInterceptionNotice: ws.restrictedRead
-        ? '写入为事后拦截（permissions profile 仅项目目录 + 轮前快照对比，删/移/.git/敏感路径自动还原并暂停问用户）'
-        : '写入为事后拦截（workspace-write + 轮前快照对比，删/移/.git/敏感路径自动还原并暂停问用户）',
-      writerReadScopeNotice: ws.restrictedRead ? '写手读取范围：仅项目目录' : '',
-      writerReadRiskNotice: ws.restrictedRead ? '' : '写手可读取本机其他项目的聊天记录',
+        ? '工程师只在项目文件夹工作，删除或移动文件前会问你'
+        : '删除或移动文件前会问你',
+      writerReadScopeNotice: ws.restrictedRead ? '工程师只读项目文件夹' : '',
+      writerReadRiskNotice: ws.restrictedRead ? '' : '工程师可能读到本机其他项目的聊天记录',
       writerReadRiskReason: ws.restrictedRead ? null : ws.reason || null,
       writerWebSearchNotice: ws.webSearchEnabled
         ? ws.packageInstallEnabled
-          ? '写手可联网搜索（命令行仅经代理放行 registry.npmjs.org 装包）'
-          : '写手可联网搜索（命令行仍断网）'
-        : '写手联网搜索：已关闭（已退回不联网）',
+          ? '工程师可以联网搜索，也可以通过代理安装 npm 依赖'
+          : '工程师可以联网搜索，不能联网装依赖'
+        : '工程师联网搜索已关闭',
       writerWebSearchReason: ws.webSearchEnabled ? null : ws.webSearchReason || null,
       writerPackageInstallNotice: ws.packageInstallEnabled
-        ? '写手可经代理从 registry.npmjs.org 装包（强制 --ignore-scripts，其余域名一律拒）'
-        : '写手装包：已退回命令行断网',
+        ? '工程师可通过代理安装 npm 依赖，会跳过安装脚本'
+        : '工程师暂时不能联网装依赖',
       writerPackageInstallReason: ws.packageInstallEnabled ? null : ws.packageInstallReason || null,
       writerSelfTestNotice: ws.selfTestEnabled
-        ? '写手可自跑确认测试（最终结果以主程序沙箱测试退出码为准）'
-        : '写手自查：已关闭（仅由主程序运行测试）',
+        ? '工程师可以试跑，最终以正式测试结果为准'
+        : '工程师自测已关闭',
       writerSelfTestReason: ws.selfTestEnabled ? null : ws.selfTestReason || null,
-      rollbackScopeNotice: '回滚仅覆盖项目目录内的文件，不覆盖项目树外、临时目录及 .git 内部状态',
+      rollbackScopeNotice: '只恢复项目文件夹内的相关文件。',
       ...(d.featurePlan ? { featurePlan: structuredClone(d.featurePlan) } : {}),
       ...(d.desktopWork ? { desktopWork: true, documentWork: Boolean(d.documentSpec), rosterOptions: d.rosterOptions, workCapFen: d.workCapFen, planThought: d.planThought } : {}),
       estimatedReviewCallsText: d.featurePlan ? `按功能复核，共 ${d.featurePlan.features.length} 次` : `预计复核调用：每轮约 1 次，最多 ${d.maxRounds} 轮共约 ${d.maxRounds} 次按量调用`,
@@ -5041,7 +5042,7 @@ function createProjectManager(deps = {}) {
       };
     }
     if (activeDraft) {
-      return { ok: false, error: 'DRAFT_BUSY', detail: '负责人正在理解项目，请等待完成或停止后再换目录。' };
+      return { ok: false, error: 'DRAFT_BUSY', detail: '项目经理正在看文件，等它停下再换文件夹。' };
     }
     const res = folderRegistry.bind(rawPath);
     if (!res.ok) return res;
@@ -5150,7 +5151,7 @@ function createProjectManager(deps = {}) {
       return { ok: false, error: skill.error, detail: skill.detail };
     }
     if (autonomyEventsV2 && !budgetLedger) {
-      return { ok: false, error: 'RUN_BUDGET_REQUIRED', detail: '缺少宿主批准的预算账本，禁止调用负责人模型。' };
+      return { ok: false, error: 'RUN_BUDGET_REQUIRED', detail: '还没确认这次的费用，回计划卡看看。' };
     }
 
     const promptConfig = autonomyEventsV2 ? resolveHostConfig() : null;
@@ -5256,7 +5257,7 @@ function createProjectManager(deps = {}) {
 
     // X9：未显式指定时，按「DeepSeek → Kimi → 其他已配 API 成员」顺序选项目经理，全部未配才退回外部软件 Codex CLI。
     const requested = selectedLeader && lookupProjectLeader(selectedLeader.providerId, selectedLeader.model);
-    if (selectedLeader && !requested) return { ok: false, error: 'UNSUPPORTED_LEADER_MODEL', detail: '所选成员没有可用的只读负责人工位。' };
+    if (selectedLeader && !requested) return { ok: false, error: 'UNSUPPORTED_LEADER_MODEL', detail: '这位成员暂时不能做项目经理，换一位试试。' };
     let autoResolvedApi = null;
     if (!requested && autonomyEventsV2) {
       const autoCandidates = ['deepseek', 'kimi', 'doubao', 'zhipu', 'qwen', 'gemini'];
@@ -5569,6 +5570,7 @@ function createProjectManager(deps = {}) {
                 text,
                 usage: res.usage || null,
                 finishReason: res.finishReason || null,
+                ...(fastChat && res.meta?.sources ? { sources: res.meta.sources } : {}),
                 durationMs: Date.now() - started,
                 draftingUsed: readDraftingUsed(),
                 ...(leaderMcp ? { mcpSummary: leaderMcp.getSummary() } : {}),
@@ -5595,7 +5597,7 @@ function createProjectManager(deps = {}) {
       }
     }
 
-    return { ok: false, error: ErrorCode.CLI_NOT_FOUND, detail: '所选项目负责人当前不可用。' };
+    return { ok: false, error: ErrorCode.CLI_NOT_FOUND, detail: '这位项目经理暂时用不了，去设置里检查账户。' };
   }
 
   // ── 首次起草（只读理解项目 + 写 PROJECT.md 草稿；零工人写/测试/复核调用）──
@@ -5697,7 +5699,7 @@ function createProjectManager(deps = {}) {
 
   let lastKimiDiscussionAt = 0;
 
-  async function consultDraftPeer(peer, stage, data, request) {
+  async function consultDraftPeer(peer, stage, data, request, progress) {
     const { signal, budgetLedger, modeRevision, run } = request;
     const messages = [
       { role: 'system', content: '你是只读讨论成员，只能根据给定资料回答。' + roundtable.instructions[stage] },
@@ -5715,7 +5717,7 @@ function createProjectManager(deps = {}) {
       purpose: stage === 'plan_review' ? 'plan_review' : 'discussion', provider: peer.id, model: peer.model,
       strength: peer.strength, messages, maxOutputTokens: maxTokens,
     }, () => callProjectTextProvider(peer.provider, messages, { signal, model: peer.model, maxTokens,
-      hostConfig: resolveHostConfig()?.[peer.id], enforceRateLimit: true, mode: 'chat' }));
+      hostConfig: resolveHostConfig()?.[peer.id], enforceRateLimit: true, mode: 'chat', ...progress }));
     if (!result?.ok) throw Error(result?.detail || result?.error || '讨论调用失败');
     if (!live()) throw Error('起草已取消或协作模式已改变');
     const observed = resolveModelVendorPolicy(result.observedModel || result.actualModel);
@@ -5739,7 +5741,10 @@ function createProjectManager(deps = {}) {
       }
       if (!checked.pass) return { ok: false, error: 'PLAN_REVIEW_CHANGES_REQUIRED', detail: checked.reason, trigger: plan.reason };
       return { ok: true, receipt: { providerId: peer.id, model: peer.model, reason: checked.reason, trigger: plan.reason, pass: true } };
-    } catch (err) { return { ok: false, error: 'PLAN_REVIEW_FAILED', detail: err.message }; }
+    } catch (err) {
+      console.warn('[plan review]', sanitizeErrorDetail(err.message));
+      return { ok: false, error: 'PLAN_REVIEW_FAILED', detail: '计划没评审完，再点一次「出计划」。' };
+    }
   }
 
   // Only a substantive verdict gets a second attempt. Provider and budget failures terminate it.
@@ -6267,7 +6272,7 @@ function createProjectManager(deps = {}) {
     if (!text) return { ok: false, error: 'EMPTY_TEXT', detail: '请输入讨论内容。' };
     const selectedLeader = resolveEffectiveProjectLeader(retry?.providerId || payload.providerId, retry ? null : payload.model);
     if (selectedLeader && !lookupProjectLeader(selectedLeader.providerId, selectedLeader.model)) {
-      return { ok: false, error: 'UNSUPPORTED_LEADER_MODEL', detail: '项目负责人只支持已接入的只读模型。' };
+      return { ok: false, error: 'UNSUPPORTED_LEADER_MODEL', detail: '选一位已连接、能做项目经理的成员。' };
     }
 
     // Old clients may still send a drafting receipt. Reject stale explicit receipts without
@@ -6300,8 +6305,12 @@ function createProjectManager(deps = {}) {
     const images = original?.images || (Array.isArray(payload.images) ? payload.images : []);
     const attachments = original?.attachments || payload.attachments;
     const requestId = typeof payload.requestId === 'string' ? payload.requestId : undefined;
+    const thought = captureThought();
     const emitDelta = (delta, reasoning = false) => {
-      if (delta) onEvent({ type: 'leader_delta', requestId, delta, reasoning });
+      if (!delta) return;
+      if (reasoning) thought.add(delta);
+      else thought.answer();
+      onEvent({ type: 'leader_delta', requestId, delta, reasoning });
     };
     const controller = new AbortController();
     ownerChatController = controller;
@@ -6314,7 +6323,11 @@ function createProjectManager(deps = {}) {
       });
       if (controller.signal.aborted) return { ok: false, error: ErrorCode.CANCELLED };
       if (!res.ok) return chatBudgetError(res);
-      const reply = { kind: 'leader', chatView, text: res.text || '', providerId: res.providerId, model: res.model };
+      const secrets = resolveAllHostSecrets();
+      const sources = sourcesForReply(res.sources, text, res.text)
+        ?.map(({ title, url }) => ({ title: redactText(title || '', secrets), url: redactText(url, secrets) }));
+      const reply = { kind: 'leader', chatView, text: res.text || '', providerId: res.providerId, model: res.model,
+        sources, reasoning: undefined, thoughtMs: undefined, ...thought.finish(value => redactText(value, secrets)) };
       if (retry) {
         replaceLog(retry.id, reply);
       } else {
@@ -6348,11 +6361,11 @@ function createProjectManager(deps = {}) {
       return { ok: false, error: 'BUSY', detail: '项目经理正在处理上一条请求，请等待完成或先停止。' };
     }
     if (activeDraft) {
-      return { ok: false, error: 'DRAFT_BUSY', detail: '负责人正在理解项目并生成草稿，请稍候。' };
+      return { ok: false, error: 'DRAFT_BUSY', detail: '项目经理正在看项目、写计划。' };
     }
     const explicitApproval = autonomyEventsV2 && (payload.draftingApprovalRef || payload.draftingCardId);
     if (autonomyEventsV2 && !explicitApproval && memberDispatch.getModeState().mode === 'independent') {
-      return { ok: false, error: 'MODE_FORBIDS_LEADER', detail: '各自独立模式禁止负责人自动派发，请由老板显式选择成员。' };
+      return { ok: false, error: 'MODE_FORBIDS_LEADER', detail: '各自独立时，要由你选择开工成员。' };
     }
 
     const folderId = payload.folderId || (selectedFolder && selectedFolder.folderId);
@@ -6425,10 +6438,10 @@ function createProjectManager(deps = {}) {
           modeRevision: currentMode.modeRevision,
         });
         if (!resolvedApproval || !resolvedApproval.ok) {
-          return resolvedApproval || { ok: false, error: 'PAID_DRAFTING_UNAUTHORIZED', detail: '未找到宿主批准的起草卡。' };
+          return resolvedApproval || { ok: false, error: 'PAID_DRAFTING_UNAUTHORIZED', detail: '这张计划卡已经过期，重新出计划试试。' };
         }
         if (currentMode.mode === 'independent') {
-          return { ok: false, error: 'MODE_FORBIDS_LEADER', detail: '各自独立模式禁止负责人自动派发，请由老板显式选择成员。' };
+          return { ok: false, error: 'MODE_FORBIDS_LEADER', detail: '各自独立时，要由你选择开工成员。' };
         }
         draftingLedger = resolvedApproval.ledger;
         draftingApprovalRef = resolvedApproval.approvalRef;
@@ -6601,7 +6614,7 @@ function createProjectManager(deps = {}) {
 
       const selectedLeader = leaderForSearch;
       if (selectedLeader && !lookupProjectLeader(selectedLeader.providerId, selectedLeader.model)) {
-        return { ok: false, error: 'UNSUPPORTED_LEADER_MODEL', detail: '项目负责人只支持已接入的只读模型。' };
+        return { ok: false, error: 'UNSUPPORTED_LEADER_MODEL', detail: '选一位已连接、能做项目经理的成员。' };
       }
       if (autonomyEventsV2 && !explicitApproval) {
         const approvalStore = getDraftingApprovalStore();
@@ -6695,7 +6708,7 @@ function createProjectManager(deps = {}) {
           proposal = parseStrictJsonObject(leaderRes.text).value?.roundtable;
         }
         const topic = roundtable.requestTopic(proposal);
-        if (!topic) return { ok: false, error: 'INVALID_ROUNDTABLE_PROPOSAL', detail: '已向负责人补问一次，仍缺少有效圆桌议题或两种不同拆法。' };
+        if (!topic) return { ok: false, error: 'INVALID_ROUNDTABLE_PROPOSAL', detail: '项目经理没给出两种拆法，改一下要求再出计划。' };
         const leader = leadSeat();
         const peers = discussionPeers(readyIds, leader);
         if (peers.length < 2) return { ok: false, error: 'ROUNDTABLE_UNAVAILABLE', detail: '圆桌需要负责人以外两家不同厂商、费用可封顶的就绪 API 成员，当前只有 ' + peers.length + ' 家。议题：' + topic };
@@ -6703,10 +6716,12 @@ function createProjectManager(deps = {}) {
         if (approval) return approval;
         try {
           meeting = await roundtable.runRoundtable({ goal: text, topic, alternatives: proposal.alternatives, peers, leader, rounds: discussionSettings.roundtableMaxRounds,
-            emit: e => onEvent({ ...e, spaceId: memberSpaceId }),
-            ask: (peer, stage, data) => consultDraftPeer(peer, stage, data, peerRequest),
-            decide: async data => {
+            emit: e => onEvent({ ...e, spaceId: memberSpaceId,
+              ...(e.type === 'roundtable:speak' && e.reasoning ? { reasoning: redactText(e.reasoning, resolveAllHostSecrets()) } : {}) }),
+            ask: (peer, stage, data, progress) => consultDraftPeer(peer, stage, data, peerRequest, progress),
+            decide: async (data, progress) => {
               const response = await invokeProjectLeader({ ...leaderRequest, outcomeOnly: true, protectedUserTail: null,
+                ...progress,
                 freshContext: null, webSearch: false, promptText: '根据独立方案和批评作决定，按需求和证据论证，禁止按多数票。'
                   + '返回 JSON {conclusion,reason,question,options,expected}，为关键结论设计一道可从原始约束独立推导的选择题，expected 填正确选项原文。\n'
                   + JSON.stringify(data) });
@@ -6729,7 +6744,7 @@ function createProjectManager(deps = {}) {
           if (leaderRes.ok) {
             const second = parseStrictJsonObject(leaderRes.text);
             if (!second.ok) return second;
-            if (!acceptable(second.value)) return { ok: false, error: 'INVALID_ROUND_PLAN', detail: '负责人未交出任务单，请重新起草。' };
+            if (!acceptable(second.value)) return { ok: false, error: 'INVALID_ROUND_PLAN', detail: '项目经理没写出任务单，再点一次「出计划」。' };
           }
         }
       }
@@ -6793,7 +6808,7 @@ function createProjectManager(deps = {}) {
         const draftFields = { ok: true, response, obj, research, pages, goal, acceptance };
         const nonPlan = Object.hasOwn(obj, 'clarification') || deliveryJudgment(obj.deliveryJudgment, completed);
         if (trigger && (!reviewTasks.length || nonPlan || obj.code || obj.diff || obj.patch)) {
-          return { ok: false, error: 'INVALID_ROUND_PLAN', detail: '负责人未交出修订后的任务单。' };
+          return { ok: false, error: 'INVALID_ROUND_PLAN', detail: '项目经理没写出新版任务单，再点一次「出计划」。' };
         }
         if (!reviewReason || nonPlan) return draftFields;
         const [peer] = discussionPeers(readyIds, leadSeat(), 1);
@@ -7174,7 +7189,7 @@ function createProjectManager(deps = {}) {
       return { ok: false, error: 'PLAN_MISMATCH', detail: '计划标识不匹配。' };
     }
     if (payload.revision !== undefined && payload.revision !== draft.revision) {
-      return { ok: false, error: 'STALE_REVISION', detail: '草稿版本已更新，请基于最新版本修改。' };
+      return { ok: false, error: 'STALE_REVISION', detail: '计划更新了，打开最新一版再改。' };
     }
 
     const binding = folderRegistry.get(draft.folderId);
@@ -7256,7 +7271,7 @@ function createProjectManager(deps = {}) {
   // R9-W4：实验开关「Qoder 沙盒写手（实验）」切换（默认关闭，开启时实时重算确认卡与异厂复核状态）
   async function setExperimentalQoderSandbox(enabled) {
     if (activeRun) {
-      return { ok: false, error: 'BUSY', detail: '项目正在执行中，无法切换写手模式。' };
+      return { ok: false, error: 'BUSY', detail: '工程师还在做，停下后再切换。' };
     }
     experimentalQoderSandbox = Boolean(enabled);
     if (workerRegistry && typeof workerRegistry.setExperimentalQoderWriterEnabled === 'function') {
@@ -7309,7 +7324,7 @@ function createProjectManager(deps = {}) {
   async function grantTunTrust({ confirm } = {}) {
     const qw = resolveQoderSandboxWriter();
     if (!qw || typeof qw.grantTunTrust !== 'function') {
-      return { ok: false, error: 'UNAVAILABLE', detail: 'Qoder 沙盒写手服务不可用。' };
+      return { ok: false, error: 'UNAVAILABLE', detail: 'Qoder 暂时用不了，去设置里的外部软件看看。' };
     }
     try {
       const granted = await qw.grantTunTrust({ confirm });
@@ -7324,7 +7339,7 @@ function createProjectManager(deps = {}) {
       return {
         ok: false,
         error: (err && err.code) || 'TUN_TRUST_GRANT_FAILED',
-        detail: (err && err.message) || '授予 Fake-IP 信任失败。',
+        detail: '代理没授权成功，再查一次网络。',
       };
     }
   }
@@ -7334,7 +7349,7 @@ function createProjectManager(deps = {}) {
   async function revokeTunTrust(reason = 'manual_revoke') {
     const qw = resolveQoderSandboxWriter();
     if (!qw || typeof qw.revokeTunTrust !== 'function') {
-      return { ok: false, error: 'UNAVAILABLE', detail: 'Qoder 沙盒写手服务不可用。' };
+      return { ok: false, error: 'UNAVAILABLE', detail: 'Qoder 暂时用不了，去设置里的外部软件看看。' };
     }
     try {
       const revoked = qw.revokeTunTrust(reason);
@@ -7368,7 +7383,7 @@ function createProjectManager(deps = {}) {
       return {
         ok: false,
         error: (err && err.code) || 'TUN_TRUST_REVOKE_FAILED',
-        detail: (err && err.message) || '撤销 Fake-IP 信任失败。',
+        detail: '代理授权没撤掉，再试一次。',
       };
     }
   }
@@ -7408,7 +7423,7 @@ function createProjectManager(deps = {}) {
 
       if (run.desktopWork && action.type === 'candidate_gate_approval') {
         appendLog({ kind: 'work_merge', chatView: 'main', cardId: requestId, runId: run.runId,
-          text: '交付已检查完毕，可以合并到项目文件夹。' });
+          text: '检查通过，可以把改动合进项目。' });
       } else if (!run.desktopWork) {
         appendLog({ kind: 'notice', runId: run.runId, text: `【暂停待决定 · 第 ${run.round} 轮】${action.detail}` });
       }
@@ -7426,7 +7441,7 @@ function createProjectManager(deps = {}) {
 
   async function prepareMemberDraft({ proposal, binding }) {
     if (!canDispatchQoder(binding)) {
-      return { ok: false, error: 'MEMBER_UNAVAILABLE', detail: '当前项目的 Qoder 写手未启用。' };
+      return { ok: false, error: 'MEMBER_UNAVAILABLE', detail: '这个项目还没启用 Qoder。' };
     }
     const sessionGate = writerSessionGate(binding);
     if (!sessionGate.ok) return sessionGate;
@@ -7449,7 +7464,7 @@ function createProjectManager(deps = {}) {
     { workerRegistry, readyIds: ['qoder'], experimentalQoderSandbox: true, memberCard: true });
     if (!roundPlan.ok) return roundPlan;
     const qoderSandbox = await computeQoderSandboxStatus({ binding, testCommand });
-    if (qoderSandbox.cliAvailable !== true) return { ok: false, error: 'MEMBER_UNAVAILABLE', detail: 'Qoder CLI 不可用。' };
+    if (qoderSandbox.cliAvailable !== true) return { ok: false, error: 'MEMBER_UNAVAILABLE', detail: 'Qoder 暂时用不了，去设置里的外部软件检查。' };
     const capability = await workerRegistry.getQoderDispatchCapability?.() || buildQoderDispatchCapability(null, null);
     const reviewerStatus = await computeReviewerStatus(null, { writerProviderId: 'qoder' });
     const reviewerPool = reviewerStatus.approvedPool;
@@ -7483,7 +7498,7 @@ function createProjectManager(deps = {}) {
       if (!closed) return result;
       const sessionGate = writerSessionGate(stores.binding);
       if (!sessionGate.ok) return sessionGate;
-      return { ok: false, error: 'MEMBER_DRAFT_LOST', detail: '宿主重启后旧确认卡已关闭，请重新发起提案。' };
+      return { ok: false, error: 'MEMBER_DRAFT_LOST', detail: 'App 重启了，重新出计划就能继续。' };
     });
   }
 
@@ -7494,7 +7509,7 @@ function createProjectManager(deps = {}) {
       return { ok: false, error: 'AUTONOMY_DISABLED', detail: '当前未开启自主度 v2 开关。' };
     }
     if (actor?.role === 'leader') {
-      return { ok: false, error: 'MODE_FORBIDS_LEADER', detail: '各自独立模式禁止负责人自动派发，必须由老板显式发起。' };
+      return { ok: false, error: 'MODE_FORBIDS_LEADER', detail: '各自独立时，要由你点开工。' };
     }
     if (actor?.role !== 'owner' || actor?.id !== memberOwner.id) {
       return { ok: false, error: 'INVALID_ACTOR' };
@@ -7664,7 +7679,7 @@ function createProjectManager(deps = {}) {
 
     const indepDraft = independentDrafts.get(payload.planId);
     if (!indepDraft || indepDraft.revision !== payload.revision) {
-      return { ok: false, error: 'STALE_REVISION', detail: '独立候选草稿版本已过时或不存在。' };
+      return { ok: false, error: 'STALE_REVISION', detail: '这个方案已过期，打开最新的确认卡。' };
     }
     if (indepDraft.dispatched) {
       return { ok: false, error: 'ALREADY_DISPATCHED' };
@@ -7680,7 +7695,7 @@ function createProjectManager(deps = {}) {
     const { mode, modeRevision } = memberDispatch.getModeState();
     if (mode !== 'independent' || modeRevision !== indepDraft.modeRevision
       || (payload.expectedModeRevision !== undefined && payload.expectedModeRevision !== modeRevision)) {
-      return { ok: false, error: 'STALE_REVISION', detail: '协作模式或版本已变化。' };
+      return { ok: false, error: 'STALE_REVISION', detail: '协作方式改了，重新打开项目再试。' };
     }
     const fpNow = computeTestConfigFingerprint(binding, indepDraft.parsedTestSteps);
     if (!fpNow.ok || fpNow.hash !== indepDraft.testFingerprint) {
@@ -7831,11 +7846,11 @@ function createProjectManager(deps = {}) {
       return Promise.resolve({ ok: false, error: 'OUT_OF_WRITE_SCOPE', detail: '该候选触及确认卡允许路径之外的文件，禁止选择或发布。' });
     }
     if (!cand || cand.status !== 'frozen' || cand.candidateVersion !== candidateVersion) {
-      return Promise.resolve({ ok: false, error: 'INVALID_CANDIDATE', detail: '候选不存在、版本不符或已作废。' });
+      return Promise.resolve({ ok: false, error: 'INVALID_CANDIDATE', detail: '这版已过期，打开最新的确认卡。' });
     }
     const verified = verifyFrozenStaging(cand.frozen);
     if (!verified.ok || verified.treeHash !== cand.treeHash) {
-      return Promise.resolve({ ok: false, error: 'FROZEN_STAGING_TAMPERED', detail: '选中候选的冻结树校验失败，已拒绝选择。' });
+      return Promise.resolve({ ok: false, error: 'FROZEN_STAGING_TAMPERED', detail: '这版文件变了，选另一版或重新开工。' });
     }
 
     const reqId = typeof requestId === 'string' && requestId.trim() ? requestId.trim() : `pick-${crypto.randomUUID()}`;
@@ -8119,7 +8134,7 @@ function createProjectManager(deps = {}) {
           diffSummary: c.diff.summary,
           summaryText: c.summaryText,
         })),
-        detail: `已各自独立生成并冻结 ${roundRecord.candidates.length} 份候选，请选定唯一一份进入测试、异厂复核与发布。`,
+        detail: `有 ${roundRecord.candidates.length} 份方案，选一份做测试和评审。`,
       });
       if (!isRunAlive(run) || selDecision.decision === 'stop' || !roundRecord.selectionState) {
         run.cancelled = true;
@@ -8426,25 +8441,25 @@ function createProjectManager(deps = {}) {
 
   async function dispatchProjectDraft(payload, draft, memberAuthorization = null) {
     if (!isPlainObject(payload)) {
-      return { ok: false, error: 'INVALID_INPUT', detail: '派发参数格式不正确。' };
+      return { ok: false, error: 'INVALID_INPUT', detail: '没开工，回计划卡再试。' };
     }
-    if (!draft) return { ok: false, error: 'NO_DRAFT', detail: '当前没有可派发的项目草稿。' };
+    if (!draft) return { ok: false, error: 'NO_DRAFT', detail: '还没写计划，先点「出计划」。' };
     if (activeDraft) return { ok: false, error: 'DRAFT_BUSY', detail: '草稿仍在生成中。' };
     if (activeRun) {
       return { ok: false, error: 'BUSY', detail: '当前已有项目正在执行中。', runId: activeRun.runId };
     }
     if (payload.planId !== draft.planId || payload.revision !== draft.revision) {
-      return { ok: false, error: 'STALE_REVISION', detail: '草稿版本已过时（revision 不匹配），请确认最新版本后再派发。' };
+      return { ok: false, error: 'STALE_REVISION', detail: '计划更新了，打开最新一版再开工。' };
     }
     const curModeState = memberDispatch.getModeState();
     if (!memberAuthorization && draft.modeRevision !== undefined && curModeState.modeRevision !== draft.modeRevision) {
       return { ok: false, error: 'STALE_REVISION', detail: '协作模式已切换，旧模式的确认卡已失效，请重新出卡。' };
     }
     if (payload.expectedModeRevision !== undefined && payload.expectedModeRevision !== curModeState.modeRevision) {
-      return { ok: false, error: 'STALE_REVISION', detail: '协作模式版本已变更，请刷新确认卡后再派发。' };
+      return { ok: false, error: 'STALE_REVISION', detail: '协作方式改了，重新打开确认卡再开工。' };
     }
     if (draft.dispatched) {
-      return { ok: false, error: 'ALREADY_DISPATCHED', detail: '该版本草稿已派发，请勿重复点击。' };
+      return { ok: false, error: 'ALREADY_DISPATCHED', detail: '这份计划已经开工了。' };
     }
     if (memberAuthorization && (!memberAuthorization.isCurrent() || !experimentalQoderSandbox)) {
       return { ok: false, error: 'STALE_REVISION' };
@@ -8461,7 +8476,7 @@ function createProjectManager(deps = {}) {
       return { ok: false, error: 'MODE_FORBIDS_LEADER', detail: '各自独立模式下请由老板在二期卡直接指派 Qoder。' };
     }
     if (autonomyEventsV2 && !memberAuthorization && memberDispatch.getModeState().mode === 'independent') {
-      return { ok: false, error: 'MODE_FORBIDS_LEADER', detail: '各自独立模式禁止负责人自动派发，请由老板显式选择成员。' };
+      return { ok: false, error: 'MODE_FORBIDS_LEADER', detail: '各自独立时，要由你选择开工成员。' };
     }
 
     const testCommand = draft.documentSpec ? '' :
@@ -8500,7 +8515,7 @@ function createProjectManager(deps = {}) {
       return {
         ok: false,
         error: 'RECOVERY_PENDING',
-        detail: '该项目存在未完成的回滚恢复记录，请先核查并解决后再派发新写入。',
+        detail: '还有改动没恢复完，处理恢复提示后再开工。',
       };
     }
 
@@ -9890,9 +9905,9 @@ function createProjectManager(deps = {}) {
           const qw = resolveQoderSandboxWriter();
           if (!qw || typeof qw.runSandboxedWriteAndFreeze !== 'function') {
             roundRecord.status = 'failed';
-            roundRecord.conclusion = 'Qoder 沙盒写手服务不可用。';
+            roundRecord.conclusion = 'Qoder 暂时用不了，去设置里的外部软件看看。';
             run.status = 'failed';
-            run.failReason = 'Qoder 沙盒写手服务不可用。';
+            run.failReason = 'Qoder 暂时用不了，去设置里的外部软件看看。';
             roundUsage.durationMs = Math.max(0, Date.now() - roundStart);
             break;
           }
@@ -10321,7 +10336,7 @@ function createProjectManager(deps = {}) {
                 const tunText = (writeRun.tunDecision && writeRun.tunDecision.statusText) || '未检测';
                 const cardLines = (gateRes.confirmationCard && gateRes.confirmationCard.lines) || [];
                 const approvalDetail = [
-                  '候选已通过沙盒测试与异厂复核，但包含需老板审批的可执行配置、依赖或删除/移动文件：',
+                  '测试和评审通过了，合并前还要你确认这些改动（配置、依赖或删除/移动文件）：',
                   ...(execPaths.length ? [`可执行配置文件清单：${execPaths.join('、')}`] : []),
                   `待发布文件清单：${describeDiffFileList(roundRecord.diff)}`,
                   ...cardLines,
@@ -10839,7 +10854,7 @@ function createProjectManager(deps = {}) {
                   const rollback = snapshotUndoRound(normalBinding, guardSnapshot, postTaskDiff);
                   await waitForUserAction(run, { type: 'plan_delta', terminal: true,
                     planDelta: { paths: outOfScope.map(file => file.path), restored: rollback.ok },
-                    planReason: task.selectionReason, detail: '写手触及卡外路径，已停止。' });
+                    planReason: task.selectionReason, detail: '工程师碰到了任务范围外的文件，已停下。' });
                   run.cancelled = true;
                   break;
                 }
@@ -11001,7 +11016,7 @@ function createProjectManager(deps = {}) {
                 diffs: [`写手进程组退出超时（>${Math.round(quiesceTimeoutMs / 1000)}s），回滚不覆盖项目树外、临时目录及 .git 内部状态。`],
                 expectedRecovery: recoveryText,
                 affectedTasks,
-                detail: `等待写手（${failedProviderId}）进程组退出超时（${Math.round(quiesceTimeoutMs / 1000)} 秒）。请选择：「按快照还原」、「保留现状」或「停止计划」；选完将立即释放目录锁。`,
+                detail: `工程师在 ${Math.round(quiesceTimeoutMs / 1000)} 秒内没能停下，选「按快照还原」「保留现状」或「停止计划」。`,
               });
               if (dec.decision === 'force_restore') {
                 forceRestoreSnapshot(run.binding, roundRecord.snapshot);
@@ -11051,7 +11066,7 @@ function createProjectManager(deps = {}) {
                 diffs: conflictDiffs,
                 expectedRecovery: recoveryText,
                 affectedTasks,
-                detail: `写手（${failedProviderId}）中途额度耗尽，自动还原检测到差异并中止以保护改动（注：回滚不覆盖项目树外、临时目录及 .git 内部状态）：\n${rb.detail}\n${conflictDiffs.join('\n')}\n请选择：「按快照还原」、「保留现状」或「停止计划」，选完后立即释放目录锁。`,
+                detail: `工程师用完了额度，还有以下改动和你的修改冲突。\n${conflictDiffs.join('\n')}\n选「按快照还原」「保留现状」或「停止计划」。`,
               });
               if (dec.decision === 'force_restore') {
                 const fr = forceRestoreSnapshot(run.binding, roundRecord.snapshot, { journalPath: rb.journalPath || null });
@@ -11062,7 +11077,7 @@ function createProjectManager(deps = {}) {
                   appendLog({
                     kind: 'notice',
                     runId: run.runId,
-                    text: `用户选择「按快照还原」：已恢复 ${fr.restoredCount} 个文件、移除 ${fr.removedCount} 个新增文件，并释放目录锁。`,
+                    text: `恢复了 ${fr.restoredCount} 个文件，移除了 ${fr.removedCount} 个新增文件。`,
                   });
                 } else {
                   appendLog({ kind: 'error', runId: run.runId, text: `按快照还原失败：${fr.detail || fr.error}` });
@@ -11076,8 +11091,8 @@ function createProjectManager(deps = {}) {
                   kind: 'notice',
                   runId: run.runId,
                   text: dec.decision === 'keep_current'
-                    ? '用户选择「保留现状」：已保留当前工作树改动并立即释放目录锁。'
-                    : '用户选择「停止计划」：已保留当前工作树并立即释放目录锁。',
+                    ? '已保留现在的改动。'
+                    : '已停止，改动都保留了。',
                 });
               }
               run.conflictResolution = dec.decision;
@@ -11155,7 +11170,7 @@ function createProjectManager(deps = {}) {
                 type: 'paused_quota',
                 expectedRecovery: recoveryText,
                 affectedTasks,
-                detail: `本轮修改已还原至轮首快照。写手 ${failedProviderId} 额度耗尽（${recoveryText}），当前没有其他可用写手。\n受影响任务：${affectedTasks.join('、')}\n可在额度恢复后点击「重新检查并继续」，或点击「停止计划」。`,
+                detail: `工程师用完了额度，文件已恢复到这一轮开始前。\n受影响的任务：${affectedTasks.join('、')}。额度恢复后可以重新检查并继续。`,
               });
               if (!isRunAlive(run) || dec.decision !== 'approve') {
                 run.cancelled = true;
@@ -11484,7 +11499,7 @@ function createProjectManager(deps = {}) {
               const actionExpiresAt = questionNow() + 30 * 60 * 1000;
               const cardLines = (gateRes.confirmationCard && gateRes.confirmationCard.lines) || [];
               const approvalDetail = [
-                '候选已通过测试与异厂复核，但包含需老板审批的可执行配置、依赖或删除/移动文件：',
+                '测试和评审通过了，合并前还要你确认这些改动（配置、依赖或删除/移动文件）：',
                 `待发布文件清单：${describeDiffFileList(roundRecord.diff)}`,
                 ...cardLines,
               ].join('\n');
@@ -12033,7 +12048,7 @@ function createProjectManager(deps = {}) {
       return {
         ok: false,
         error: 'APPROVE_FORBIDDEN',
-        detail: '独立复核不可用时不能批准继续（按规则严禁无复核或同家模型判定完成）；请停止计划并配置 DeepSeek 或 Kimi 后重试。',
+        detail: '还缺一家做评审的 AI，去设置里的 AI 账户添加。',
       };
     }
     if (decision === 'approve' && Number.isFinite(act.expiresAt) && questionNow() >= act.expiresAt) {

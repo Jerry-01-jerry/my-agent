@@ -43,7 +43,8 @@ async function run() {
   };
   global.__TEST_PROJECT_AVAIL_OVERRIDE__ = id => ({ available: ready.includes(id) });
   global.__TEST_CONFIRM_DIALOG_HOOK__ = ({ title }) => {
-    assert.match(title, /^(确认批准候选发布|确认撤销本轮改动)/);
+    // X26 文案：原生合并确认保留，标题改为用户操作。
+    assert.match(title, /^(确认合并改动|确认撤销本轮改动)/);
     return true;
   };
   const ds = require('../providers/deepseek');
@@ -201,7 +202,7 @@ async function run() {
     const daily = JSON.parse(fs.readFileSync(path.join(budgets, dailyFile), 'utf8'));
     assert.deepEqual(new Set(Object.values(daily.reservations).map(call => call.purpose)), new Set(['owner_chat', 'drafting']));
     assert.ok(Object.values(daily.reservations).every(call => call.status === 'settled'));
-    assert.match(await js('document.querySelector("[data-work-approval]").innerText'), /GPT[\s\S]*拟邀进群阵容[\s\S]*开工/);
+    assert.match(await js('document.querySelector("[data-work-approval]").innerText'), /GPT[\s\S]*开工成员[\s\S]*开工/);
     assert.equal(await js('document.querySelector("[data-work-approval] .v32-think-box").open'), false);
     await shot('06-带阵容的开工卡.png');
     passed++;

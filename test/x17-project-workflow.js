@@ -39,7 +39,8 @@ async function run() {
     ...(ready.includes(id) ? {} : { error: 'NO_KEY' }),
   });
   global.__TEST_CONFIRM_DIALOG_HOOK__ = ({ title }) => {
-    assert.match(title, /^(确认批准候选发布|确认撤销本轮改动)/);
+    // X26 文案：原生合并确认保留，标题改为用户操作。
+    assert.match(title, /^(确认合并改动|确认撤销本轮改动)/);
     return true;
   };
 

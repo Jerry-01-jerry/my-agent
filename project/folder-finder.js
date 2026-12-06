@@ -450,7 +450,7 @@ function parseAndValidateFolderRecommendation(rawText, candidates = []) {
       found: false,
       primary: null,
       alternatives: [],
-      message: '没找到匹配的项目文件夹（负责人未能解析推荐结果），请手动选择。',
+      message: '没找到合适的文件夹，自己选一个吧。',
       parseError: parsed.detail,
     };
   }

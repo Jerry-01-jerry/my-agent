@@ -1941,7 +1941,8 @@ async function runProjectTestsSuite(test) {
       assert.strictEqual(d.ok, true);
       assert.strictEqual(d.draft.reviewerStatus.available, false, '两家均无 key 时必须实算为不可用');
       assert.strictEqual(d.draft.reviewerStatus.activeReviewer, null);
-      assert.ok(d.draft.reviewerNotice.includes('独立复核不可用'), '徽标文案必须明示不可用');
+      // X26 文案：评审不可用时给出可见提示。
+      assert.ok(d.draft.reviewerNotice.includes('缺少评审专家'), '徽标文案必须明示不可用');
 
       // 仅配置 Kimi → 重新检查后刷新为 Kimi 可用
       currentHostCfg = { kimi: { apiKey: 'fake-kimi-only' } };

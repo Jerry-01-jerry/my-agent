@@ -91,7 +91,7 @@ async function run() {
     assert.equal(members.ok, true);
     assert.deepEqual(services.spacesManager.getSpaceMeta(spaceId).memberIds, ['deepseek', 'kimi']);
     assert.equal(services.c2Services.settingsStore.storePath, path.join(profile, 'settings.json'));
-    const setting = await js('window.api.settingsUpdate({ tier: "budget" })');
+    const setting = await js('window.api.settingsUpdate({ tier: "budget", officeEnabled: true })');
     assert.equal(setting.ok, true);
     assert.equal(JSON.parse(fs.readFileSync(path.join(profile, 'settings.json'), 'utf8')).tier, 'budget');
     await js('window.api.settingsUpdate({ tier: "balanced" })');

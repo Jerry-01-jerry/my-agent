@@ -37,9 +37,20 @@ async function runUnitTests() {
     const dft = store.get();
     assert.strictEqual(dft.tier, 'balanced');
     assert.strictEqual(dft.roundtableEnabled, true);
-    assert.strictEqual(dft.officeEnabled, true);
-    assert.strictEqual(dft.hudEnabled, false);
+    assert.strictEqual(dft.officeEnabled, false);
+    assert.strictEqual(dft.hudEnabled, true);
     assert.strictEqual(dft.hudDock, 'right');
+
+    // X23 #76：缺省字段用新默认值，显式保存的旧值照常读取。
+    const oldPath = path.join(dir, 'old-settings.json');
+    fs.writeFileSync(oldPath, JSON.stringify({ officeEnabled: true }));
+    const oldSettings = settingsMod.createSettingsStore({ storePath: oldPath });
+    assert.strictEqual(oldSettings.get().officeEnabled, true);
+    assert.strictEqual(oldSettings.get().hudEnabled, true);
+    oldSettings.update({ hudEnabled: false });
+    const oldReloaded = settingsMod.createSettingsStore({ storePath: oldPath }).get();
+    assert.strictEqual(oldReloaded.officeEnabled, true);
+    assert.strictEqual(oldReloaded.hudEnabled, false);
 
     const updated = store.update({
       tier: 'best',
@@ -138,8 +149,8 @@ async function runElectronTests() {
 
     const snap = await mainWin.webContents.executeJavaScript(`(async () => {
       const s = await window.api.settingsGet();
-      const k = await window.api.keysList();
-      const b = await window.api.balanceGet();
+      const k = await window.settingsBridge.keysList();
+      const b = await window.settingsBridge.balanceGet();
       const o3 = await window.api.office3dGetState();
       const ob = await window.api.onboardingGetState();
       const ot = await window.api.outroGetState();
@@ -156,7 +167,8 @@ async function runElectronTests() {
   });
 
   await runCase('C2-E2 打开主窗内居中设置浮层、渲染导航与 AI 账户/MCP/外部软件、保存设置实时隐藏圆桌与办公室', async () => {
-    // 确认项目树起初有圆桌和办公室
+    // 办公室默认关闭，先开启以验证后续实时显隐。
+    await mainWin.webContents.executeJavaScript('window.api.settingsUpdate({ officeEnabled: true })');
     const beforeTree = await mainWin.webContents.executeJavaScript(`({
       hasRoundtable: !!document.getElementById('v32-ch-roundtable'),
       hasOffice: !!document.getElementById('v32-ch-office'),

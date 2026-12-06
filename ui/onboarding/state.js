@@ -220,7 +220,7 @@ function createOnboardingHandlers(opts = {}) {
           return { ok: true, folderPath: result.filePaths[0] };
         }
       } catch (_) {}
-      return { ok: false, error: 'DIALOG_UNAVAILABLE', detail: '当前环境不支持打开系统文件夹选择器。' };
+      return { ok: false, error: 'DIALOG_UNAVAILABLE', detail: '打不开文件夹选择器，可以到项目里再选。' };
     },
   };
 }

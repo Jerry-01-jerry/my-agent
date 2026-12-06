@@ -29,7 +29,7 @@ function copyProjectProfile(source, profile) {
   fs.copyFileSync(statePath, path.join(target, 'state.json'));
   const sandbox = fs.realpathSync(fs.mkdtempSync(path.join(profile, 'project-')));
   const { dev, ino } = fs.statSync(sandbox);
-  const binding = { ...project.binding, realPath: sandbox, displayPath: sandbox, dev, ino };
+  const binding = { ...project.binding, realPath: sandbox, displayPath: sandbox, dev, ino, isGitRepo: false, gitDir: null };
   fs.writeFileSync(path.join(profile, 'spaces', 'index.json'), JSON.stringify({
     ...index, selectedSpaceId: project.spaceId,
     spaces: [index.spaces.find(item => item.spaceId === 'casual'), { ...project, binding }],
@@ -88,8 +88,9 @@ async function verifyLegacy({ js, waitFor, capture, win, projectId, calls }) {
   const system = `${latest}.querySelector('.v32-rt-bubble:last-child')`;
   await waitFor(`${latest}.querySelector('.v32-rt-status').textContent === '未完成'`);
   const failed = await js(`${latest}.innerText`);
-  assert.match(failed, /DeepSeek[^\n]*未配置 API Key/);
-  assert.match(failed, /Kimi[^\n]*未配置 API Key/);
+  // X26 文案：成员缺 Key 时指向 AI 账户。
+  assert.match(failed, /DeepSeek[^\n]*还没加 Key/);
+  assert.match(failed, /Kimi[^\n]*还没加 Key/);
   const newBubbles = await js(`${latest}.querySelectorAll('.v32-rt-bubble').length`);
   assert.ok(newBubbles >= oldBubbles + 9);
   assert.equal(calls.length, 4);

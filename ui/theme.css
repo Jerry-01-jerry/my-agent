@@ -1,0 +1,31 @@
+/* Shared by Harness, standalone Chat and the auxiliary windows. */
+:root {
+  color-scheme: light dark;
+  --theme-main: light-dark(#ffffff, #212121);
+  --theme-sidebar: light-dark(#f9f9f9, #181818);
+  --theme-panel: light-dark(#ffffff, #262626);
+  --theme-input: light-dark(#f4f4f4, #303030);
+  --theme-selected: light-dark(#eaeaea, #2f2f2f);
+  --theme-raised: light-dark(#e4e4e4, #3a3a3a);
+  --theme-text: light-dark(#0d0d0d, #ececec);
+  --theme-secondary: light-dark(#545454, #b4b4b4);
+  --theme-muted: light-dark(#646464, #a2a2a2);
+  --theme-on-text: light-dark(#ffffff, #181818);
+  --theme-line: light-dark(rgb(0 0 0 / 10%), rgb(255 255 255 / 10%));
+  --theme-line-strong: light-dark(rgb(0 0 0 / 16%), rgb(255 255 255 / 16%));
+  --theme-hover: light-dark(rgb(0 0 0 / 6%), rgb(255 255 255 / 6%));
+  --theme-pressed: light-dark(rgb(0 0 0 / 12%), rgb(255 255 255 / 12%));
+  --theme-focus: light-dark(#656565, #a2a2a2);
+  --theme-shadow: light-dark(rgb(0 0 0 / 15%), rgb(0 0 0 / 44%));
+  --theme-scrim: light-dark(rgb(0 0 0 / 24%), rgb(0 0 0 / 54%));
+  --theme-ok: light-dark(#18774d, #34c77b);
+  --theme-warn: light-dark(#87550c, #e8a13a);
+  --theme-bad: light-dark(#b3312c, #ff817a);
+  --theme-logo-plate: #f4f4f5;
+  --theme-send: #ffffff;
+  --theme-send-ink: #0d0d0d;
+  --theme-chat-size: 16px;
+  --theme-chat-leading: 1.6;
+  --theme-sidebar-size: 14px;
+  --theme-small: 13px;
+}

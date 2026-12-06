@@ -5,7 +5,9 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:;">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>my-agent 聊天</title>
+  <link rel="stylesheet" href="../../ui/theme.css">
   <link rel="stylesheet" href="../../ui/interact.css">
+<link rel="stylesheet" href="../../ui/chat-message.css">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -100,13 +102,13 @@
       </div>
 
       <div class="modal-pane active" id="paneAccounts" role="tabpanel">
-        <p class="modal-note">密钥加密保存在本机，与主应用共用，仅显示末 4 位。</p>
+        <p class="modal-note">Key 存在这台电脑上，两个 App 共用，这里只显示末 4 位。</p>
         <div class="acct-feedback" id="acctFeedback" role="status"></div>
         <div class="acct-list" id="acctList"></div>
       </div>
 
       <div class="modal-pane" id="paneGeneral" role="tabpanel">
-        <label class="modal-label" for="sysPromptInput">系统提示词（可选，对新发送的消息生效）</label>
+        <label class="modal-label" for="sysPromptInput">回复偏好（可选，从下一条消息生效）</label>
         <textarea class="modal-textarea" id="sysPromptInput" placeholder="例如：用简洁中文回答"></textarea>
         <div class="modal-foot">
           <button type="button" class="btn-pill" id="btnCancelSettings">取消</button>
@@ -118,6 +120,7 @@
 
   <script src="../../ui/rubber-scroll.js"></script>
   <script src="../../ui/tooltip.js"></script>
-  <script src="renderer.js"></script>
+  <script src="../../ui/chat-message.js"></script>
+<script src="renderer.js"></script>
 </body>
 </html>

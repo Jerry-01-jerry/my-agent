@@ -4,6 +4,7 @@
 (function initChatApp() {
   const api = window.chatApi;
   if (!api) return;
+  const { formatMessageBody, renderChatProgress } = window.UiChatMessage;
 
   const state = {
     models: [],
@@ -14,8 +15,10 @@
     searchQuery: '',
     streaming: false,
     activeStreamId: null,
-    streamBuffer: '',
+    streamProgress: null,
     streamConvId: null,
+    streamProviderId: null,
+    retryId: null,
     settings: { defaultProviderId: 'deepseek', systemPrompt: '' },
     activeSettingsTab: 'accounts',
   };
@@ -60,65 +63,6 @@
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;')
       .replace(/'/g, '&#39;');
-  }
-
-  function formatInline(text) {
-    let out = escapeHtml(text);
-    out = out.replace(/`([^`]+)`/g, '<code>$1</code>');
-    out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-    return out;
-  }
-
-  function renderMarkdownSafe(raw) {
-    const src = String(raw == null ? '' : raw).replace(/\r\n/g, '\n');
-    const segments = [];
-    const fenceRe = /```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g;
-    let last = 0;
-    let m;
-    while ((m = fenceRe.exec(src)) !== null) {
-      if (m.index > last) segments.push({ type: 'text', value: src.slice(last, m.index) });
-      segments.push({ type: 'code', lang: m[1] || 'text', value: m[2] });
-      last = fenceRe.lastIndex;
-    }
-    if (last < src.length) segments.push({ type: 'text', value: src.slice(last) });
-
-    return segments.map((seg) => {
-      if (seg.type === 'code') {
-        const encoded = encodeURIComponent(seg.value);
-        return `<pre><div class="code-head"><span>${escapeHtml(seg.lang)}</span><button type="button" class="code-copy" data-copy="${encoded}">复制</button></div><code>${escapeHtml(seg.value)}</code></pre>`;
-      }
-      const lines = seg.value.split('\n');
-      const html = [];
-      let inUl = false;
-      let inOl = false;
-      const closeLists = () => {
-        if (inUl) { html.push('</ul>'); inUl = false; }
-        if (inOl) { html.push('</ol>'); inOl = false; }
-      };
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed) {
-          closeLists();
-          continue;
-        }
-        if (/^[-*•]\s+/.test(trimmed)) {
-          if (inOl) { html.push('</ol>'); inOl = false; }
-          if (!inUl) { html.push('<ul>'); inUl = true; }
-          html.push(`<li>${formatInline(trimmed.replace(/^[-*•]\s+/, ''))}</li>`);
-          continue;
-        }
-        if (/^\d+\.\s+/.test(trimmed)) {
-          if (inUl) { html.push('</ul>'); inUl = false; }
-          if (!inOl) { html.push('<ol>'); inOl = true; }
-          html.push(`<li>${formatInline(trimmed.replace(/^\d+\.\s+/, ''))}</li>`);
-          continue;
-        }
-        closeLists();
-        html.push(`<p>${formatInline(trimmed)}</p>`);
-      }
-      closeLists();
-      return html.join('');
-    }).join('');
   }
 
   function getModelMeta(providerId) {
@@ -237,7 +181,7 @@
       const doSave = async () => {
         const rawKey = (input.value || '').trim();
         if (!rawKey) {
-          setAcctFeedback(`请先粘贴 ${item.label || item.id} 的 API Key。`, 'err');
+          setAcctFeedback(`贴上 ${item.label || item.id} 的 API Key。`, 'err');
           input.focus();
           return;
         }
@@ -246,7 +190,7 @@
           const res = await api.setKey({ providerId: item.id, apiKey: rawKey });
           input.value = '';
           if (!res || !res.ok) {
-            setAcctFeedback((res && res.detail) || '保存 API Key 失败。', 'err');
+            setAcctFeedback((res && res.detail) || 'Key 没存上，检查一下有没有贴全。', 'err');
             return;
           }
           if (res.list && Array.isArray(res.list.providers)) {
@@ -277,7 +221,7 @@
           try {
             const res = await api.deleteKey(item.id);
             if (!res || !res.ok) {
-              setAcctFeedback((res && res.detail) || '清除 API Key 失败。', 'err');
+              setAcctFeedback((res && res.detail) || 'Key 没删掉，再点一次试试。', 'err');
               return;
             }
             if (res.list && Array.isArray(res.list.providers)) {
@@ -406,55 +350,60 @@
     }
 
     const parts = [`<div class="day-sep">${escapeHtml(new Date(conv.createdAt || Date.now()).toLocaleDateString('zh-CN'))}</div>`];
+    const messages = [];
+    const streamingHere = state.streaming && state.streamConvId === conv.id;
     for (const m of conv.messages) {
       if (m.role === 'user') {
         parts.push(`<div class="msg user"><div class="bubble">${escapeHtml(m.content)}</div><span class="me-av">CH</span></div>`);
       } else if (m.role === 'assistant') {
+        if (streamingHere && m.id === state.retryId) {
+          parts.push(streamMarkup());
+          continue;
+        }
+        messages.push(m);
         const meta = getModelMeta(m.providerId || conv.providerId);
         const initial = escapeHtml((meta.label || 'A').slice(0, 1).toUpperCase());
         const cancelledInfo = m.cancelled ? '<span class="cancelled">已停止</span>' : '';
-        const encodedCopy = encodeURIComponent(m.content || '');
         parts.push(`
           <div class="msg assistant" style="--c:${escapeHtml(meta.color)}">
             <div class="who">
               <i class="vdot">${initial}</i>
               <b>${escapeHtml(meta.label)}</b>
             </div>
-            <div class="body">${renderMarkdownSafe(m.content)}</div>
-            <div class="msg-actions">
-              <button type="button" class="msg-act-btn code-copy" data-copy="${encodedCopy}">复制</button>
-            </div>
+            <div class="body" data-reply></div>
             ${cancelledInfo ? `<div class="msg-meta">${cancelledInfo}</div>` : ''}
           </div>
         `);
       }
     }
 
-    if (state.streaming && state.streamConvId === conv.id) {
-      const meta = getModelMeta(state.activeProviderId);
-      parts.push(`
-        <div class="msg assistant" id="streamingMsg" style="--c:${escapeHtml(meta.color)}">
-          <div class="who">
-            <i class="vdot"></i>
-            <b>${escapeHtml(meta.label)}</b>
-            <span>生成中</span>
-          </div>
-          <div class="body" id="streamingBody">${renderMarkdownSafe(state.streamBuffer)}<span class="stream-caret"></span></div>
-        </div>
-      `);
-    }
-
+    if (streamingHere && !state.retryId) parts.push(streamMarkup());
     els.msgCol.innerHTML = parts.join('');
-    scrollToBottom();
+    els.msgCol.querySelectorAll('[data-reply]').forEach((body, index) => {
+      const message = messages[index];
+      formatMessageBody(body, message.content, {
+        ...message,
+        onRetry: message.id && message.providerId && (() => sendMessage(message)),
+      });
+    });
+    const streamingBody = document.getElementById('streamingBody');
+    if (streamingBody) renderChatProgress(streamingBody, state.streamProgress);
+    if (!streamingHere || !state.retryId) scrollToBottom();
+  }
+
+  function streamMarkup() {
+    const meta = getModelMeta(state.streamProviderId);
+    return `<div class="msg assistant" id="streamingMsg" style="--c:${escapeHtml(meta.color)}">
+      <div class="who"><i class="vdot"></i><b>${escapeHtml(meta.label)}</b></div>
+      <div class="body" id="streamingBody"></div>
+    </div>`;
   }
 
   function updateStreamingDom() {
-    const bodyEl = document.getElementById('streamingBody');
-    if (bodyEl) {
-      bodyEl.innerHTML = `${renderMarkdownSafe(state.streamBuffer)}<span class="stream-caret"></span>`;
-      scrollToBottom();
-    } else {
-      renderMessages();
+    const body = document.getElementById('streamingBody');
+    if (body) {
+      renderChatProgress(body, state.streamProgress);
+      if (!state.retryId) scrollToBottom();
     }
   }
 
@@ -507,8 +456,13 @@
       }
       return;
     }
+    return sendMessage();
+  }
+
+  async function sendMessage(retry = null) {
+    if (state.streaming) return;
     const text = els.msgInput.value.trim();
-    if (!text) return;
+    if (!retry && !text) return;
     showError('');
 
     const activeMeta = getModelMeta(state.activeProviderId);
@@ -524,32 +478,38 @@
     state.streaming = true;
     state.activeStreamId = streamId;
     state.streamConvId = convId;
-    state.streamBuffer = '';
+    state.streamProviderId = retry?.providerId || state.activeProviderId;
+    state.streamProgress = { started: Date.now(), text: '', reasoning: '' };
+    state.retryId = retry?.id || null;
 
-    // 乐观展示用户消息，立即进入流式态
-    state.currentConv.messages.push({
-      id: `tmp_${Date.now()}`,
-      role: 'user',
-      content: text,
-      timestamp: Date.now(),
-      providerId: state.activeProviderId,
-    });
-    els.msgInput.value = '';
-    autoResizeTextarea();
+    if (!retry) {
+      state.currentConv.messages.push({ id: `tmp_${Date.now()}`, role: 'user', content: text,
+        timestamp: Date.now(), providerId: state.activeProviderId });
+      els.msgInput.value = '';
+      autoResizeTextarea();
+    }
     updateSendButton();
     renderMessages();
 
-    const res = await api.sendMessage({
-      conversationId: convId,
-      content: text,
-      providerId: state.activeProviderId,
-      streamId,
-    });
+    let res;
+    try {
+      res = await api.sendMessage({
+        conversationId: convId,
+        ...(retry ? { retryId: retry.id } : { content: text }),
+        providerId: state.streamProviderId,
+        streamId,
+      });
+    } catch (error) {
+      console.warn('[chat]', error);
+      res = { ok: false, detail: '消息没发出去，再试一次。' };
+    }
 
     state.streaming = false;
     state.activeStreamId = null;
     state.streamConvId = null;
-    state.streamBuffer = '';
+    state.streamProviderId = null;
+    state.streamProgress = null;
+    state.retryId = null;
     updateSendButton();
 
     if (res && res.conversation) {
@@ -561,7 +521,7 @@
 
     if (!res || !res.ok) {
       if (!res || !res.cancelled) {
-        showError((res && res.detail) || '请求失败，请检查密钥和网络。');
+        showError((res && res.detail) || '消息没发出去，去 AI 账户检查 Key 或重试。');
       }
     }
 
@@ -625,20 +585,6 @@
     }
   });
 
-  // 代码块复制委托
-  els.msgCol.addEventListener('click', (ev) => {
-    const btn = ev.target.closest('.code-copy[data-copy]');
-    if (!btn) return;
-    const raw = decodeURIComponent(btn.dataset.copy || '');
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(raw).then(() => {
-        const old = btn.textContent;
-        btn.textContent = '已复制';
-        setTimeout(() => { btn.textContent = old; }, 1200);
-      }).catch(() => {});
-    }
-  });
-
   // 设置弹窗
   els.btnSettings.addEventListener('click', () => openSettings('accounts'));
   if (els.tabAccounts) {
@@ -666,7 +612,13 @@
   // 订阅主进程流式事件
   api.onDelta((payload) => {
     if (!payload || payload.streamId !== state.activeStreamId) return;
-    state.streamBuffer += payload.delta || '';
+    const progress = state.streamProgress;
+    if (!progress || !payload.delta) return;
+    if (payload.reasoning) progress.reasoning += payload.delta;
+    else {
+      progress.thoughtMs ??= Date.now() - progress.started;
+      progress.text += payload.delta;
+    }
     updateStreamingDom();
   });
 

@@ -1242,10 +1242,10 @@ function createProjectLockManager({ lockDir = null } = {}) {
         try {
           tryWrite();
         } catch (_) {
-          return { ok: false, error: 'PROJECT_LOCKED', detail: '项目目录锁已被占用。' };
+          return { ok: false, error: 'PROJECT_LOCKED', detail: '这个文件夹正在被另一项任务使用，等它停下再试。' };
         }
       } else {
-        return { ok: false, error: 'PROJECT_LOCKED', detail: '项目目录锁已被占用。' };
+        return { ok: false, error: 'PROJECT_LOCKED', detail: '这个文件夹正在被另一项任务使用，等它停下再试。' };
       }
     }
 

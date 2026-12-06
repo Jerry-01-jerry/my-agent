@@ -1,6 +1,7 @@
 'use strict';
 
 const { randomUUID } = require('node:crypto');
+const { captureThought } = require('../providers/chat-display');
 
 const topicContract = '只交一个 JSON 对象，例如 {"roundtable":{"size":"substantial","uncertainty":"decomposition","topic":"要决定的具体问题","alternatives":["按业务环节拆，各环节负责自己的校验","按数据生命周期拆，统一负责校验"]}}。uncertainty 取 requirement 或 decomposition；按用户原话写出两种不同且可执行的拆法。';
 
@@ -34,10 +35,28 @@ async function runRoundtable({ goal, topic, alternatives, peers, leader, rounds,
   const event = (type, fields) => emit({ type: 'roundtable:' + type, roundtableId: id, ...fields });
   const phase = name => event('phase', { phase: name });
   const base = { goal, topic, alternatives };
+  const turn = (speakerId, streamText) => {
+    const messageId = randomUUID();
+    const thought = captureThought();
+    return {
+      progress: {
+        onDelta(text) {
+          thought.answer();
+          if (streamText) event('delta', { speakerId, messageId, text });
+        },
+        onReasoning(text) {
+          thought.add(text);
+          event('delta', { speakerId, messageId, text, reasoning: true });
+        },
+      },
+      finish: text => event('speak', { speakerId, messageId, text, ...thought.finish() }),
+    };
+  };
   const speak = async (peer, stage, data) => {
-    const answer = await ask(peer, stage, data);
+    const reply = turn(peer.id, stage !== 'reproduce');
+    const answer = await ask(peer, stage, data, reply.progress);
     if (!nonempty(answer)) throw Error('圆桌成员没有交出内容：' + peer.id);
-    event('speak', { speakerId: peer.id, summary: answer.slice(0, 240) });
+    reply.finish(answer);
     return answer;
   };
   if (peers.length < 2 || peers.length > 3 || new Set(peers.map(p => p.family)).size !== peers.length) {
@@ -60,13 +79,14 @@ async function runRoundtable({ goal, topic, alternatives, peers, leader, rounds,
       critiques.push(replies);
     }
     phase('leader_decide');
-    const decision = await decide({ ...base, proposals, critiques });
+    const reply = turn(leader.id, false);
+    const decision = await decide({ ...base, proposals, critiques }, reply.progress);
     if (!nonempty(decision?.conclusion) || !nonempty(decision.reason) || !nonempty(decision.question)
       || !Array.isArray(decision.options) || decision.options.length < 2 || !decision.options.every(nonempty)
       || new Set(decision.options).size !== decision.options.length || !decision.options.includes(decision.expected)) {
       throw Error('圆桌负责人缺少结论、理由或可独立作答的复现题');
     }
-    event('speak', { speakerId: leader.id, summary: decision.conclusion });
+    reply.finish(`${decision.conclusion}\n\n${decision.reason}`);
     phase('reproduce');
     const checker = peers.find(p => p.family !== leader.family);
     const raw = await speak(checker, 'reproduce', { goal, topic, question: decision.question, options: decision.options });

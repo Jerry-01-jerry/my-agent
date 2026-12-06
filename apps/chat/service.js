@@ -16,6 +16,7 @@ const {
   sanitizeErrorDetail,
 } = require('../../providers/chat-completions');
 const { createChatStore } = require('./store');
+const { sourcesForReply, captureThought } = require('../../providers/chat-display');
 
 // 厂商视觉元数据（严格对齐 docs/ui-mockups/design-system.html）
 const VENDOR_META = Object.freeze({
@@ -304,20 +305,26 @@ function createChatService({
     providerId = null,
     model = null,
     streamId = null,
+    retryId = null,
     onDelta = null,
     signal = null,
     fetchFn = null,
     hostConfig = null,
   } = {}) {
-    const text = typeof content === 'string' ? content.trim() : '';
+    const settings = chatStore.getSettings();
+    let conv = conversationId ? chatStore.getConversation(conversationId) : null;
+    const retryIndex = retryId ? conv?.messages.findIndex(entry => entry.id === retryId && entry.role === 'assistant') : -1;
+    const retry = conv?.messages[retryIndex];
+    const earlier = retry ? conv.messages.slice(0, retryIndex) : [];
+    const userIndex = earlier.findLastIndex(entry => entry.role === 'user');
+    if (retryId && userIndex < 0) return { ok: false, error: 'CHAT_REPLY_NOT_FOUND', detail: '找不到这条回复对应的消息。' };
+    const text = retry ? earlier[userIndex].content : (typeof content === 'string' ? content.trim() : '');
     if (!text) {
       return { ok: false, error: 'EMPTY_MESSAGE', detail: '消息内容不能为空。' };
     }
 
-    const settings = chatStore.getSettings();
-    let conv = conversationId ? chatStore.getConversation(conversationId) : null;
     const effectiveProviderId = String(
-      providerId || (conv && conv.providerId) || settings.defaultProviderId || 'deepseek'
+      retry?.providerId || providerId || (conv && conv.providerId) || settings.defaultProviderId || 'deepseek'
     ).trim();
 
     const provider = resolveChatProvider(effectiveProviderId, providersMod);
@@ -334,7 +341,9 @@ function createChatService({
 
     // P1-4：若调用方未显式传 model，只有当 conv.model 属于当前厂商时才复用，否则重置为当前厂商默认模型
     let effectiveModel = '';
-    if (typeof model === 'string' && model.trim()) {
+    if (retry?.model) {
+      effectiveModel = retry.model;
+    } else if (typeof model === 'string' && model.trim()) {
       effectiveModel = model.trim();
     } else if (
       conv &&
@@ -352,22 +361,19 @@ function createChatService({
         providerId: effectiveProviderId,
         model: effectiveModel,
       });
-    } else if (conv.providerId !== effectiveProviderId || conv.model !== effectiveModel) {
+    } else if (!retry && (conv.providerId !== effectiveProviderId || conv.model !== effectiveModel)) {
       conv = chatStore.updateConversation(conv.id, {
         providerId: effectiveProviderId,
         model: effectiveModel,
       });
     }
 
-    const appendedUser = chatStore.appendMessage(conv.id, {
-      role: 'user',
-      content: text,
-      providerId: effectiveProviderId,
-      model: effectiveModel,
-    });
-    conv = appendedUser.conversation;
+    if (!retry) {
+      conv = chatStore.appendMessage(conv.id, { role: 'user', content: text,
+        providerId: effectiveProviderId, model: effectiveModel }).conversation;
+    }
 
-    const reqMessages = buildRequestMessages(conv, settings.systemPrompt);
+    const reqMessages = buildRequestMessages(retry ? { messages: earlier.slice(0, userIndex + 1) } : conv, settings.systemPrompt);
     const controller = new AbortController();
     const sid = streamId || `s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
     activeStreams.set(sid, controller);
@@ -379,12 +385,17 @@ function createChatService({
     }
 
     let accumulated = '';
+    const thought = captureThought();
+    const emitDelta = (delta, reasoning) => {
+      if (typeof onDelta === 'function') {
+        try { onDelta(delta, { streamId: sid, conversationId: conv.id, reasoning }); } catch (_) {}
+      }
+    };
     const handleDelta = (chunk) => {
       if (typeof chunk !== 'string' || !chunk) return;
+      thought.answer();
       accumulated += chunk;
-      if (typeof onDelta === 'function') {
-        try { onDelta(chunk, { streamId: sid, conversationId: conv.id }); } catch (_) {}
-      }
+      emitDelta(chunk, false);
     };
 
     const useProjectChat = Boolean(effectiveHostConfig && typeof provider.projectChat === 'function');
@@ -399,6 +410,11 @@ function createChatService({
     const callOptions = {
       mode: 'chat',
       onDelta: handleDelta,
+      onReasoning: delta => {
+        if (!delta) return;
+        thought.add(delta);
+        emitDelta(delta, true);
+      },
       signal: controller.signal,
       ...(effectiveModel ? { model: effectiveModel } : {}),
       ...(effectiveHostConfig ? { hostConfig: effectiveHostConfig } : {}),
@@ -429,13 +445,14 @@ function createChatService({
 
       if (!res || res.ok !== true) {
         const errCode = (res && res.error) || ErrorCode.HTTP;
-        if (errCode === ErrorCode.CANCELLED && accumulated.trim()) {
+        if (!retry && errCode === ErrorCode.CANCELLED && accumulated.trim()) {
           const partial = chatStore.appendMessage(conv.id, {
             role: 'assistant',
             content: accumulated,
             providerId: effectiveProviderId,
             model: effectiveModel,
             cancelled: true,
+            ...thought.finish(),
           });
           return {
             ok: false,
@@ -448,11 +465,12 @@ function createChatService({
             streamId: sid,
           };
         }
+        if (res?.detail) console.warn('[chat]', sanitizeErrorDetail(res.detail));
         return {
           ok: false,
           error: errCode,
           cancelled: errCode === ErrorCode.CANCELLED,
-          detail: sanitizeErrorDetail((res && res.detail) || formatErrorFallback(errCode, effectiveProviderId)),
+          detail: formatErrorFallback(errCode),
           conversationId: conv.id,
           conversation: conv,
           streamId: sid,
@@ -477,7 +495,10 @@ function createChatService({
         model: effectiveModel,
         observedModel: observedModel || undefined,
         usage: res.usage || undefined,
-      });
+        sources: sourcesForReply(res.meta?.sources, text, finalText),
+        ...thought.finish(),
+      }, retryId);
+      if (!appendedAssistant) return { ok: false, error: 'CHAT_REPLY_NOT_FOUND', detail: '这条对话已不存在。' };
 
       return {
         ok: true,
@@ -489,10 +510,11 @@ function createChatService({
         usage: res.usage || null,
       };
     } catch (err) {
+      console.warn('[chat]', sanitizeErrorDetail(err?.message));
       return {
         ok: false,
         error: ErrorCode.NETWORK,
-        detail: sanitizeErrorDetail((err && err.message) || '发送失败，请检查网络连接。'),
+        detail: formatErrorFallback(ErrorCode.NETWORK),
         conversationId: conv.id,
         conversation: conv,
         streamId: sid,
@@ -525,14 +547,16 @@ function createChatService({
   };
 }
 
-function formatErrorFallback(code, providerId) {
-  if (code === ErrorCode.NO_KEY) return `未配置 ${providerId} 的 API Key，请在「设置 → AI 账户」中粘贴密钥。`;
-  if (code === ErrorCode.AUTH) return `${providerId} 认证失败，请检查 API Key 是否有效。`;
-  if (code === ErrorCode.QUOTA) return `${providerId} 额度已用完，请切换其他模型。`;
-  if (code === ErrorCode.RATE_LIMIT) return `${providerId} 触发频率限制，请稍后再试。`;
-  if (code === ErrorCode.TIMEOUT) return `${providerId} 响应超时，请重试。`;
+function formatErrorFallback(code) {
+  if (code === ErrorCode.NO_KEY) return '还没加 Key，去 AI 账户添加。';
+  if (code === ErrorCode.AUTH) return 'Key 无效或已过期，去 AI 账户换一个。';
+  if (code === ErrorCode.QUOTA) return '额度用完了，换个模型试试。';
+  if (code === ErrorCode.RATE_LIMIT) return '发得有点快，等一会儿再发。';
+  if (code === ErrorCode.TIMEOUT) return '这家 AI 回得太慢，再发一次试试。';
+  if (code === ErrorCode.NETWORK) return '连不上这家 AI，检查网络后再发。';
+  if (code === ErrorCode.OVERLOADED) return '这家 AI 正忙，稍后再发。';
   if (code === ErrorCode.CANCELLED) return '已停止生成。';
-  return `${providerId} 请求失败（${code}）。`;
+  return '暂时没有收到回复，稍后再发。';
 }
 
 module.exports = {

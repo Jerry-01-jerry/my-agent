@@ -10,7 +10,7 @@ const { setTimeout: delay } = require('node:timers/promises');
 
 const demand = '帮我做一份面向团队的 2 页项目介绍 PPT。';
 const question = '这份介绍要用哪种风格？';
-const mergeLine = '交付已检查完毕，可以合并到项目文件夹。';
+const mergeLine = '检查通过，可以把改动合进项目。';
 const readiness = 'Boolean(window.V32Shell && providerStatus.some(p => p.id === "deepseek" && p.availability === "ready"))';
 
 function runBothLaunches() {
@@ -44,6 +44,7 @@ async function runElectron() {
   const root = process.env.X18_TEMP_ROOT;
   assert.ok(root && root.startsWith(fs.realpathSync(os.tmpdir()) + path.sep));
   const phase = process.env.X18_PHASE;
+  const verifyCopy = process.env.X26_SCREENSHOTS === '1';
   assert.ok(['initial', 'restart'].includes(phase));
   const profile = path.join(root, 'user-data');
   const folder = path.join(root, '项目介绍');
@@ -55,12 +56,15 @@ async function runElectron() {
   process.env.DEEPSEEK_API_KEY = 'x18-offline-stub';
   process.env.DOUBAO_API_KEY = 'x18-offline-stub';
   if (phase === 'initial') {
-    fs.writeFileSync(path.join(profile, 'settings.json'), JSON.stringify({ defaultMode: 'independent', tier: 'balanced' }));
+    fs.writeFileSync(path.join(profile, 'settings.json'), JSON.stringify({
+      defaultMode: 'independent', tier: 'balanced', ...(verifyCopy ? { outroEnabled: false } : {}),
+    }));
   }
   global.__TEST_CHOOSE_FOLDER_HOOK__ = async () => ({ cancelled: false, filePath: folder });
   global.__TEST_PROJECT_AVAIL_OVERRIDE__ = id => ({ available: ['deepseek', 'doubao'].includes(id) });
   global.__TEST_CONFIRM_DIALOG_HOOK__ = ({ title }) => {
-    assert.match(title, /^确认批准候选发布/);
+    // X26 文案：原生合并确认保留，标题改为用户操作。
+    assert.match(title, /^确认合并改动/);
     return true;
   };
 
@@ -73,6 +77,9 @@ async function runElectron() {
   let requestsClarification = true;
   const ds = require('../providers/deepseek');
   ds.chat = ds.projectChat = async (messages, options) => {
+    if (verifyCopy && messages.some(message => message.content === '测试一条报错')) {
+      return { ok: false, error: 'OVERLOADED', status: 503, detail: 'UPSTREAM_TEST_ERROR' };
+    }
     if (options.leaderMode) {
       drafts++;
       await delay(170);
@@ -107,7 +114,8 @@ async function runElectron() {
     if (!options.tools?.length) {
       await delay(80);
       const text = options.fastChat || messages.some(message => /项目经理|最近对话/.test(message.content))
-        ? '收到，我可以先确认介绍的风格和重点。' : 'DeepSeek 的独立意见。';
+        ? (verifyCopy ? '**收到，我可以先确认**介绍的风格和重点。' : '收到，我可以先确认介绍的风格和重点。')
+        : 'DeepSeek 的独立意见。';
       options.onDelta?.(text);
       return reply(options.model, text);
     }
@@ -153,6 +161,7 @@ async function runElectron() {
     assert.fail('等待超时 ' + source + '\n' + await js('document.querySelector("#main-pane").innerText.slice(-2200)'));
   }
   async function screenshot(name, center) {
+    if (verifyCopy && /^(02|05|06)-/.test(name)) return;
     if (center) await js(`document.querySelector(${JSON.stringify(center)})?.scrollIntoView({ block: 'center' })`);
     else await js('window.__scrollChatToBottom?.(document.querySelector("#group-log"), true)');
     await delay(220);
@@ -193,6 +202,10 @@ async function runElectron() {
       assert.equal(await js('document.querySelector("#member-collab-panel").parentElement.id'), 'group-log');
       await type(demand);
       await waitFor(textInLog('收到，我可以先确认'));
+      if (verifyCopy) {
+        await waitFor('document.querySelector("#v32-dm-leader small")?.textContent.includes("收到，我可以先确认")');
+        assert.doesNotMatch(await js('document.querySelector("#v32-dm-leader small").textContent'), /\*\*/);
+      }
       await screenshot('01-主群提出需求.png');
       await type('开始吧');
       await waitFor(`Boolean(document.querySelector(${JSON.stringify(clarify)})) && !window.UiLeaderInline.getSummary().running`);
@@ -220,7 +233,7 @@ async function runElectron() {
       await js(`document.querySelector(${JSON.stringify(work + ' button.pri')}).click()`);
       await waitFor(`Boolean(document.querySelector(${JSON.stringify(merge)}))`);
       assert.equal(await js(`document.querySelector(${JSON.stringify(merge + ' details')}).open`), false);
-      assert.equal(await js(`document.querySelector(${JSON.stringify(merge)}).innerText.includes('程序核实的事实')`), false);
+      assert.equal(await js(`document.querySelector(${JSON.stringify(merge)}).innerText.includes('这次会改什么')`), false);
       assert.ok(await js(textInLog(mergeLine)));
       assert.equal(await js(`[...document.querySelectorAll('[data-work-message]')].find(x => x.textContent.includes('收到，我来做')).querySelector('.v32-tag').textContent`), '工程师');
       await screenshot('04-开工后合并确认.png', merge);
@@ -237,6 +250,35 @@ async function runElectron() {
       const group = await js("window.api.groupGetState(currentScope('group'))");
       assert.deepEqual(group.messages.filter(row => row.kind === 'reply').map(row => row.authorId).sort(), ['deepseek', 'doubao']);
     });
+    if (verifyCopy) {
+      check('X26 文案在设置、引导和报错里可见', async () => {
+        await js('V32Shell.openSettingsModal("notify")');
+        const getFrame = page => win.webContents.mainFrame.frames.find(frame => frame.url.includes(`/ui/${page}/index.html`));
+        for (let i = 0; i < 50 && !getFrame('settings'); i++) await delay(50);
+        await waitFor('document.querySelector(".v32-settings-backdrop.open")?.contains(document.elementFromPoint(innerWidth / 2, innerHeight / 2))');
+        const settings = getFrame('settings');
+        assert.ok(settings);
+        assert.match(await settings.executeJavaScript('document.body.innerText'), /代理网络提醒/);
+        await screenshot('07-设置.png');
+        await js('V32Shell.closeSettingsModal(); V32Shell.openOnboardingOverlay("full")');
+        for (let i = 0; i < 50 && !getFrame('onboarding'); i++) await delay(50);
+        const onboarding = getFrame('onboarding');
+        assert.ok(onboarding);
+        await onboarding.executeJavaScript('document.querySelector("#intro-skip")?.click()');
+        for (let i = 0; i < 35 && await onboarding.executeJavaScript('Boolean(document.querySelector("#intro"))'); i++) await delay(50);
+        assert.equal(await onboarding.executeJavaScript('Boolean(document.querySelector("#intro"))'), false);
+        assert.match(await onboarding.executeJavaScript('document.body.innerText'), /项目经理会安排分工/);
+        await screenshot('08-引导.png');
+        await js('V32Shell.closeOnboardingOverlay(); selectSingleMember("deepseek")');
+        await type('测试一条报错');
+        await waitFor('document.querySelector("#log .single-thread.active .msg.err")?.textContent.includes("繁忙")');
+        const error = await js('document.querySelector("#log .single-thread.active .msg.err").textContent');
+        assert.match(error, /DeepSeek 繁忙，稍后再试/);
+        assert.doesNotMatch(error, /503|UPSTREAM_TEST_ERROR|OVERLOADED/);
+        await screenshot('09-报错.png', '#log .single-thread.active .msg.err');
+        await js('V32Shell.enterMainGroup()');
+      });
+    }
     check('有待答选项时说开始吧等同按推荐继续', async () => {
       await type('再做一份两页 PPT，介绍今年的计划。');
       await waitFor(textInLog('再做一份两页 PPT'));

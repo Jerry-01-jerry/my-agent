@@ -26,9 +26,9 @@ const DEFAULT_SETTINGS = Object.freeze({
   roundtableMaxRounds: 2,
   messageWhileWorking: 'queue', // 'queue' | 'immediate'
   consecutiveFailPause: 3, // 2 | 3 | 5
-  officeEnabled: true,
+  officeEnabled: false,
   officeSceneMode: '3d', // '3d' | 'simple'
-  hudEnabled: false,
+  hudEnabled: true,
   hudDock: 'right', // 'left' | 'top' | 'right'
   hudPosition: null,
   planeAnimation: true,

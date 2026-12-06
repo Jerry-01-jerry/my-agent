@@ -302,8 +302,10 @@ async function runElectronTests() {
     assert.strictEqual(res.escRes.reported, false, '无 A1 时必须返回 reported: false');
     assert.strictEqual(res.escRes.queued, true, '无 A1 时必须返回 queued: true');
     assert.strictEqual(res.escRes.status, 'queued_for_leader');
-    assert.strictEqual(res.escRes.message, '负责人还没接上，这条先记下了');
-    assert.ok(res.receiptText.includes('负责人还没接上，这条先记下了'));
+    // X26 文案：保留原先断言的状态和用户操作。
+    assert.strictEqual(res.escRes.message, '这条已记下，项目经理暂时还没收到');
+    // X26 文案：保留原先断言的状态和用户操作。
+    assert.ok(res.receiptText.includes('这条已记下，项目经理暂时还没收到'));
     assert.strictEqual(res.receiptText.includes('已上报给负责人'), false, '绝不可谎报已上报给负责人');
 
     // 验证落盘文件存在且权限为 0o600
@@ -537,6 +539,7 @@ async function runElectronTests() {
   });
 
   await runCase('S7F-E5 (S8 P1-3) 真实生产事件驱动 3D 办公室成员状态、限流休息、圆桌与真实额度', async () => {
+    await mainWin.webContents.executeJavaScript('window.api.settingsUpdate({ officeEnabled: true })');
     services.broadcastQuotaUpdate({
       providers: {
         openai: { fiveHourRemainingPct: 73 },

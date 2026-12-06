@@ -464,6 +464,7 @@ app.whenReady().then(async () => {
     assert.strictEqual(assistantMsg.tool_calls[0].function.name, 'read_file');
   });
 
+  // X26 文案：联网状态提示简化，路由与事件断言保持原有覆盖。
   await test('自动 + 联网词 → GPT CLI 联网，CLI 不可用且 Gemini 缺 key 时回退 DeepSeek 普通对话 + 未联网提示', async () => {
     const r = await call(user('查一下最新的 Electron 稳定版版本号'), 'auto', 't-web');
     assert.strictEqual(r.ok, true);
@@ -473,7 +474,7 @@ app.whenReady().then(async () => {
     assert.ok(r.steps.some((s) => s.type === 'fallback' && s.summary.includes('本次未联网')));
     const statuses = await wc.executeJavaScript('window.__statuses');
     assert.ok(
-      statuses.some((s) => s.requestId === 't-web' && s.type === 'notice' && s.reason.includes('本次未联网')),
+      statuses.some((s) => s.requestId === 't-web' && s.type === 'notice' && s.reason.includes('这次没联网')),
       '回退 DeepSeek 普通对话时应推送本次未联网提示'
     );
   });
@@ -1284,7 +1285,9 @@ app.whenReady().then(async () => {
         metas: [...document.querySelectorAll('#log .reply-meta')].map((el) => el.textContent),
       })`);
       assert.ok(fbUi.steps.some((t) => t.includes('Gemini') && t.includes('额度不足') && t.includes('本次未联网')), '回退步骤应显示 Gemini 额度不足与本次未联网');
-      assert.ok(fbUi.details.some((t) => t.includes('HTTP 429') && t.includes('exceeded your current quota')), '单聊回退事件应显示灰色小字 HTTP 429 detail');
+      // X26 文案：回退仍说明原因，界面不渲染原始服务错误。
+      assert.deepEqual(fbUi.details, []);
+      assert.doesNotMatch(fbUi.steps.join(' '), /HTTP 429|exceeded your current quota/);
       assert.strictEqual(fbUi.details.some((t) => t.includes('AIzaSyIntegrationTestKey') || t.includes('?key=')), false, '回退 detail 不得含 key');
       assert.ok(fbUi.metas.some((t) => t.includes('Gemini 额度不足')), 'reply-meta 应显示 Gemini 额度不足');
     } finally {
@@ -1330,11 +1333,15 @@ app.whenReady().then(async () => {
       await waitUntil(() =>
         wc.executeJavaScript(`!document.getElementById('send').disabled && document.getElementById('log').textContent.includes('GPT 联网已就绪')`)
       );
-      const ui = await wc.executeJavaScript(`({
-        sources: [...document.querySelectorAll('#log .group-sources')].map((el) => el.textContent),
-        metas: [...document.querySelectorAll('#log .reply-meta')].map((el) => el.textContent),
-      })`);
-      assert.ok(ui.sources.some((t) => t.includes('科技日报') && t.includes('https://tech.example.com/today')), '单聊联网回复应显示来源行');
+      const ui = await wc.executeJavaScript(`(() => {
+        const sources = [...document.querySelectorAll('#log .v32-message-sources')].at(-1);
+        const link = sources?.querySelector('a');
+        return { open: sources?.open, label: sources?.querySelector('summary').textContent, title: link?.textContent,
+          href: link?.href, body: sources?.parentElement.querySelector('.v32-markdown').textContent,
+          metas: [...document.querySelectorAll('#log .reply-meta')].map(el => el.textContent) };
+      })()`);
+      assert.deepEqual([ui.open, ui.label, ui.title, ui.href], [false, '来源 1', '科技日报', 'https://tech.example.com/today']);
+      assert.ok(!ui.body.includes('来源') && !ui.body.includes('tech.example.com'), '来源独立呈现且不重复到正文');
       assert.ok(ui.metas.some((t) => t.includes('GPT 回复')), '应由 GPT 回复');
     } finally {
       process.env.CODEX_BIN = savedCodex;
@@ -1352,7 +1359,7 @@ app.whenReady().then(async () => {
       true
     `);
     await waitUntil(() =>
-      wc.executeJavaScript(`!document.getElementById('send').disabled && document.querySelectorAll('#log .msg.err .error-detail').length >= 1`)
+      wc.executeJavaScript(`!document.getElementById('send').disabled && document.querySelectorAll('#log .msg.err').length >= 1`)
     );
     const errBubble = await wc.executeJavaScript(`(() => {
       const errs = [...document.querySelectorAll('#log .msg.err')];
@@ -1364,7 +1371,9 @@ app.whenReady().then(async () => {
       };
     })()`);
     assert.ok(errBubble.text.includes('DeepSeek 繁忙，稍后再试'), '503 应显示繁忙提示');
-    assert.ok(errBubble.detail.includes('HTTP 503') && errBubble.detail.includes('high demand'), '单聊错误气泡应显示灰色小字 detail');
+    // X26 文案：保留用户能采取的操作，原始报错不进气泡。
+    assert.equal(errBubble.detail, '');
+    assert.doesNotMatch(errBubble.text, /HTTP 503|high demand/);
     assert.strictEqual(errBubble.detail.includes('AIzaSySecretKey'), false, '错误气泡 detail 不得含 key');
     assert.strictEqual(errBubble.detail.includes('?key='), false, '错误气泡 detail 不得含查询参数');
     assert.strictEqual(errBubble.imgCount, 0, 'detail 必须纯文本节点渲染，不得注入 HTML 标签');
@@ -1390,7 +1399,7 @@ app.whenReady().then(async () => {
         return true;
       })()`);
       await waitUntil(() =>
-        wc.executeJavaScript(`window.api.groupGetState().then((s) => s.activeRun === null && document.querySelectorAll('#group-log .step.bad .error-detail').length >= 1)`)
+        wc.executeJavaScript(`window.api.groupGetState().then((s) => s.activeRun === null && document.querySelectorAll('#group-log .step.bad').length >= 1)`)
       );
       const groupErr = await wc.executeJavaScript(`(() => {
         const nodes = [...document.querySelectorAll('#group-log .step.bad')];
@@ -1401,7 +1410,8 @@ app.whenReady().then(async () => {
         };
       })()`);
       assert.ok(groupErr.text.includes('Gemini 这轮没说上：繁忙，稍后再试'), '群聊失败行应显示繁忙原因');
-      assert.ok(groupErr.detail.includes('HTTP 503') && groupErr.detail.includes('high demand'), '群聊失败行应显示灰色小字 HTTP 503 detail');
+      assert.equal(groupErr.detail, '');
+      assert.doesNotMatch(groupErr.text, /HTTP 503|high demand/);
       assert.strictEqual(groupErr.detail.includes('AIzaSyGroupSecret'), false, '群聊失败 detail 不得含 key');
       assert.strictEqual(groupErr.detail.includes('?key='), false, '群聊失败 detail 不得含查询参数');
     } finally {
@@ -1740,16 +1750,16 @@ app.whenReady().then(async () => {
         issuesText: document.getElementById('plan-issues').textContent,
       })`);
       assert.match(p2Unavail.search, /联网：本次未联网/);
-      assert.ok(p2Unavail.pillText.includes('独立复核不可用'), 'P2：无复核 key 时徽标必须明示不可用');
+      assert.ok(p2Unavail.pillText.includes('缺少评审专家'), 'P2：无复核 key 时徽标必须明示不可用');
       assert.ok(p2Unavail.pillClass.includes('bad'), 'P2：无复核 key 时徽标应标红(bad)');
       assert.strictEqual(p2Unavail.issuesDisplay, 'flex');
-      assert.ok(p2Unavail.issuesText.includes('独立复核不可用'), 'P2：确认卡上方提示框必须派发前明示');
+      assert.ok(p2Unavail.issuesText.includes('还没有别家 AI 能做评审'), 'P2：确认卡上方提示框必须派发前明示');
 
       // 首次点派发且在二次确认框点取消 → 不应派发
       confirmChoice = false;
       await lwc.executeJavaScript(`document.getElementById('dispatch-btn').click(); true`);
       await waitUntil(() => Promise.resolve(confirmPrompts.length >= 1));
-      assert.ok(confirmPrompts[0].title.includes('独立复核不可用'), '派发前应弹出独立复核不可用确认框');
+      assert.ok(confirmPrompts[0].title.includes('缺少评审专家'), '派发前应弹出独立复核不可用确认框');
       await new Promise((r) => setTimeout(r, 80));
       const stillDraft = await lwc.executeJavaScript(`window.leaderApi.getState().then(s => Boolean(s.project.draft && !s.project.draft.dispatched && !s.project.activeRun))`);
       assert.strictEqual(stillDraft, true, '取消二次确认后不应开始派发');
@@ -1767,7 +1777,7 @@ app.whenReady().then(async () => {
         rejectDisplay: document.getElementById('action-reject-btn').style.display,
         stopDisplay: document.getElementById('action-stop-btn').style.display,
       })`);
-      assert.ok(p5Banner.title.includes('独立复核不可用'), 'P5：暂停横幅应标明独立复核不可用');
+      assert.ok(p5Banner.title.includes('缺少评审专家'), 'P5：暂停横幅应标明独立复核不可用');
       assert.strictEqual(p5Banner.approveDisplay, 'none', 'P5：不得显示「批准并继续」按钮');
       assert.strictEqual(p5Banner.rejectDisplay, 'none');
 
@@ -2762,7 +2772,7 @@ app.whenReady().then(async () => {
           const dshEl = document.querySelector('[data-backup-writer="dsh"] .cli-rev-status');
           const dsh = dshEl?.textContent;
           const dshTip = dshEl?.closest('[data-backup-writer="dsh"]')?.title || '';
-          return kiro === '未安装' && ac === '未启用（网关无法关工具）' && cop === '状态未知' && copHint === '点刷新重新检测' && dsh === '已就绪（未启用写手）' && dshTip.includes('符号链接失效');
+          return kiro === '未安装' && ac === '未启用（网关无法关工具）' && cop === '状态未知' && copHint === '点刷新重新检测' && dsh === '已连接，暂未启用' && dshTip.includes('符号链接失效');
         })()`)
       );
 
@@ -2789,7 +2799,8 @@ app.whenReady().then(async () => {
       await waitUntil(() =>
         lwc.executeJavaScript(`(() => {
           const pill = document.getElementById('proj-reviewer-pill')?.textContent || '';
-          return pill.includes('Copilot CLI 已就绪但不纳入') && !pill.includes('AutoClaw');
+          // X26 文案：仍说明 Copilot 无法确认来自另一厂商。
+          return pill.includes('Copilot 暂时不能确认与工程师来自不同厂商') && !pill.includes('AutoClaw');
         })()`)
       );
       await waitUntil(() =>
@@ -3327,17 +3338,17 @@ app.whenReady().then(async () => {
     assert.strictEqual(uiCheck.activeView.scopePill, '写手读取范围：仅项目目录');
     assert.strictEqual(uiCheck.activeView.webPill, '写手可联网搜索（命令行仍断网）');
     assert.ok(uiCheck.activeView.webPillClass.includes('ok'));
-    assert.ok(uiCheck.activeView.selfTestPill.includes('写手可自查测试'));
+    assert.ok(uiCheck.activeView.selfTestPill.includes('工程师可以试跑测试'));
     assert.ok(uiCheck.activeView.selfTestPillClass.includes('ok'));
     assert.ok(uiCheck.activeView.notice.includes('写手可联网搜索（命令行仍断网）'));
     assert.ok(uiCheck.activeView.notice.includes('主程序沙箱测试退出码为准'));
 
     assert.ok(uiCheck.degradedView.webPillClass.includes('warn'));
     assert.ok(uiCheck.degradedView.selfTestPillClass.includes('warn'));
-    assert.ok(uiCheck.degradedView.notice.includes('写手联网搜索已退回关闭'));
-    assert.ok(uiCheck.degradedView.notice.includes('当前 Codex 不支持 web_search="live"'));
-    assert.ok(uiCheck.degradedView.notice.includes('写手自查已退回关闭'));
-    assert.ok(uiCheck.degradedView.notice.includes('exit=255'));
+    assert.ok(uiCheck.degradedView.notice.includes('工程师联网搜索已关闭'));
+    assert.doesNotMatch(uiCheck.degradedView.notice, /web_search=/);
+    assert.ok(uiCheck.degradedView.notice.includes('工程师自测已关闭'));
+    assert.doesNotMatch(uiCheck.degradedView.notice, /exit=255/);
 
     lWin.close();
     await waitUntil(() => BrowserWindow.getAllWindows().length === 1);
@@ -3452,12 +3463,12 @@ app.whenReady().then(async () => {
 
     // 装包退回断网（Fake-IP）：明示退回与原因
     assert.strictEqual(uiCheck.installOff.notice.includes('不可装新包'), false);
-    assert.ok(uiCheck.installOff.notice.includes('写手装包：已退回命令行断网'));
-    assert.ok(uiCheck.installOff.notice.includes('Fake-IP'), '退回断网原因必须可见');
+    assert.ok(uiCheck.installOff.notice.includes('工程师暂时不能联网装依赖'));
+    assert.ok(uiCheck.installOff.notice.includes('先检查代理设置'), '退回断网原因必须可见');
 
     // profile 整体降级：不重复装包行，保留旧风险行
     assert.ok(uiCheck.degraded.notice.includes('已知风险：写手可读取本机其他项目的聊天记录'));
-    assert.strictEqual(uiCheck.degraded.notice.includes('写手装包：已退回命令行断网'), false);
+    assert.strictEqual(uiCheck.degraded.notice.includes('工程师暂时不能联网装依赖'), false);
 
     lWin.close();
     await waitUntil(() => BrowserWindow.getAllWindows().length === 1);
@@ -3938,14 +3949,14 @@ app.whenReady().then(async () => {
 
     assert.strictEqual(uiCheck.onClean.checked, true);
     assert.strictEqual(uiCheck.onClean.panelDisplay, 'flex');
-    assert.ok(uiCheck.onClean.sandboxPill.includes('sandbox-exec'));
+    assert.ok(uiCheck.onClean.sandboxPill.includes('在项目副本里工作'));
     assert.ok(uiCheck.onClean.networkPill.includes('代理'));
-    assert.ok(uiCheck.onClean.tunPill.includes('正常网络'));
+    assert.ok(uiCheck.onClean.tunPill.includes('无需确认代理'));
     assert.ok(uiCheck.onClean.baselineCmd.includes('node test/unit.js'));
-    assert.ok(uiCheck.onClean.execCfgNote.includes('可执行配置'));
-    assert.ok(uiCheck.onClean.tunNotice.includes('信任的是一台机器此刻的 Fake-IP 环境') && uiCheck.onClean.tunNotice.includes('换网'));
-    assert.ok(uiCheck.onClean.proxyConstraint.includes('建立前 FIN 视为放弃') && uiCheck.onClean.proxyConstraint.includes('只读半关闭客户端不支持'));
-    assert.ok(uiCheck.onClean.residualRisk.includes('发布后你自己运行项目代码，这一步不在沙盒里。'));
+    assert.ok(uiCheck.onClean.execCfgNote.includes('配置'));
+    assert.ok(uiCheck.onClean.tunNotice.includes('换网络或改 DNS 后需要重新确认'));
+    assert.ok(uiCheck.onClean.proxyConstraint.includes('代理只用于连接获准的服务'));
+    assert.ok(uiCheck.onClean.residualRisk.includes('你自行打开项目会使用真实文件'));
     assert.strictEqual(uiCheck.onClean.grantDisabled, true, 'clean 网络下绝不可点击授予 Fake-IP 信任');
 
     assert.strictEqual(uiCheck.onFakeIp.grantDisabled, false, 'fake_ip 未信任时允许点击授权');
@@ -3981,7 +3992,7 @@ app.whenReady().then(async () => {
       assert.strictEqual(fakeGrant.ok, true, JSON.stringify(fakeGrant));
       assert.strictEqual(fakeGrant.decision.trustFakeIp, true);
       assert.strictEqual(confirmCalls.length, 1);
-      assert.ok(confirmCalls[0].detail.includes('换网') && confirmCalls[0].detail.includes('建立前 FIN 视为放弃'));
+      assert.ok(confirmCalls[0].detail.includes('只有连接 AI 服务会用这个代理') && confirmCalls[0].detail.includes('换网络或改 DNS 后需要重新确认'));
       assert.strictEqual(fs.existsSync(tunTrustStorePath), true);
       assert.strictEqual(fs.lstatSync(tunTrustStorePath).mode & 0o777, 0o600, '信任文件权限必须严格 0600');
 
@@ -4088,7 +4099,7 @@ app.whenReady().then(async () => {
         requestId: 'int-l8-ans-prod',
       })})`);
       assert.strictEqual(prodAnswer.error, 'MEMBER_QUESTIONS_UNAVAILABLE');
-      assert.ok(prodAnswer.detail && prodAnswer.detail.includes('阶段 C'));
+      assert.ok(prodAnswer.detail && prodAnswer.detail.includes('这个问题先在计划卡里回答'));
 
       // 3) postChat + readView + readEvidence
       const qChat = await wc.executeJavaScript(`window.api.projectMemberPostChat(${JSON.stringify({

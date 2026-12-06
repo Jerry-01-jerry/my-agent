@@ -262,7 +262,7 @@ async function runElectronChecks() {
     assert.strictEqual(BrowserWindow.getAllWindows().length, 1);
   });
 
-  await runCase('C7-4（#6/#15）统一消息气泡、Codex/Antigravity 字号与底色、代码路径小块、长消息默认 6 行折叠', async () => {
+  await runCase('C7-4（#6/#15）统一消息气泡、Codex/Antigravity 字号与底色、代码路径小块、长消息完整显示', async () => {
     const r = await js(`(() => {
       window.V32Shell.enterMainGroup();
       const gl = document.getElementById('group-log');
@@ -290,9 +290,7 @@ async function runElectronChecks() {
       const csAssign = getComputedStyle(r2.querySelector('.msg.ai'));
       const csBubble = getComputedStyle(r1.querySelector('.msg.ai'));
       const codeChips = gl.querySelectorAll('.v32-code-chip').length;
-      const foldContent = r3.querySelector('.v32-fold-content');
-      const foldBtn = r3.querySelector('.v32-fold-toggle');
-      const initiallyCollapsed = Boolean(foldContent && foldContent.classList.contains('collapsed'));
+      const summary = r3.querySelector('.v32-markdown');
       return {
         fontSize: csBody.fontSize,
         mainBg: csMain.backgroundColor,
@@ -300,8 +298,7 @@ async function runElectronChecks() {
         bubbleRadius: parseFloat(csBubble.borderRadius),
         assignBg: csAssign.backgroundColor,
         codeChips,
-        hasFoldBtn: Boolean(foldBtn),
-        initiallyCollapsed,
+        hasFullSummary: summary?.innerText.includes('第 8 行') && summary.scrollHeight <= summary.clientHeight + 1,
         rootTextSize: csRoot.getPropertyValue('--v32-text-size').trim(),
       };
     })()`);
@@ -312,8 +309,7 @@ async function runElectronChecks() {
     assert.ok(r.bubbleRadius >= 12);
     assert.strictEqual(r.assignBg, 'rgb(38, 38, 42)', '负责人派活消息不得再是旧蓝色方框');
     assert.ok(r.codeChips >= 4, '代码/路径必须用深色圆角小块包裹');
-    assert.strictEqual(r.hasFoldBtn, true, '长消息必须出现折叠开关');
-    assert.strictEqual(r.initiallyCollapsed, true, '长消息默认折叠到 6 行');
+    assert.strictEqual(r.hasFullSummary, true, '长消息完整显示');
 
     if (shotDir) {
       await sleep(250);
@@ -321,9 +317,6 @@ async function runElectronChecks() {
       fs.writeFileSync(path.join(shotDir, 'after-main.png'), imgMain.toPNG());
     }
 
-    // 验证点「展开全部」可展开
-    await js(`document.querySelector('#group-log .v32-fold-toggle').click(); true`);
-    assert.strictEqual(await js(`document.querySelector('#group-log .v32-fold-content').classList.contains('collapsed')`), false);
   });
 
   await runCase('C7-5（#14/#13）设置改主窗口居中浮层（20px 圆角、60%×75%、Esc 关、重播入场动画按钮）+ 入场动画', async () => {

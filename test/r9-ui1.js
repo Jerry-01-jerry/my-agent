@@ -92,9 +92,10 @@ async function runR9Ui1Tests(test) {
       id: 'dsh', availability: 'ready', statusText: '链接失效，已用应用内路径',
       danglingSymlink: true, danglingSymlinkPath: '/Users/x/Applications/DSH.app', version: '0.2.2-rc.5',
     };
-    assert.equal(backupWriterStatusLabel(dsh), '已就绪（未启用写手）', '可见状态不应再让老板以为 DeepSeek 失效');
+    // X26 文案：连接就绪与工程师资格分别说明。
+    assert.equal(backupWriterStatusLabel(dsh), '已连接，暂未启用', '可见状态不应再让老板以为 DeepSeek 失效');
     const tip = backupWriterTooltip(dsh, backupWriterStatusLabel(dsh));
-    assert.ok(tip.includes('已就绪（未启用写手）'), '悬停提示也应先说明已就绪');
+    assert.ok(tip.includes('已连接，暂未启用'), '悬停提示也应先说明已就绪');
     assert.ok(tip.includes('符号链接失效'), '失效的符号链接细节应放在悬停提示里');
     assert.ok(tip.includes(dsh.danglingSymlinkPath), '悬停提示应给出失效链接路径');
     assert.ok(tip.includes('已改用应用内路径'), '悬停提示应说明已回落到应用内路径');
@@ -107,11 +108,11 @@ async function runR9Ui1Tests(test) {
   await test('R9UI1-4 就绪/未安装/未知与普通就绪文案保持不变', () => {
     const html = source('index.html');
     const { backupWriterStatusLabel, backupWriterTooltip } = loadHelpers(html);
-    assert.equal(backupWriterStatusLabel({ availability: 'ready', danglingSymlink: false }), '已就绪（未启用写手）');
+    assert.equal(backupWriterStatusLabel({ availability: 'ready', danglingSymlink: false }), '已连接，暂未启用');
     assert.equal(backupWriterStatusLabel({ availability: 'unavailable', error: 'CLI_NOT_FOUND', statusText: '未安装' }), '未安装');
     assert.equal(backupWriterStatusLabel({ availability: 'unknown', statusText: '状态未知' }), '状态未知');
     assert.equal(backupWriterStatusLabel({ availability: 'ready', statusText: '检测中' }), '检测中', '其它显式文案原样保留');
-    const readyTip = backupWriterTooltip({ availability: 'ready', danglingSymlink: false, version: '1.0.0' }, '已就绪（未启用写手）');
+    const readyTip = backupWriterTooltip({ availability: 'ready', danglingSymlink: false, version: '1.0.0' }, '已连接，暂未启用');
     assert.ok(!readyTip.includes('符号链接失效'), '没有悬空链接时不得出现失效提示');
     assert.ok(readyTip.includes('v1.0.0'), '版本号仍保留在悬停提示里');
   });

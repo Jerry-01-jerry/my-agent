@@ -169,7 +169,7 @@
   /**
    * 风险等级纯函数：只看结构化操作类型与数量，绝不看 aiReason。
    * 即使 AI 把「删除 12 个文件」轻描淡写成「整理目录」，风险依然是 high（红色）；
-   * 修改可执行配置 / 移动文件 / 依赖变更 / 敏感操作至少为 medium（黄色）。
+   * 修改会运行的配置 / 移动文件 / 依赖变更 / 敏感操作至少为 medium（黄色）。
    */
   function classifyPermissionRisk(op = {}) {
     const opType = normalizeOpType(op);
@@ -217,10 +217,10 @@
   function buildPlainExplanation(opType, risk, facts) {
     const reversibleText = facts.reversible
       ? '批准后如不满意，可以点击「撤销上一轮」恢复原状。'
-      : '此操作执行后难以自动撤销，请先核对上面的程序事实清单再决定。';
+      : '这步很难撤回，先看看上面的改动。';
     if (opType === 'delete' || opType === 'delete_files') {
       return {
-        ifApprove: `程序会按上面列出的清单删除 ${facts.deleteCount || facts.fileCount || '指定'} 个文件。`,
+        ifApprove: `会删除上面列出的 ${facts.deleteCount || facts.fileCount || '指定'} 个文件。`,
         ifReject: '立刻停下，不删除任何文件，项目目录保持原样。',
         undoNote: reversibleText,
       };
@@ -228,26 +228,26 @@
     if (opType === 'outside_folder') {
       return {
         ifApprove: '允许本次操作访问绑定的项目文件夹之外的路径。',
-        ifReject: '继续把范围锁在当前项目文件夹内，绝不碰外部文件。',
-        undoNote: '若涉及写入外部路径，无法通过项目快照自动撤回。',
+        ifReject: '只在项目文件夹里继续。',
+        undoNote: '如果改了项目外的文件，需要你自己恢复。',
       };
     }
     if (opType === 'merge' || opType === 'candidate_gate_approval') {
       return {
         ifApprove: '把工程师在私有副本里完成并通过测试和评审的改动正式写入你的项目目录。',
         ifReject: '改动只留在副本里，不写入你的项目目录，你可以继续让 AI 调整。',
-        undoNote: '合并前程序会自动保存备份，批准后仍可点击「撤销上一轮」一键恢复。',
+        undoNote: '合并前会备份，可以用「撤销上一轮」恢复。',
       };
     }
     if (opType === 'paid_drafting' || opType === 'spend' || opType === 'over_budget') {
       return {
         ifApprove: '授权本次按上面显示的上限继续调用付费模型。',
-        ifReject: '不产生这笔花费，停在当前步骤或改用免费/更低档模型。',
-        undoNote: 'API 调用产生的费用无法退回，但不会超出上面写明的调用或金额上限。',
+        ifReject: '省下这笔钱，先停下或换个更便宜的模型。',
+        undoNote: '已花的钱不能退，费用最多到卡上写的金额。',
       };
     }
     return {
-      ifApprove: '按上面程序核实的事实清单继续执行这一步。',
+      ifApprove: '按上面列的范围继续。',
       ifReject: '取消这一步，不会改动文件或继续花钱。',
       undoNote: reversibleText,
     };
@@ -300,7 +300,7 @@
       const listStr = executableConfigFiles.slice(0, 6)
         .map((f) => f.reason ? `${f.path}（${f.reason}）` : f.path)
         .join('、') + (executableConfigFiles.length > 6 ? ` 等共 ${executableConfigFiles.length} 个` : '');
-      factRows.push({ label: '可执行配置', value: `${executableConfigFiles.length} 个（${listStr}）`, emphasis: true });
+      factRows.push({ label: '会运行的配置', value: `${executableConfigFiles.length} 个（${listStr}）`, emphasis: true });
     }
     if (movedFiles.length > 0) {
       const moveStr = movedFiles.slice(0, 6)
@@ -347,11 +347,11 @@
     if (residualRisk) {
       factRows.push({ label: '残余风险', value: residualRisk, emphasis: true });
     }
-    factRows.push({ label: '可否撤销', value: reversible ? '支持「撤销上一轮」恢复' : '执行后难以自动撤销' });
+    factRows.push({ label: '可否撤销', value: reversible ? '支持「撤销上一轮」恢复' : '这步很难撤回' });
 
     // AI 解释仅作参考单句，截断并标明来源，不混入程序事实
     const rawReason = String(op.aiReason || op.reason || op.detail || op.message || '').replace(/\s+/g, ' ').trim();
-    const aiReason = rawReason ? rawReason.slice(0, 140) : 'AI 未提供额外说明，请直接以上方程序事实为准。';
+    const aiReason = rawReason ? rawReason.slice(0, 140) : '这次改动以上面列出的内容为准。';
 
     const title = op.title
       ? String(op.title)
@@ -459,7 +459,7 @@
       if (Number.isFinite(n) && n > 0) { budgetYuan = n; break; }
     }
     const doneText = summarizeDone((resume && resume.done) || ev.done);
-    const remainText = summarizeItems((resume && resume.remaining) || ev.remaining, '没有记录到剩余项，按任务单再核对一遍');
+    const remainText = summarizeItems((resume && resume.remaining) || ev.remaining, '没有剩余项记录，接着做时会再核对。');
     const spin = isSpin ? parseSpinInfo({ ...ev, resume }) : { tool: '', streak: 0 };
     const canResume = Boolean(ev.resumable !== false && resume);
     let text = '';
@@ -468,7 +468,7 @@
       const times = spin.streak > 0 ? `${spin.streak} 次` : '多次';
       text = `卡在「${toolLabel}」上反复试了 ${times}，已停下。`;
     } else {
-      text = '工程师撞到了本任务的上限，先停下了。';
+      text = '这次任务用完了额度，工程师先停下了。';
     }
     const donePhrase = doneText === '暂时没有记录到完成项'
       ? doneText
@@ -565,8 +565,8 @@
       case 'plan_proposed': {
         const n = Number(ev.taskCount) || (Array.isArray(ev.tasks) ? ev.tasks.length : 0);
         text = n > 0
-          ? `我把需求拆成了 ${n} 个任务并安排好分工，请看计划卡，点「批准并开始」才会动文件。`
-          : '计划草案已经整理好了，请你确认后再开工。';
+          ? `计划分成了 ${n} 个任务，点「开工」后才会改文件。`
+          : '计划写好了，你确认后就开工。';
         pill = '计划就绪';
         break;
       }
@@ -641,7 +641,7 @@
         break;
       }
       case 'escalation_approved': {
-        text = `项目经理已批，按新要求继续改（已记入决定记录）：${String(ev.summary || ev.userWords || '').slice(0, 90)}`;
+        text = `项目经理同意了，工程师会接着改：${String(ev.summary || ev.userWords || '').slice(0, 90)}`;
         tone = 'ok';
         pill = '项目经理已批';
         break;
@@ -699,37 +699,37 @@
     leader: {
       roleKey: 'leader',
       roleLabel: '项目经理',
-      duty: '听懂用户需求、拆任务并派发给擅长成员，最后核对交付物是不是用户要的。',
+      duty: '理解你的需求、分工，最后核对交付结果。',
       canSee: '用户原话、项目决定记录、最终交付物，以及测试、评审和花费三项结论（不看代码修改过程与返工细节）。',
-      canUse: '只读看项目与联网查资料、生成计划卡与任务单、下发交付判定（没有写项目文件的工具）。',
-      mustDeliver: '结构化任务单（含目标、验收标准、风格要求）或最终交付判定。',
+      canUse: '只读项目文件，可以查资料、写计划和确认交付。',
+      mustDeliver: '任务单写清目标、验收要求和风格，最后给交付结论。',
       outOfScope: '不直接改项目代码，不代替工程师修 bug，不越过用户批准删除文件、超预算或合并发布。',
     },
     writer: {
       roleKey: 'writer',
       roleLabel: '工程师',
       duty: '按任务单完成分给自己的那一块（代码、文案、视觉或数据），自测通过后再提交。',
-      canSee: '分配给自己的私有副本文件、本块任务单与用户选定的风格要求（看不到 .env、密钥和主目录）。',
+      canSee: '只看自己任务的文件副本和你的要求。',
       canUse: '私有副本内读写与搜索、运行测试、网页查资料与截图自查（不能碰副本外的文件）。',
-      mustDeliver: '本块完整改动、自测退出码与修改摘要。',
+      mustDeliver: '交改动、自测结果和改动说明。',
       outOfScope: '不修改其他线独占的文件，不直接写入正式项目目录，不从私聊绕过项目经理私下改活。',
     },
     tester: {
       roleKey: 'tester',
       roleLabel: '测试工程师',
-      duty: '独立编写或运行验收测试，只以程序真实退出码判定通不通过。',
-      canSee: '任务单的验收标准与最终运行结果（看不到工程师的修改过程与草稿）。',
-      canUse: '受控测试沙盒执行测试命令并记录真实退出码与日志。',
-      mustDeliver: '客观测试报告（通过数/失败数、真实退出码与失败定位）。',
+      duty: '自己写或跑验收测试，以跑出来的结果为准。',
+      canSee: '只看验收要求和最终结果。',
+      canUse: '在副本里跑测试，告诉你过没过。',
+      mustDeliver: '列出通过几项、哪些没过。',
       outOfScope: '不帮工程师改生产代码，不篡改测试断言放水，不做主观通过结论。',
     },
     reviewer: {
       roleKey: 'reviewer',
       roleLabel: '评审专家',
-      duty: '作为与工程师不同厂商的独立角色，按任务单验收标准逐条核查并给出证据。',
-      canSee: '只读副本代码/内容、任务单验收标准与测试结果（看不到 .env 与密钥）。',
+      duty: '由另一家 AI 按要求检查交付。',
+      canSee: '只看交付副本、验收要求和测试结果。',
       canUse: '只读查看副本、运行核验测试或截图对照（不能直接修改正式项目）。',
-      mustDeliver: '逐条带证据的评审结论（只报 P1 阻断与 P2 明显缺陷，口味类标「请用户看」）。',
+      mustDeliver: '只提会出问题的地方，风格由你决定。',
       outOfScope: '不与工程师同厂，不直接代写修改，不跳过红线放行。',
     },
     panelist: {
@@ -739,7 +739,7 @@
       canSee: '用户需求、项目背景摘要与圆桌议题。',
       canUse: '纯讨论与查证资料（不碰任何项目文件）。',
       mustDeliver: '结构化方案对比、风险点与可验证建议。',
-      outOfScope: '不碰项目文件、不直接派发工程师、不按多数票替项目经理拍板。',
+      outOfScope: '给建议和证据，由项目经理定方案。',
     },
   });
 
@@ -763,8 +763,8 @@
     };
 
     const taskLayer = {
-      scopeBlock: (a1Card && a1Card.taskBlock) || (currentTask && (currentTask.title || currentTask.block)) || '当前暂无进行中的任务单（开工后由项目经理自动填入）',
-      acceptance: (a1Card && a1Card.acceptance) || (currentTask && currentTask.acceptance) || '按项目经理任务单中的验收标准与程序测试退出码核验。',
+      scopeBlock: (a1Card && a1Card.taskBlock) || (currentTask && (currentTask.title || currentTask.block)) || '开工后会显示负责的任务',
+      acceptance: (a1Card && a1Card.acceptance) || (currentTask && currentTask.acceptance) || '按任务要求和测试结果检查。',
       styleNote: (a1Card && a1Card.styleNote) || (currentTask && currentTask.styleNote) || '沿用本项目选定的风格要求与决定记录。',
       source: a1Card ? 'a1' : (currentTask ? 'active_plan' : 'standby'),
     };
@@ -775,7 +775,7 @@
       spaceName: input.spaceName || '当前项目',
       positionLayer,
       taskLayer,
-      separateFromToneCardNote: '角色身份卡由程序按位子固定下发，AI 不能修改；仅调整聊天语气请前往「成员口吻身份卡」（口吻卡不会覆盖角色卡）。',
+      separateFromToneCardNote: '这张卡 AI 改不了，想改说话语气可以去「成员口吻身份卡」。',
     };
   }
 
@@ -821,7 +821,7 @@
     factsBox.className = 'c4-facts-box';
     const factsHd = document.createElement('div');
     factsHd.className = 'c4-facts-hd';
-    factsHd.textContent = '程序核实的事实（AI 不可更改）';
+    factsHd.textContent = '这次会改什么';
     factsBox.appendChild(factsHd);
 
     model.facts.rows.forEach((r) => {
@@ -880,7 +880,7 @@
     });
     if (handlers.compact) {
       const message = document.createElement('div');
-      message.textContent = '交付已检查完毕，可以合并到项目文件夹。';
+      message.textContent = '检查通过，可以把改动合进项目。';
       const details = document.createElement('details');
       const summary = document.createElement('summary');
       summary.textContent = '查看详情';
@@ -1017,7 +1017,8 @@
         try {
           res = typeof opts.onResume === 'function' ? await opts.onResume(model, bubble) : null;
         } catch (err) {
-          res = { ok: false, detail: err && err.message ? err.message : '续跑没有成功。' };
+          console.warn('[resume]', err);
+          res = { ok: false, detail: '没接着做，文件还在，可以再点一次。' };
         }
         if (res && res.ok) {
           finish('resumed', res.detail || '已接着做，进度会在群里更新。');
@@ -1074,9 +1075,9 @@
     const note = document.createElement('div');
     note.className = 'c4-receipt-note';
     note.textContent = status === 'auto_approved'
-      ? '已记入决定记录，该成员按新要求继续改，不重出计划。'
+      ? '新要求已记下，这位成员会接着改。'
       : status === 'conflict'
-        ? (receipt.conflictDetail || '该要求与早先决定或其他模块冲突，请确认后继续。')
+        ? (receipt.conflictDetail || '这条和之前的决定或其他改动冲突，确认一下再继续。')
         : status === 'queued_for_leader'
           ? '原话已存进项目待办，项目经理接通后会自动转交。'
           : '成员不会从私聊直接改文件，由项目经理核对后给出回执。';
@@ -1157,7 +1158,7 @@
     sec1.className = 'c4-role-sec';
     const s1Title = document.createElement('div');
     s1Title.className = 'c4-role-sec-title';
-    s1Title.textContent = '一、位子层（程序固定，AI 不能改）';
+    s1Title.textContent = '角色职责';
     sec1.appendChild(s1Title);
 
     [
@@ -1184,11 +1185,11 @@
     sec2.className = 'c4-role-sec';
     const s2Title = document.createElement('div');
     s2Title.className = 'c4-role-sec-title';
-    s2Title.textContent = '二、这次的活（来自任务单）';
+    s2Title.textContent = '这次的任务';
     sec2.appendChild(s2Title);
 
     [
-      ['当前负责块', cardData.taskLayer.scopeBlock],
+      ['负责的部分', cardData.taskLayer.scopeBlock],
       ['验收标准', cardData.taskLayer.acceptance],
       ['风格要求', cardData.taskLayer.styleNote],
     ].forEach(([k, v]) => {

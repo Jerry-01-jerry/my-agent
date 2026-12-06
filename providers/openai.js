@@ -39,12 +39,12 @@ const FIXED_PROMPT = [
   '不要调用任何工具，不要列出文件，直接给出最终答案，用简短中文。',
 ].join('\n');
 
-// 联网模式提示：先搜索再回答，用中文，答案末尾列出来源链接。
+// 联网可用时，只有回答需要核实的事实才搜索并引用。
 const WEB_PROMPT = [
   '请作为用户的私人中文助手，回答对话中最后一条用户消息。',
-  '请先使用联网搜索查询最新公开信息，再基于搜索结果用中文回答。',
+  '涉及需要核实的公开事实、数据或时效信息时，先搜索再用中文回答，只引用实际支撑回答的网页。',
   '不要调用本地文件或命令行工具，不要列出本地文件。',
-  '请在答案末尾列出参考来源链接（包含完整的 http/https 链接）。',
+  '只在引用已核实的事实时，在答案末尾逐条附上 [标题](https://完整地址)。日常寒暄、追问澄清、创意写作和意见无需搜索或附来源。',
 ].join('\n');
 
 const CODE_BIN = 'codex';
@@ -441,8 +441,7 @@ function isLikelyAssetUrl(url) {
   }
 }
 
-// 从 web_search JSONL item 和最终回答正文提取 http(s) 来源，去重后最多返回 20 条 { title, url }。
-// 优先保留最终回答正文中引用的来源（并可用 web_search 里的标题补全裸链标题），再补充其余搜索页面链接。
+// 只保留答案引用的链接，搜索结果用于补全标题。
 function extractSources(webSearchItems = [], text = '') {
   const webMap = new Map();
   const addTo = (map, rawUrl, rawTitle = '') => {
@@ -512,11 +511,6 @@ function extractSources(webSearchItems = [], text = '') {
         addTo(byUrl, m[3], title);
       }
     }
-  }
-
-  // 再补充 web_search item 中出现但正文未直接列出的网页来源
-  for (const entry of webMap.values()) {
-    addTo(byUrl, entry.url, entry.title === entry.url ? '' : entry.title);
   }
 
   return [...byUrl.values()].slice(0, 20);

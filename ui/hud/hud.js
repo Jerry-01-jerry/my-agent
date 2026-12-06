@@ -245,7 +245,7 @@
       hnm.className = 'nm';
       hnm.textContent = p.name || '未命名项目';
       const hsmall = document.createElement('small');
-      hsmall.textContent = p.step || (p.idle ? '空闲' : '进行中');
+      hsmall.textContent = p.step || (p.idle ? '空闲' : '正在做');
       hnm.appendChild(hsmall);
       htx.appendChild(hnm);
 

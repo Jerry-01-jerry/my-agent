@@ -630,7 +630,8 @@ async function runR10GroupTests(test) {
         requestId: 'c-ans-1',
       });
       assert.equal(ansC.error, 'MEMBER_QUESTIONS_UNAVAILABLE');
-      assert.match(ansC.detail, /阶段 C/);
+      // X26 文案：继续指向计划卡，内部阶段名不再显示。
+      assert.match(ansC.detail, /这个问题先在计划卡里回答/);
     } finally {
       h.cleanup();
     }

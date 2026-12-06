@@ -202,7 +202,7 @@ function checkHardBlocks(context = {}) {
       allowAutoRecovery: false,
       needsOwner: true,
       violations: isPlainRecord(scopeRecompute) ? clone(scopeRecompute.violations || []) : [],
-      detail: 'C2 文件归属复算或边界校验失败，候选作废并阻断自动恢复。',
+      detail: '有改动超出任务范围，这版不能自动恢复。',
     };
   }
 
@@ -233,7 +233,7 @@ function checkHardBlocks(context = {}) {
       action: RECOVERY_ACTIONS.STOP_HARD_BLOCK,
       allowAutoRecovery: false,
       needsOwner: false,
-      detail: '收到旧代次、旧 epoch 或过期卡版本的迟到结果，禁止触发自动恢复。',
+      detail: '这份结果已过期，回项目看最新进度。',
     };
   }
 
@@ -244,7 +244,7 @@ function checkHardBlocks(context = {}) {
       action: RECOVERY_ACTIONS.STOP_HARD_BLOCK,
       allowAutoRecovery: false,
       needsOwner: true,
-      detail: '账本一致性校验失败或存在超上界占用，停止自动恢复并交老板核对。',
+      detail: '上次的费用还需要核对，暂时停在这里。',
     };
   }
 
@@ -280,7 +280,7 @@ function checkHardBlocks(context = {}) {
       keepCharged: true,
       doNotResend: true,
       needsOwner: true,
-      detail: '模型调用已发出（intended/sent）后超时或未结算，继续计账并禁止自动重发。',
+      detail: '上次请求已发出，费用还在核对，暂时不会重发。',
     };
   }
 

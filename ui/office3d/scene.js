@@ -140,7 +140,7 @@ function createOfficeScene() {
   const W = () => stage.clientWidth || window.innerWidth;
   const H = () => stage.clientHeight || window.innerHeight;
 
-  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.setSize(W(), H());
   renderer.shadowMap.enabled = true;
@@ -151,7 +151,6 @@ function createOfficeScene() {
   stage.appendChild(renderer.domElement);
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0xf6f6f7);
 
   // ---------- 正交相机（沿用原型视角） ----------
   const VIEW = 13.8;

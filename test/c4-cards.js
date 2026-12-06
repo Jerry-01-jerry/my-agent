@@ -98,7 +98,7 @@ async function runUnitTests() {
 
     const bEsc = c4.summarizeEventToBubble({ type: 'escalation_approved', actorId: 'gemini', role: '写手', summary: '把主标题缩短到 8 个字以内' });
     assert.strictEqual(bEsc.tone, 'ok');
-    assert.ok(bEsc.text.includes('决定记录'));
+    assert.ok(bEsc.text.includes('会接着改'));
   });
 
   await runCase('C4-U3 角色身份卡两层结构（位子层 5 栏程序固定 + 这次的活 3 栏，与口吻卡分离）', async () => {
@@ -112,7 +112,8 @@ async function runUnitTests() {
     assert.strictEqual(leaderCard.positionLayer.roleLabel, '项目经理');
     assert.ok(leaderCard.positionLayer.duty.length > 5);
     assert.ok(leaderCard.positionLayer.canSee.includes('不看代码修改过程'));
-    assert.ok(leaderCard.positionLayer.canUse.includes('没有写项目文件的工具'));
+    // X26 文案：项目经理对项目文件仍是只读。
+    assert.ok(leaderCard.positionLayer.canUse.includes('只读项目文件'));
     assert.ok(leaderCard.positionLayer.mustDeliver.includes('任务单'));
     assert.ok(leaderCard.positionLayer.outOfScope.includes('不直接改项目代码'));
     assert.strictEqual(leaderCard.taskLayer.scopeBlock, '规划宣传页');
@@ -258,7 +259,8 @@ async function runElectronTests() {
     assert.strictEqual(res.escRes.status, 'queued_for_leader');
     assert.strictEqual(res.escRes.memberId, 'gemini');
     assert.strictEqual(res.hasReceipt, true, '应在私聊流渲染上报回执气泡');
-    assert.ok(res.receiptText.includes('负责人还没接上，这条先记下了'), '回执气泡应诚实告知先记下');
+    // X26 文案：保留原先断言的状态和用户操作。
+    assert.ok(res.receiptText.includes('这条已记下，项目经理暂时还没收到'), '回执气泡应诚实告知先记下');
     assert.ok(res.receiptText.includes('把首页标题改短一点'));
     assert.strictEqual(res.hasCardFromHd, true, '点击顶栏成员名应弹出角色身份卡');
     assert.strictEqual(res.casualReject.ok, false, '非项目空间不得触发上报');

@@ -56,8 +56,9 @@ function runTests() {
     assert(shellJs.includes('spaceAdmitMembers'));
   });
 
-  test('计划卡内含拟邀进群阵容段（可换人/移除，批准后拉人进群）', () => {
-    assert(leaderInline.includes('v32-plan-roster') && leaderInline.includes('拟邀进群阵容'));
+  // X26 文案：开工成员区保留换人和移除操作。
+  test('计划卡内含开工成员区（可换人/移除，批准后拉人进群）', () => {
+    assert(leaderInline.includes('v32-plan-roster') && leaderInline.includes('开工成员'));
     assert(leaderInline.includes('v32-roster-sel') && leaderInline.includes('v32-roster-rm'));
     assert(leaderInline.includes('window.api.spaceAdmitMembers'));
   });
@@ -77,7 +78,8 @@ function runTests() {
   test('#38/#39 项目经理闲聊走快路（去纯讨论模式 + 带历史 + 流式）与跳动三点/思考折叠样式', () => {
     assert(!runJs.includes('当前为纯讨论模式，不要生成正式派工计划'));
     assert(runJs.includes('fastChat: true') && runJs.includes("type: 'leader_delta'"));
-    assert(shellCss.includes('.v32-typing-dots') && shellCss.includes('.v32-think-box'));
+    const messageCss = fs.readFileSync(path.join(ROOT, 'ui/chat-message.css'), 'utf8');
+    assert(messageCss.includes('.v32-typing-dots') && messageCss.includes('.v32-think-box'));
   });
 
   for (const t of tests) {

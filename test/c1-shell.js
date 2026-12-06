@@ -12,6 +12,8 @@ const { app, BrowserWindow } = require('electron');
 const TEST_USER_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'my-agent-c1-ud-'));
 app.setPath('userData', TEST_USER_DATA);
 process.env.MY_AGENT_TEST_MODE = '1';
+process.env.MY_AGENT_SECRETS_PATH = path.join(TEST_USER_DATA, 'test-secrets.json');
+process.env.DEEPSEEK_API_KEY = 'c1-offline';
 
 let passed = 0;
 let failed = 0;
@@ -50,6 +52,18 @@ app.whenReady().then(async () => {
   await new Promise((r) => win.webContents.once('did-finish-load', r));
   const wc = win.webContents;
   const js = (code) => wc.executeJavaScript(code);
+  const addProject = async () => {
+    await js('document.getElementById("v32-add-project").click()');
+    const confirm = '#v32-new-project-leader[open] button[value="continue"]';
+    for (let i = 0; i < 30; i++) {
+      if (await js(`Boolean(document.querySelector(${JSON.stringify(confirm)}))`)) {
+        await js(`document.querySelector(${JSON.stringify(confirm)}).click()`);
+        return;
+      }
+      await sleep(50);
+    }
+    assert.fail('新建项目未弹出项目经理选择');
+  };
   await sleep(700);
 
   const inject = () => js(`(() => {
@@ -68,28 +82,18 @@ app.whenReady().then(async () => {
   await inject();
   await sleep(150);
 
-  await test('C1-1 窗口壳与颜色：无系统标题栏配置、html/body/左栏全透明透系统毛玻璃、右聊天区实色深灰 #19191c', async () => {
+  await test('C1-1 窗口壳与颜色：侧栏和聊天区按系统配色渲染实色背景', async () => {
     const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
     assert.ok(mainSrc.includes("titleBarStyle: 'hiddenInset'"), 'main.js 应设 hiddenInset');
-    assert.ok(mainSrc.includes("vibrancy: 'sidebar'"), 'main.js 应设 vibrancy sidebar');
-    assert.ok(mainSrc.includes("backgroundColor: '#00000000'"), 'main.js 应设透明背景色');
+    assert.ok(!mainSrc.includes("vibrancy: 'sidebar'"), '主窗口不应启用系统毛玻璃');
     const r = await js(`(() => {
-      const htmlBg = getComputedStyle(document.documentElement).backgroundColor;
-      const bodyBg = getComputedStyle(document.body).backgroundColor;
-      const noVib = document.body.classList.contains('v32-no-vibrancy');
-      const sideBg = getComputedStyle(document.querySelector('.v32-side')).backgroundColor;
-      const stripBg = getComputedStyle(document.querySelector('.v32-strip')).backgroundColor;
-      const mainBg = getComputedStyle(document.getElementById('main-pane')).backgroundColor;
-      return { htmlBg, bodyBg, noVib, sideBg, stripBg, mainBg };
+      const backgrounds = ['html', 'body', '.v32-side', '.v32-strip', '#main-pane']
+        .map(selector => getComputedStyle(document.querySelector(selector)).backgroundColor);
+      return { backgrounds, dark: matchMedia('(prefers-color-scheme: dark)').matches };
     })()`);
-    assert.strictEqual(r.htmlBg, 'rgba(0, 0, 0, 0)', 'html 必须全透明');
-    assert.strictEqual(r.bodyBg, 'rgba(0, 0, 0, 0)', 'body 必须全透明，不得叠深灰盖住系统毛玻璃');
-    if (process.platform === 'darwin') {
-      assert.strictEqual(r.noVib, false, 'macOS 不得误加 v32-no-vibrancy');
-    }
-    assert.strictEqual(r.sideBg, 'rgba(0, 0, 0, 0)', '展开态左栏项目面板背景应透明');
-    assert.strictEqual(r.stripBg, 'rgba(0, 0, 0, 0)', '左细栏背景应透明');
-    assert.strictEqual(r.mainBg, 'rgb(31, 31, 33)', '聊天区应为实色深灰 #1f1f21');
+    const side = r.dark ? 'rgb(24, 24, 24)' : 'rgb(249, 249, 249)';
+    const main = r.dark ? 'rgb(33, 33, 33)' : 'rgb(255, 255, 255)';
+    assert.deepStrictEqual(r.backgrounds, [side, side, side, side, main]);
   });
 
   await test('C1-2 常驻细栏(52px)与固定折叠键：上文件夹/新对话、下设置/头像(无用户名)、折叠键永远不动', async () => {
@@ -277,7 +281,8 @@ app.whenReady().then(async () => {
 
   await test('C1-8 真实建项目：项目树展开 主群/圆桌/办公室/私聊、改名与归档、单聊 scope 隔离', async () => {
     const casualScope = await js(`currentScope('single').spaceId`);
-    await js(`document.getElementById('v32-add-project').click(); true`);
+    assert.ok((await js('window.api.settingsUpdate({ officeEnabled: true })')).ok);
+    await addProject();
     for (let i = 0; i < 30; i++) {
       await sleep(150);
       if (await js(`!currentSpaceMeta().isCasual`)) break;
@@ -353,7 +358,7 @@ app.whenReady().then(async () => {
     const p2 = makeTempDir('c1-proj2-');
     fs.writeFileSync(path.join(p2, 'README.md'), '# 码池宣传页\n');
     global.__TEST_CHOOSE_FOLDER_HOOK__ = async () => ({ filePath: p2 });
-    await js(`document.getElementById('v32-add-project').click(); true`);
+    await addProject();
     await sleep(450);
     await js(`document.querySelectorAll('.v32-proj-row')[1].querySelector('.v32-proj-op').click(); true`);
     await sleep(150);
@@ -363,7 +368,7 @@ app.whenReady().then(async () => {
     const p3 = makeTempDir('c1-proj3-');
     fs.writeFileSync(path.join(p3, 'README.md'), '# 校赛说明书\n');
     global.__TEST_CHOOSE_FOLDER_HOOK__ = async () => ({ filePath: p3 });
-    await js(`document.getElementById('v32-add-project').click(); true`);
+    await addProject();
     await sleep(450);
     await js(`document.querySelectorAll('.v32-proj-row')[2].querySelector('.v32-proj-op').click(); true`);
     await sleep(150);

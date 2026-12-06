@@ -10,7 +10,7 @@ const { setTimeout: delay } = require('node:timers/promises');
 
 const DEMAND = '帮我做一份面向团队的 2 页项目介绍 PPT。';
 const QUESTION = '这份介绍要用哪种风格？';
-const MERGE_LINE = '交付已检查完毕，可以合并到项目文件夹。';
+const MERGE_LINE = '检查通过，可以把改动合进项目。';
 const READINESS = 'Boolean(window.V32Shell && providerStatus.some(p => p.id === "deepseek" && p.availability === "ready"))';
 
 function runAllPhases() {
@@ -417,7 +417,8 @@ async function runWorkflowOrRestartPhase(root, phase, output) {
   global.__TEST_CHOOSE_FOLDER_HOOK__ = async () => ({ cancelled: false, filePath: folder });
   global.__TEST_PROJECT_AVAIL_OVERRIDE__ = id => ({ available: ['deepseek', 'doubao'].includes(id) });
   global.__TEST_CONFIRM_DIALOG_HOOK__ = ({ title }) => {
-    assert.match(title, /^确认批准候选发布/);
+    // X26 文案：原生合并确认保留，标题改为用户操作。
+    assert.match(title, /^确认合并改动/);
     return true;
   };
   const openedActions = [];

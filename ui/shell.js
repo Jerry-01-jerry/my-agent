@@ -110,7 +110,7 @@
     tier: currentTier,
     budgetMonthlyCny: 30,
     roundtableEnabled: true,
-    officeEnabled: true,
+    officeEnabled: false,
     hudEnabled: true,
     hudDock: 'right',
   };
@@ -141,6 +141,12 @@
     leader_decide: '项目经理拍板',
     reproduce: '独立验证',
   };
+  const ROUNDTABLE_SETTINGS_LABELS = {
+    acc: '打开 AI 账户',
+    ext: '打开外部软件设置',
+    money: '查看费用设置',
+    notify: '打开网络设置',
+  };
   let roundtableStore = (function () {
     try {
       const raw = JSON.parse(localStorage.getItem(ROUNDTABLE_STORE_KEY) || '{}');
@@ -150,7 +156,10 @@
     }
   })();
   function saveRoundtableStore() {
-    try { localStorage.setItem(ROUNDTABLE_STORE_KEY, JSON.stringify(roundtableStore)); } catch (_) {}
+    try {
+      localStorage.setItem(ROUNDTABLE_STORE_KEY, JSON.stringify(roundtableStore, (key, value) =>
+        key === 'entries' ? value.filter(entry => !entry.streaming) : value));
+    } catch (_) {}
   }
   let elSettingsBackdrop, elSettingsModal, elSettingsFrame, elSettingsClose;
   let elOnboardingOverlay, elOnboardingFrame;
@@ -249,193 +258,7 @@
     refreshAll();
   }
 
-  // ── X10 #29：完整 Markdown 渲染（标题、列表、粗体、行内代码、代码块复制、表格、无默认折叠、悬停操作） ──
-  function escapeHtml(s) {
-    return String(s || '')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
-  }
-
-  function renderInlineTokens(rawLine) {
-    const line = String(rawLine || '');
-    const parts = line.split(/(`[^`\n]+`)/g);
-    const pathRe = /\b((?:[A-Za-z0-9._-]+\/)+[A-Za-z0-9._-]+(?::\d+)?|[A-Za-z0-9._-]+\.(?:js|cjs|mjs|ts|tsx|jsx|json|html|css|md|py|sh|yml|yaml|dmg|glb|png|svg|env))\b/g;
-    return parts.map((seg) => {
-      if (seg.startsWith('`') && seg.endsWith('`') && seg.length >= 2) {
-        return '<span class="v32-bt-hide">`</span><code class="v32-code-chip">' + escapeHtml(seg.slice(1, -1)) + '</code><span class="v32-bt-hide">`</span>';
-      }
-      let esc = escapeHtml(seg);
-      esc = esc.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
-      return esc.replace(pathRe, '<code class="v32-code-chip">$1</code>');
-    }).join('');
-  }
-
-  function buildMarkdownBlock(text) {
-    const container = document.createElement('div');
-    container.className = 'v32-fold-content';
-    const src = String(text || '').replace(/\r\n/g, '\n');
-    const fenceRe = /```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g;
-    let last = 0;
-    let m;
-    const segments = [];
-    while ((m = fenceRe.exec(src)) !== null) {
-      if (m.index > last) segments.push({ type: 'text', value: src.slice(last, m.index) });
-      segments.push({ type: 'code', lang: m[1] || 'code', value: m[2] });
-      last = fenceRe.lastIndex;
-    }
-    if (last < src.length) segments.push({ type: 'text', value: src.slice(last) });
-
-    segments.forEach((seg) => {
-      if (seg.type === 'code') {
-        const pre = document.createElement('pre');
-        pre.className = 'v32-md-pre';
-        const head = document.createElement('div');
-        head.className = 'v32-md-code-head';
-        const langSpan = document.createElement('span');
-        langSpan.textContent = seg.lang;
-        const copyBtn = document.createElement('button');
-        copyBtn.type = 'button';
-        copyBtn.className = 'v32-md-code-copy';
-        copyBtn.textContent = '复制';
-        copyBtn.addEventListener('click', () => {
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(seg.value).catch(() => {});
-          }
-          copyBtn.textContent = '已复制';
-          setTimeout(() => { copyBtn.textContent = '复制'; }, 1200);
-        });
-        head.append(langSpan, copyBtn);
-        const codeEl = document.createElement('code');
-        codeEl.textContent = seg.value;
-        pre.append(head, codeEl);
-        container.appendChild(pre);
-        return;
-      }
-      const lines = seg.value.split('\n');
-      let i = 0;
-      while (i < lines.length) {
-        // Markdown 表格识别
-        if (i + 1 < lines.length && /\|/.test(lines[i]) && /^\s*\|?[\s:-]+\|[\s|:-]+$/.test(lines[i + 1])) {
-          const table = document.createElement('table');
-          table.className = 'v32-md-table';
-          const parseCells = (row) => row.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
-          const thead = document.createElement('thead');
-          const hr = document.createElement('tr');
-          parseCells(lines[i]).forEach((cell) => {
-            const th = document.createElement('th');
-            th.innerHTML = renderInlineTokens(cell);
-            hr.appendChild(th);
-          });
-          thead.appendChild(hr);
-          table.appendChild(thead);
-          const tbody = document.createElement('tbody');
-          i += 2;
-          while (i < lines.length && /\|/.test(lines[i]) && lines[i].trim()) {
-            const tr = document.createElement('tr');
-            parseCells(lines[i]).forEach((cell) => {
-              const td = document.createElement('td');
-              td.innerHTML = renderInlineTokens(cell);
-              tr.appendChild(td);
-            });
-            tbody.appendChild(tr);
-            i += 1;
-          }
-          table.appendChild(tbody);
-          container.appendChild(table);
-          continue;
-        }
-        const line = lines[i];
-        const span = document.createElement('span');
-        const hMatch = line.match(/^(\s*#{1,4}\s+)(.+)$/);
-        const liMatch = !hMatch && line.match(/^(\s*(?:[-*•]|\d+[.)、])\s+)(.+)$/);
-        if (hMatch) {
-          span.className = 'v32-msg-line v32-msg-h';
-          span.innerHTML = '<span class="v32-bt-hide">' + escapeHtml(hMatch[1]) + '</span>' + renderInlineTokens(hMatch[2]);
-        } else if (liMatch) {
-          span.className = 'v32-msg-line v32-msg-li';
-          span.innerHTML = '<span class="v32-li-mark">' + escapeHtml(liMatch[1]) + '</span>' + renderInlineTokens(liMatch[2]);
-        } else {
-          span.className = 'v32-msg-line';
-          span.innerHTML = renderInlineTokens(line);
-        }
-        container.appendChild(span);
-        if (i < lines.length - 1) container.appendChild(document.createTextNode('\n'));
-        i += 1;
-      }
-    });
-    return container;
-  }
-
-  function formatMessageBody(el, rawText, opts = {}) {
-    if (!el) return;
-    const text = String(rawText || '');
-    if (!text) {
-      el.textContent = '';
-      return;
-    }
-    const lines = text.split('\n');
-    // X10 #29：正常聊天回复不再折叠，仅圆桌等显式传 forceFold: true 时才折
-    const shouldFold = opts.forceFold === true && (lines.length > 6 || text.length > 360);
-    const container = buildMarkdownBlock(text);
-    if (shouldFold) container.classList.add('collapsed');
-
-    el.textContent = '';
-    el.appendChild(container);
-
-    const toggleHost = opts.toggleHost || el.parentNode;
-    if (toggleHost) {
-      const oldBtn = toggleHost.querySelector(':scope > .v32-fold-toggle');
-      if (oldBtn) oldBtn.remove();
-      const oldActs = toggleHost.querySelector(':scope > .v32-reply-actions');
-      if (oldActs) oldActs.remove();
-    }
-    if (shouldFold) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'v32-fold-toggle';
-      btn.textContent = '展开全部';
-      btn.addEventListener('click', () => {
-        const collapsed = container.classList.toggle('collapsed');
-        btn.textContent = collapsed ? '展开全部' : '收起';
-      });
-      if (toggleHost && toggleHost !== el) {
-        toggleHost.appendChild(btn);
-      } else {
-        el.appendChild(btn);
-      }
-    }
-    // X10 #29：悬停在回复下方显示操作图标（复制、重新生成）
-    if (opts.actions !== false && toggleHost && toggleHost !== el) {
-      const acts = document.createElement('div');
-      acts.className = 'v32-reply-actions';
-      const copyBtn = document.createElement('button');
-      copyBtn.type = 'button';
-      copyBtn.className = 'v32-reply-act-btn';
-      copyBtn.title = '复制';
-      copyBtn.textContent = '复制';
-      copyBtn.addEventListener('click', () => {
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          navigator.clipboard.writeText(text).catch(() => {});
-        }
-        copyBtn.textContent = '已复制';
-        copyBtn.blur();
-        setTimeout(() => { copyBtn.textContent = '复制'; }, 1200);
-      });
-      acts.appendChild(copyBtn);
-      if (typeof opts.onRetry === 'function') {
-        const regenBtn = document.createElement('button');
-        regenBtn.type = 'button';
-        regenBtn.className = 'v32-reply-act-btn';
-        regenBtn.title = '重试';
-        regenBtn.textContent = '重试';
-        regenBtn.addEventListener('click', opts.onRetry);
-        acts.appendChild(regenBtn);
-      }
-      toggleHost.appendChild(acts);
-    }
-  }
+  const { formatMessageBody, renderChatProgress } = window.UiChatMessage;
 
   function makeOwnerMessage(text, attachments) {
     const row = document.createElement('div');
@@ -449,48 +272,6 @@
     avatar.textContent = 'CH';
     row.append(body, avatar);
     return row;
-  }
-
-  function renderChatProgress(body, { text = '', reasoning = '', started = Date.now(), thoughtMs, done = false, planning = false } = {}) {
-    const elapsed = Math.floor((thoughtMs ?? (Date.now() - started)) / 1000);
-    body.replaceChildren();
-    if (planning && !done) {
-      const status = document.createElement('span');
-      status.className = 'v32-chat-waiting';
-      status.textContent = '正在出计划… ' + elapsed + ' 秒';
-      const dots = document.createElement('span');
-      dots.className = 'v32-typing-dots';
-      dots.setAttribute('aria-hidden', 'true');
-      dots.append(...Array.from({ length: 3 }, () => document.createElement('i')));
-      status.prepend(dots);
-      body.appendChild(status);
-    }
-    if (reasoning) {
-      const details = document.createElement('details');
-      details.className = 'v32-think-box';
-      details.open = !text && !done;
-      const summary = document.createElement('summary');
-      summary.textContent = text || done ? `已思考 ${elapsed} 秒` : `思考中… ${elapsed} 秒`;
-      const thought = document.createElement('div');
-      thought.className = 'v32-think-body';
-      thought.textContent = reasoning;
-      details.append(summary, thought);
-      body.appendChild(details);
-      if (details.open) thought.scrollTop = thought.scrollHeight;
-    }
-    if (text) {
-      body.appendChild(buildMarkdownBlock(text));
-    } else if (!reasoning && !planning && !done) {
-      const waiting = document.createElement('span');
-      waiting.className = 'v32-chat-waiting';
-      waiting.textContent = '思考中…';
-      const dots = document.createElement('span');
-      dots.className = 'v32-typing-dots';
-      dots.setAttribute('aria-hidden', 'true');
-      dots.append(...Array.from({ length: 3 }, () => document.createElement('i')));
-      waiting.prepend(dots);
-      body.appendChild(waiting);
-    }
   }
 
   function openMemberRoleCard(memberId, roleOverride) {
@@ -574,7 +355,7 @@
     if (typed && !/^就这样[。！!]?$/u.test(typed)) parts.push(typed);
     const userWords = prior?.userWords || parts.join('\n');
     if (userWords.length > 4000) {
-      if (elCompHint) elCompHint.textContent = '这次上报超过 4000 字，请缩短后再提交。';
+      if (elCompHint) elCompHint.textContent = '最多转发 4000 字，缩短一点再发。';
       return null;
     }
     if (!userWords) {
@@ -609,12 +390,12 @@
           memberId: sel,
           userWords,
           summary: userWords,
-          message: '负责人还没接上，这条先记下了',
+          message: '这条已记下，项目经理暂时还没收到',
         };
       }
       if (res?.ok && !choice) dmRequests.delete(key);
       if (key !== dmKey()) return res;
-      if (!res?.ok && elCompHint) elCompHint.textContent = res?.detail || res?.error || '上报失败，可重试';
+      if (!res?.ok && elCompHint) elCompHint.textContent = res?.detail || res?.error || '没转过去，再试一次。';
       if (res && res.ok) {
         const box = $('#box');
         if (!choice && box && box.value.trim() === typed) box.value = '';
@@ -639,7 +420,7 @@
       }
       return res;
     } catch (error) {
-      if (key === dmKey() && elCompHint) elCompHint.textContent = '上报失败，可重试';
+      if (key === dmKey() && elCompHint) elCompHint.textContent = '没转过去，再试一次。';
       return null;
     } finally { reporting.delete(key); }
   }
@@ -838,9 +619,6 @@
   // ── 搭建 v32 壳层 DOM ────────────────────────────────────────────
   function buildShellChrome() {
     if ($('.v32-tbar')) return;
-    if (window.api && window.api.platform && window.api.platform !== 'darwin') {
-      document.body.classList.add('v32-no-vibrancy');
-    }
 
     // 1. 顶部红黄绿 + 固定折叠键
     elTbar = document.createElement('div');
@@ -1481,7 +1259,7 @@
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => resolve(String(reader.result || ''));
-      reader.onerror = () => reject(new Error('读取图片失败'));
+      reader.onerror = () => reject(new Error('打不开图片，换一张试试。'));
       reader.readAsDataURL(file);
     });
   }
@@ -1667,7 +1445,7 @@
       images: pendingImages.map((img) => ({ name: img.name, mimeType: img.mimeType, size: img.size, dataUrl: img.dataUrl })),
     });
     if (!res || !res.ok) {
-      flashComposerHint((res && (res.detail || res.error)) || '保存图片失败', 3000);
+      flashComposerHint((res && (res.detail || res.error)) || '图片没加上，再选一次。', 3000);
       return { ok: false, error: (res && res.error) || 'SAVE_FAILED' };
     }
     clearPendingImages();
@@ -1785,6 +1563,7 @@
     elWebBtn.type = 'button';
     elWebBtn.id = 'v32-web-btn';
     elWebBtn.className = 'v32-tog' + (webSearchOn ? ' on' : '');
+    elWebBtn.setAttribute('aria-pressed', String(webSearchOn));
     elWebBtn.appendChild(ic(SVG.globe));
     elWebBtn.appendChild(document.createTextNode('联网'));
     elWebBtn.title = '联网';
@@ -1792,6 +1571,7 @@
       webSearchOn = !webSearchOn;
       try { localStorage.setItem(WEB_KEY, webSearchOn ? '1' : '0'); } catch (_) {}
       elWebBtn.classList.toggle('on', webSearchOn);
+      elWebBtn.setAttribute('aria-pressed', String(webSearchOn));
     });
 
     const cbSp = document.createElement('span');
@@ -2183,19 +1963,43 @@
         list.push(session);
       }
       session.currentPhase = ev.phase || session.currentPhase;
-    } else if (ev.type === 'roundtable:speak') {
+    } else if (ev.type === 'roundtable:speak' || ev.type === 'roundtable:delta') {
       if (!session) {
         session = { id: rtId, topic: '圆桌讨论', participants: [], status: 'running', currentPhase: 'blind_draft', createdAt: Date.now(), entries: [] };
         list.push(session);
       }
-      session.entries.push({
-        phase: ev.standalone ? null : session.currentPhase || 'blind_draft',
-        speakerId: ev.speakerId || 'deepseek',
-        text: ev.summary || ev.text || '',
-        createdAt: Date.now(),
-      });
+      let entry = ev.messageId && session.entries.find(item => item.id === ev.messageId);
+      const existing = Boolean(entry);
+      if (!entry) {
+        entry = { id: ev.messageId, phase: ev.standalone ? null : session.currentPhase || 'blind_draft',
+          speakerId: ev.speakerId || 'deepseek', text: '', createdAt: Date.now() };
+        session.entries.push(entry);
+      }
+      if (ev.type === 'roundtable:delta') {
+        entry.streaming = true;
+        entry.started ??= Date.now();
+        if (ev.reasoning) entry.reasoning = (entry.reasoning || '') + ev.text;
+        else {
+          entry.thoughtMs ??= Date.now() - entry.started;
+          entry.text += ev.text;
+        }
+        if (sid === safe(() => currentSpaceId) && activeView === 'roundtable') {
+          const body = existing && elRoundtableList.querySelector(`[data-reply-id="${CSS.escape(ev.messageId)}"] > .v32-rt-bubble-content > .msg`);
+          if (body) {
+            const nearEnd = elRoundtableList.scrollHeight - elRoundtableList.scrollTop - elRoundtableList.clientHeight < 40;
+            renderChatProgress(body, entry);
+            if (nearEnd) elRoundtableList.scrollTop = elRoundtableList.scrollHeight;
+          } else renderRoundtableView();
+        }
+        return;
+      }
+      Object.assign(entry, { streaming: false, text: ev.text ?? ev.summary ?? '', reasoning: ev.reasoning,
+        thoughtMs: ev.thoughtMs, sources: ev.sources, settingsSection: ev.standalone ? ev.settingsSection : undefined });
     } else if (ev.type === 'roundtable:end') {
-      if (session) session.status = ev.status || 'done';
+      if (session) {
+        session.status = ev.status || 'done';
+        session.entries = session.entries.filter(entry => !entry.streaming);
+      }
     }
     saveRoundtableStore();
     if (activeView === 'roundtable' && sid === safe(() => currentSpaceId)) renderRoundtableView();
@@ -2242,6 +2046,9 @@
         }
         const row = document.createElement('div');
         row.className = 'v32-rt-bubble';
+        row.tabIndex = 0;
+        if (ent.id) row.dataset.replyId = ent.id;
+        if (ent.speakerId === 'system') row.classList.add('v32-rt-system');
         const av = makeLogoAvatar(ent.speakerId || 'deepseek', 28);
         av.classList.add('avatar-sm');
         if (ent.speakerId === 'user') av.textContent = '你';
@@ -2262,7 +2069,17 @@
         const body = document.createElement('div');
         body.className = ent.speakerId === 'user' ? 'msg user' : 'msg ai';
         content.append(who, body);
-        formatMessageBody(body, ent.text || '', { toggleHost: content, forceFold: true });
+        if (ent.streaming) renderChatProgress(body, ent);
+        else if (ent.speakerId === 'user') body.textContent = ent.text;
+        else formatMessageBody(body, ent.text || '', { ...ent, toggleHost: content });
+        if (Object.hasOwn(ROUNDTABLE_SETTINGS_LABELS, ent.settingsSection)) {
+          const link = document.createElement('button');
+          link.type = 'button';
+          link.className = 'v32-reply-act-btn v32-rt-settings-link';
+          link.textContent = ROUNDTABLE_SETTINGS_LABELS[ent.settingsSection];
+          link.addEventListener('click', () => openSettingsModal(ent.settingsSection));
+          body.appendChild(link);
+        }
         row.append(av, content);
         sec.appendChild(row);
       });
@@ -2276,14 +2093,18 @@
     const spaceId = safe(() => currentSpaceId);
     if (!q || !spaceId || spaceId === 'casual' || roundtablePending.has(spaceId)) return false;
     if (elRoundtableInput && overrideText == null) elRoundtableInput.value = '';
-    const roundtableId = window.crypto.randomUUID();
-    getRoundtableSessions(spaceId).push({
-      id: roundtableId,
-      topic: '圆桌讨论',
-      status: 'running',
-      createdAt: Date.now(),
-      entries: [{ speakerId: 'user', text: q }],
-    });
+    const sessions = getRoundtableSessions(spaceId);
+    // X22 的手动圆桌已有 UUID 和用户发言，旧记录也能继续接在最后一段。
+    const previous = sessions.findLastIndex(item => item.standalone || (
+      /^[a-f0-9-]{36}$/.test(item.id) && item.entries?.some(entry => entry.speakerId === 'user')
+    ));
+    const session = previous >= 0 ? sessions.splice(previous, 1)[0]
+      : { id: window.crypto.randomUUID(), topic: '圆桌讨论', createdAt: Date.now(), entries: [] };
+    sessions.push(session);
+    session.standalone = true;
+    session.status = 'running';
+    session.entries.push({ speakerId: 'user', text: q });
+    const roundtableId = session.id;
     saveRoundtableStore();
     roundtablePending.add(spaceId);
     renderRoundtableView();
@@ -2826,7 +2647,8 @@
       top.appendChild(info);
       const sm = document.createElement('small');
       const preview = leaderSum.latestPreview || '';
-      sm.textContent = preview === '谈需求、出计划、看进度' || preview === '谈需求、出计划' ? '' : preview;
+      sm.textContent = preview === '谈需求、出计划、看进度' || preview === '谈需求、出计划'
+        ? '' : preview.replace(/\*\*([^*\n]+)\*\*|__([^_\n]+)__/g, '$1$2').replace(/\*\*|__/g, '');
       if (sm.textContent) nm.append(top, sm);
       else nm.append(top);
       row.appendChild(nm);
@@ -3001,7 +2823,7 @@
       btn.type = 'button';
       btn.className = 'v32-ttl-card-btn';
       btn.id = 'v32-hd-member-card-btn';
-      btn.title = '点击查看该成员的角色身份卡';
+      btn.title = '查看角色身份卡';
       btn.appendChild(makeLogoAvatar(sel, 20, false));
       const nm = document.createElement('span');
       nm.textContent = safe(() => label(sel)) || sel;
@@ -3289,11 +3111,11 @@
       addAct('设置', () => {
         openSettingsModal('acc');
       });
-      if (!isProj) addAct('清空当前上下文', () => { const b = $('#reset-session-btn'); if (b) b.click(); });
+      if (!isProj) addAct('清空对话', () => { const b = $('#reset-session-btn'); if (b) b.click(); });
       addAct('重新检查', () => { const b = $('#recheck'); if (b) b.click(); });
       if (isProj) {
-        addAct('重命名当前项目', () => { const b = activeSpaceOp(curId, 0); if (b) b.click(); });
-        addAct('归档当前项目', () => { const b = activeSpaceOp(curId, 1); if (b) b.click(); });
+        addAct('项目改名', () => { const b = activeSpaceOp(curId, 0); if (b) b.click(); });
+        addAct('归档项目', () => { const b = activeSpaceOp(curId, 1); if (b) b.click(); });
       }
     });
   }
@@ -3381,13 +3203,13 @@
     openPopover(anchor, 'settings', (pop) => {
       const s1 = document.createElement('div');
       s1.className = 'v32-pop-sec';
-      s1.textContent = '复核模型与设置（完整设置页将在 C2 接入）';
+      s1.textContent = '评审专家设置';
       pop.appendChild(s1);
 
       // 同步 CodeBuddy / 智谱模型选择
       [
-        ['#codebuddy-model-select', 'CodeBuddy 复核模型'],
-        ['#zhipu-model-select', '智谱复核模型'],
+        ['#codebuddy-model-select', 'CodeBuddy 模型'],
+        ['#zhipu-model-select', '智谱模型'],
       ].forEach(([selId, lbl]) => {
         const orig = $(selId);
         if (!orig || !orig.options.length) return;
@@ -3420,7 +3242,7 @@
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 'v32-pop-item';
-      b.textContent = '重新检查全部 AI 与复核 CLI';
+      b.textContent = '检查可用的 AI';
       b.addEventListener('click', () => {
         closePopover();
         const r = $('#recheck');
@@ -3440,7 +3262,7 @@
       if (!candidates.length) {
         const empty = document.createElement('div');
         empty.className = 'v32-pop-sec';
-        empty.textContent = '暂无已配好的 AI，请先在设置中配置';
+        empty.textContent = '还没加 AI，去设置里的 AI 账户加一个。';
         pop.appendChild(empty);
         return;
       }

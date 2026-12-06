@@ -1,7 +1,6 @@
 // 主进程：开窗口、多项目群空间管理、额度面板、上下文压缩、接窗口消息与跑 agent 循环。
 const electron = require('electron');
 const { app, BrowserWindow, ipcMain, dialog, shell, nativeImage, nativeTheme } = electron;
-if (nativeTheme) nativeTheme.themeSource = 'dark';
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -9,6 +8,7 @@ const crypto = require('crypto');
 const { TOOL_DEFS, runTool, createProjectScopedRunTool, summarize } = require('./tools');
 const { MAX_ROUNDS, toolResultJson, executeToolCalls, runFixedProviderToolLoop } = require('./agent-tools');
 const { selectProvider, detectLocal } = require('./router');
+const { isSocialTurn, sourcesForReply, captureThought } = require('./providers/chat-display');
 const {
   IDS,
   getProvider,
@@ -66,8 +66,6 @@ const {
 } = require('./ui/image-attachments');
 const { createWorkerRegistry, registerDefaultCliRoleSplitAdapters } = require('./workers');
 const {
-  PROXY_PRE_ESTABLISH_FIN_CONSTRAINT,
-  TUN_TRUST_SCOPE_NOTICE,
   RESIDUAL_RISK_TEXT,
 } = require('./workers/qoder-writer');
 
@@ -106,16 +104,16 @@ const ERROR_TEXT = {
   NO_KEY: '未配置 key',
   AUTH: 'key 无效',
   QUOTA: '额度不足',
-  RATE_LIMIT: '被限流',
+  RATE_LIMIT: '发得太快',
   OVERLOADED: '繁忙，稍后再试',
   TIMEOUT: '超时',
-  NETWORK: '网络错误',
-  HTTP: '接口错误',
-  BAD_RESPONSE: '响应异常',
+  NETWORK: '连不上',
+  HTTP: '服务暂时回不了',
+  BAD_RESPONSE: '没有收到完整回复',
   WEB_UNAVAILABLE: '搜索不可用',
-  CLI_NOT_FOUND: '找不到 Codex CLI',
-  CLI_FAILED: 'Codex 执行失败',
-  TOOLS_UNSUPPORTED: '无法调用文件工具',
+  CLI_NOT_FOUND: '找不到 Codex',
+  CLI_FAILED: 'Codex 暂时回不了',
+  TOOLS_UNSUPPORTED: '看不了文件',
   CANCELLED: '已取消',
 };
 
@@ -187,7 +185,7 @@ function providerLabel(id) {
 }
 
 function friendlyError(code) {
-  return ERROR_TEXT[code] || code;
+  return ERROR_TEXT[code] || '暂时回不了';
 }
 
 function collectKnownSecrets() {
@@ -249,7 +247,7 @@ function resolveAppConfigPath() {
 
 function ensureUserConfigSeeded(targetPath = resolveAppConfigPath()) {
   if (!targetPath) {
-    return { ok: false, error: 'CONFIG_PATH_MISSING', detail: '未找到可用的 config.json 路径。' };
+    return { ok: false, error: 'CONFIG_PATH_MISSING', detail: '打不开设置，重启 App 试试。' };
   }
   if (fs.existsSync(targetPath)) {
     return { ok: true, path: targetPath, seeded: false };
@@ -262,9 +260,8 @@ function ensureUserConfigSeeded(targetPath = resolveAppConfigPath()) {
     fs.writeFileSync(targetPath, bundledRaw, 'utf8');
     return { ok: true, path: targetPath, seeded: true };
   } catch (err) {
-    const detail = `初始化用户配置文件失败（${targetPath}）：${err && err.message ? err.message : String(err)}`;
-    console.error('[config]', detail);
-    return { ok: false, error: 'CONFIG_SEED_FAILED', detail, path: targetPath };
+    console.error('[config]', `初始化用户配置文件失败（${targetPath}）`, err);
+    return { ok: false, error: 'CONFIG_SEED_FAILED', detail: '设置没保存，重启 App 试试。', path: targetPath };
   }
 }
 
@@ -316,12 +313,11 @@ function writeAppConfigPatch(mutateFn, targetPath = resolveAppConfigPath()) {
     }
     return { ok: true, path: targetPath, config: next };
   } catch (err) {
-    const detail = `保存配置文件失败（${targetPath}）：${err && err.message ? err.message : String(err)}`;
-    console.error('[config]', detail);
+    console.error('[config]', `保存配置文件失败（${targetPath}）`, err);
     return {
       ok: false,
       error: 'CONFIG_WRITE_FAILED',
-      detail,
+      detail: '设置没保存，重启 App 试试。',
       path: targetPath,
     };
   }
@@ -899,6 +895,7 @@ function projectConversationModel(providerId, prov, mode) {
 function createGroupChatWithIdentity(groupDeps = {}) {
   return createGroupChat({
     ...groupDeps,
+    redactThought: text => redactText(text, collectKnownSecrets()),
     getIdentityCards: () => readIdentityCardsForSpace(groupDeps.spaceId),
     callChat: ({ providerId, prov, messages, options }) => {
       const leader = spacesManager.getRuntime(groupDeps.spaceId)?.leader;
@@ -987,17 +984,17 @@ function createProjectMemberIpcBridge(deps) {
   const ALLOWED_EVIDENCE_KINDS = ['log', 'tree', 'diff', 'findings', 'checkpoint', 'snapshot'];
   const FORBIDDEN_INPUT_KEYS = ['host', 'mcpServers', 'mcpPort', 'mcpToken', 'cwd', 'realPath', 'stagingDir'];
   const FRIENDLY_MEMBER_ERRORS = {
-    MEMBER_QUESTIONS_UNAVAILABLE: '当前版本（阶段 C）暂不支持直接回答成员反问，请在确认卡或下一轮重新安排。',
-    USE_QUESTION_ANSWER: '当前任务存在待回答的成员问题，请使用问题气泡中的「回答此问题」入口。',
-    CHAT_DAILY_LIMIT: '今日该项目群的纯文本聊天额度已达上限。',
-    MEMBER_DRAFT_LOST: '宿主重启后旧确认卡已关闭，请重新发起提案。',
-    UNSUPPORTED_DIRECT_MEMBER: '当前仅支持 @Qoder 直派，@Codex 暂不支持直派。',
-    UPGRADE_REQUIRED: '当前群事件日志版本高于此版本支持范围，请升级应用后再查看。',
-    LOG_CORRUPT: '项目成员事件日志校验失败或已损坏，已中止读取。',
-    RUN_FORMAT_CONFLICT: '检测到同一运行混用新旧事件格式，已中止读取。',
-    RECOVERY_REQUIRED: '事件日志需要恢复后才可读取。',
-    UNSAFE_STORAGE: '本地存储目录或文件权限不安全，已拒绝读取。',
-    MEMBER_STORE_FAILED: '读取项目成员视图失败。',
+    MEMBER_QUESTIONS_UNAVAILABLE: '这个问题先在计划卡里回答。',
+    USE_QUESTION_ANSWER: '有成员在等你回答，点消息后的「回答此问题」。',
+    CHAT_DAILY_LIMIT: '今天这个项目的聊天额度用完了，明天可以继续。',
+    MEMBER_DRAFT_LOST: 'App 重启了，重新出计划就能继续。',
+    UNSUPPORTED_DIRECT_MEMBER: '这里可以用 @Qoder 分配任务，其他成员由项目经理安排。',
+    UPGRADE_REQUIRED: '这个项目是新版保存的，更新 App 后再打开。',
+    LOG_CORRUPT: '这个项目的成员记录没加载出来，重新打开试试。',
+    RUN_FORMAT_CONFLICT: '这次任务的记录没加载出来，更新 App 后再打开。',
+    RECOVERY_REQUIRED: '项目记录还没恢复，回项目看看恢复提示。',
+    UNSAFE_STORAGE: '读不到项目记录，检查文件夹访问权限。',
+    MEMBER_STORE_FAILED: '没加载出成员列表，重新打开项目试试。',
   };
   const ALLOWED_READVIEW_ERROR_CODES = new Set([
     'UPGRADE_REQUIRED', 'LOG_CORRUPT', 'RUN_FORMAT_CONFLICT', 'RECOVERY_REQUIRED',
@@ -1043,18 +1040,18 @@ function createProjectMemberIpcBridge(deps) {
     const fromMain = allowMain && checkMainSender(event);
     const fromLeader = allowLeader && checkLeaderSender(event);
     if (!fromMain && !fromLeader) {
-      return { ok: false, error: 'INVALID_SENDER', detail: '无效的窗口发送者。' };
+      return { ok: false, error: 'INVALID_SENDER', detail: '这个窗口不能做这项操作，回主窗口再试。' };
     }
     if (!isPlain(payload)) {
-      return { ok: false, error: 'INVALID_INPUT', detail: '请求参数格式不正确。' };
+      return { ok: false, error: 'INVALID_INPUT', detail: '这次操作没完成，重新打开项目再试。' };
     }
     for (const key of FORBIDDEN_INPUT_KEYS) {
       if (Object.hasOwn(payload, key)) {
-        return { ok: false, error: 'INVALID_INPUT', detail: '禁止提交宿主内部字段。' };
+        return { ok: false, error: 'INVALID_INPUT', detail: '这个操作没完成，重新打开确认卡再试。' };
       }
     }
     if (!isPlain(payload.scope) || payload.scope.spaceId === 'casual') {
-      return { ok: false, error: 'INVALID_SCOPE', detail: '二期成员协作仅适用于已绑定的项目群。' };
+      return { ok: false, error: 'INVALID_SCOPE', detail: '先给项目选个文件夹，再安排成员开工。' };
     }
     const winRole = fromLeader ? 'leader' : 'main';
     const scopeChannel = winRole === 'leader' || (leaderScope && payload.scope.channel === 'leader') ? 'leader' : 'group';
@@ -1067,22 +1064,22 @@ function createProjectMemberIpcBridge(deps) {
     const meta = sm.getSpaceMeta(chk.spaceId);
     const rt = sm.getRuntime(chk.spaceId);
     if (!meta || meta.isCasual || !rt || !rt.leader) {
-      return { ok: false, error: 'SPACE_NOT_FOUND', detail: '找不到对应的项目群运行时。' };
+      return { ok: false, error: 'SPACE_NOT_FOUND', detail: '找不到这个项目，从左栏重新打开试试。' };
     }
     const currentEpoch = meta.binding ? computeMemberBindingEpoch(meta.binding) : null;
     if (requireHealthyBinding && (!meta.binding || (meta.bindingStatus && meta.bindingStatus !== 'ok') || currentEpoch === null)) {
       return { ok: false, error: 'BINDING_CHANGED', detail: meta.bindingWarning || '绑定的项目目录状态异常，请先重新确认。' };
     }
     if (payload.scope.bindingEpoch !== undefined && payload.scope.bindingEpoch !== currentEpoch) {
-      return { ok: false, error: 'STALE_CONTEXT', detail: '项目绑定代次已变更，旧操作已作废。' };
+      return { ok: false, error: 'STALE_CONTEXT', detail: '项目文件夹换了，回项目重新发起操作。' };
     }
     const selectedFolderId = rt.leader.getState()?.project?.selectedFolder?.folderId || null;
     if (payload.scope.folderId !== undefined && selectedFolderId && payload.scope.folderId !== selectedFolderId) {
-      return { ok: false, error: 'STALE_CONTEXT', detail: '项目文件夹绑定已变化，旧操作已作废。' };
+      return { ok: false, error: 'STALE_CONTEXT', detail: '项目文件夹换了，回项目重新发起操作。' };
     }
     if (requireRequestId) {
       if (!validMemberId(payload.requestId)) {
-        return { ok: false, error: 'INVALID_REQUEST_ID', detail: '缺少或非法的 requestId。' };
+        return { ok: false, error: 'INVALID_REQUEST_ID', detail: '这次操作已过期，重新发起试试。' };
       }
     }
 
@@ -1231,7 +1228,7 @@ function createProjectMemberIpcBridge(deps) {
     pushToWindow('leader', ctx.spaceId, ctx.bindingEpoch, version);
   }
 
-  const staleContext = () => ({ ok: false, error: 'STALE_CONTEXT', detail: '操作期间窗口会话、项目群或绑定已变更。' });
+  const staleContext = () => ({ ok: false, error: 'STALE_CONTEXT', detail: '项目已切换，回原项目再试。' });
 
   async function checkedMemberResult(ctx, action) {
     try {
@@ -1276,16 +1273,16 @@ function createProjectMemberIpcBridge(deps) {
       return withFriendlyDetail({ ok: false, error: 'UNSUPPORTED_DIRECT_MEMBER' });
     }
     if (!Number.isSafeInteger(payload.modeRevision) || payload.modeRevision < 0) {
-      return { ok: false, error: 'INVALID_INPUT', detail: '缺少有效的 modeRevision。' };
+      return { ok: false, error: 'INVALID_INPUT', detail: '协作设置变了，打开项目再试。' };
     }
     if (!validUnicodeText(payload.goal, 8192) || !Array.isArray(payload.acceptance) || payload.acceptance.length === 0) {
-      return { ok: false, error: 'INVALID_PROPOSAL', detail: '请填写明确的任务目标与验收标准。' };
+      return { ok: false, error: 'INVALID_PROPOSAL', detail: '写一下要做什么、怎样算做完。' };
     }
 
     let chatMessageIds;
     if (payload.chatMessageIds !== undefined) {
       if (!Array.isArray(payload.chatMessageIds) || payload.chatMessageIds.length > 20) {
-        return { ok: false, error: 'INVALID_CHAT_REFERENCE', detail: '选中的聊天片段列表不合法。' };
+        return { ok: false, error: 'INVALID_CHAT_REFERENCE', detail: '重新选一下要引用的消息。' };
       }
       const groupMsgs = ctx.rt.groupChat?.getState?.().messages || [];
       const groupIds = new Set(groupMsgs.map((m) => m.id));
@@ -1293,7 +1290,7 @@ function createProjectMemberIpcBridge(deps) {
       const bubbleIds = new Set((chatView && chatView.ok ? chatView.view.bubbles : []).flatMap((b) => [b.bubbleId, b.factEventId].filter(Boolean)));
       for (const id of payload.chatMessageIds) {
         if (typeof id !== 'string' || !id || (!groupIds.has(id) && !bubbleIds.has(id))) {
-          return { ok: false, error: 'INVALID_CHAT_REFERENCE', detail: '选中的聊天片段不存在或不属于当前项目群。' };
+          return { ok: false, error: 'INVALID_CHAT_REFERENCE', detail: '找不到选中的消息，在这个项目里重新选一下。' };
         }
       }
       chatMessageIds = payload.chatMessageIds.slice();
@@ -1340,14 +1337,14 @@ function createProjectMemberIpcBridge(deps) {
 
     if (typeof payload.planId !== 'string' || !payload.planId.startsWith('pplan-member-')
       || !Number.isSafeInteger(payload.revision) || payload.revision < 1) {
-      return { ok: false, error: 'INVALID_INPUT', detail: '缺少有效的成员确认卡标识或版本。' };
+      return { ok: false, error: 'INVALID_INPUT', detail: '这张确认卡已过期，重新打开计划。' };
     }
     if (!Number.isSafeInteger(payload.expectedModeRevision) || payload.expectedModeRevision < 0) {
-      return { ok: false, error: 'STALE_REVISION', detail: '缺少或非法的 expectedModeRevision。' };
+      return { ok: false, error: 'STALE_REVISION', detail: '协作设置变了，重新打开确认卡。' };
     }
     const curMode = ctx.rt.leader.projectManager?.getMemberMode ? ctx.rt.leader.projectManager.getMemberMode() : { mode: 'auto', modeRevision: 0 };
     if (payload.expectedModeRevision !== curMode.modeRevision) {
-      return { ok: false, error: 'STALE_REVISION', detail: '协作模式版本已变更，请刷新确认卡后再派发。' };
+      return { ok: false, error: 'STALE_REVISION', detail: '协作方式改了，重新打开确认卡再开工。' };
     }
 
     const { current, res } = await checkedMemberResult(ctx, () => ctx.rt.leader.confirmMemberTask(
@@ -1381,7 +1378,7 @@ function createProjectMemberIpcBridge(deps) {
       || typeof payload.eventId !== 'string' || !payload.eventId.trim() || payload.eventId.length > 128
       || !Number.isSafeInteger(qRev) || qRev < 1
       || !validUnicodeText(payload.answer, 64 * 1024)) {
-      return { ok: false, error: 'INVALID_ANSWER', detail: '答复参数不完整或超过长度限制。' };
+      return { ok: false, error: 'INVALID_ANSWER', detail: '回答漏填或太长，改一下再发。' };
     }
 
     const { current, res } = await checkedMemberResult(ctx, () => ctx.rt.leader.answerMemberQuestion(
@@ -1412,10 +1409,10 @@ function createProjectMemberIpcBridge(deps) {
     if (!ctx.ok) return ctx;
 
     if (!ALLOWED_MODES.includes(payload.mode)) {
-      return { ok: false, error: 'INVALID_MODE', detail: '未知的协作模式。' };
+      return { ok: false, error: 'INVALID_MODE', detail: '没找到这个协作方式，在设置里重新选一下。' };
     }
     if (!Number.isSafeInteger(payload.modeRevision) || payload.modeRevision < 0) {
-      return { ok: false, error: 'STALE_REVISION', detail: '缺少有效的 modeRevision。' };
+      return { ok: false, error: 'STALE_REVISION', detail: '协作设置变了，打开项目再试。' };
     }
 
     const res = ctx.rt.leader.setMemberMode(
@@ -1444,10 +1441,10 @@ function createProjectMemberIpcBridge(deps) {
       || !Number.isSafeInteger(payload.threadRevision) || payload.threadRevision < 0
       || typeof payload.memberId !== 'string' || !payload.memberId.trim()
       || !validUnicodeText(payload.text, 16 * 1024)) {
-      return { ok: false, error: 'INVALID_INPUT', detail: '聊天消息参数格式不正确。' };
+      return { ok: false, error: 'INVALID_INPUT', detail: '这条消息没发出去，检查内容后再发。' };
     }
     if (payload.memberId === 'qoder') {
-      return { ok: false, error: 'MEMBER_UNAVAILABLE', detail: 'Qoder 仅用于代码写手派工，不参与纯文本聊天。' };
+      return { ok: false, error: 'MEMBER_UNAVAILABLE', detail: 'Qoder 只接代码任务，聊天可以找其他成员。' };
     }
 
     const res = ctx.rt.leader.postChat(ctx.spaceId, {
@@ -1498,11 +1495,11 @@ function createProjectMemberIpcBridge(deps) {
 
     const viewKind = payload.view || 'both';
     if (!ALLOWED_VIEWS.includes(viewKind)) {
-      return { ok: false, error: 'INVALID_VIEW', detail: '不支持的视图类型。' };
+      return { ok: false, error: 'INVALID_VIEW', detail: '打不开这页，从项目左栏重新选试试。' };
     }
     const version = payload.version;
     if (version !== undefined && (!Number.isSafeInteger(version) || version < 0)) {
-      return { ok: false, error: 'INVALID_INPUT', detail: '版本号必须为非负整数。' };
+      return { ok: false, error: 'INVALID_INPUT', detail: '页面已过期，重新打开试试。' };
     }
     if (version === undefined) {
       try { ctx.rt.leader.appendMissingBubbles?.(ctx.spaceId); } catch (_) {}
@@ -1597,21 +1594,21 @@ function createProjectMemberIpcBridge(deps) {
   ipc.handle('leader:decideDraftingCard', (event, payload = {}) => {
     const fromMain = checkMainSender(event);
     const fromLeader = checkLeaderSender(event);
-    if (!fromMain && !fromLeader) return { ok: false, error: 'INVALID_SENDER', detail: '无效的窗口发送者。' };
-    if (!isPlain(payload)) return { ok: false, error: 'INVALID_INPUT', detail: '请求参数格式不正确。' };
+    if (!fromMain && !fromLeader) return { ok: false, error: 'INVALID_SENDER', detail: '这个窗口不能做这项操作，回主窗口再试。' };
+    if (!isPlain(payload)) return { ok: false, error: 'INVALID_INPUT', detail: '这次操作没完成，重新打开项目再试。' };
     for (const k of FORBIDDEN_DRAFTING_CARD_FIELDS) {
       if (Object.hasOwn(payload, k)) {
-        return { ok: false, error: 'FORBIDDEN_PAYLOAD_FIELD', detail: '起草卡审批只允许提交卡 ID 与决定，金额与授权仅由宿主侧读取。' };
+        return { ok: false, error: 'FORBIDDEN_PAYLOAD_FIELD', detail: '在计划卡上确认，费用以卡上显示的为准。' };
       }
     }
     const channel = fromLeader || payload.scope?.channel === 'leader' ? 'leader' : 'group';
     const chk = sm.validateScope(payload.scope, { allowUnscopedOnInitialCasual: true, channel });
     if (!chk.ok) return sanitizeOut(chk);
     if (typeof payload.cardId !== 'string' || !payload.cardId.trim() || !['approve', 'reject'].includes(payload.decision)) {
-      return { ok: false, error: 'INVALID_INPUT', detail: '缺少有效的起草卡 ID 或审批决定。' };
+      return { ok: false, error: 'INVALID_INPUT', detail: '这张计划卡已过期，重新出个计划。' };
     }
     if (payload.expectedModeRevision !== undefined && (!Number.isSafeInteger(payload.expectedModeRevision) || payload.expectedModeRevision < 0)) {
-      return { ok: false, error: 'STALE_REVISION', detail: '非法的协作模式版本。' };
+      return { ok: false, error: 'STALE_REVISION', detail: '协作设置变了，重新打开计划卡。' };
     }
     const rt = sm.getRuntime(chk.spaceId);
     if (!rt?.leader?.decidePendingDraftingCard) return { ok: false, error: 'AUTONOMY_DISABLED' };
@@ -1644,7 +1641,7 @@ function createProjectMemberIpcBridge(deps) {
     if (!ctx.ok) return ctx;
     for (const k of FORBIDDEN_INDEP_FIELDS) {
       if (Object.hasOwn(payload, k)) {
-        return { ok: false, error: 'FORBIDDEN_PAYLOAD_FIELD', detail: '禁止经渲染进程提交预算、授权或身份字段。' };
+        return { ok: false, error: 'FORBIDDEN_PAYLOAD_FIELD', detail: '这次确认没生效，重新打开计划卡再试。' };
       }
     }
     const clean = {
@@ -1677,19 +1674,19 @@ function createProjectMemberIpcBridge(deps) {
     if (!ctx.ok) return ctx;
     for (const k of FORBIDDEN_INDEP_FIELDS) {
       if (Object.hasOwn(payload, k)) {
-        return { ok: false, error: 'FORBIDDEN_PAYLOAD_FIELD', detail: '禁止经渲染进程提交预算、授权或身份字段。' };
+        return { ok: false, error: 'FORBIDDEN_PAYLOAD_FIELD', detail: '这次确认没生效，重新打开计划卡再试。' };
       }
     }
     if (typeof payload.planId !== 'string' || !payload.planId.startsWith('pplan-indep-')
       || !Number.isSafeInteger(payload.revision) || payload.revision < 1) {
-      return { ok: false, error: 'INVALID_INPUT', detail: '缺少有效的独立候选确认卡标识或版本。' };
+      return { ok: false, error: 'INVALID_INPUT', detail: '这张确认卡已过期，回项目重新发起。' };
     }
     if (!Number.isSafeInteger(payload.expectedModeRevision) || payload.expectedModeRevision < 0) {
-      return { ok: false, error: 'STALE_REVISION', detail: '缺少或非法的 expectedModeRevision。' };
+      return { ok: false, error: 'STALE_REVISION', detail: '协作设置变了，重新打开确认卡。' };
     }
     const curMode = ctx.rt.leader.projectManager?.getMemberMode ? ctx.rt.leader.projectManager.getMemberMode() : { mode: 'auto', modeRevision: 0 };
     if (payload.expectedModeRevision !== curMode.modeRevision) {
-      return { ok: false, error: 'STALE_REVISION', detail: '协作模式版本已变更，请刷新确认卡后再派发。' };
+      return { ok: false, error: 'STALE_REVISION', detail: '协作方式改了，重新打开确认卡再开工。' };
     }
     const { current, res } = await checkedMemberResult(ctx, () => ctx.rt.leader.confirmIndependentCandidates(
       {
@@ -1718,13 +1715,13 @@ function createProjectMemberIpcBridge(deps) {
     if (!ctx.ok) return ctx;
     for (const k of FORBIDDEN_INDEP_FIELDS) {
       if (Object.hasOwn(payload, k)) {
-        return { ok: false, error: 'FORBIDDEN_PAYLOAD_FIELD', detail: '禁止提交未授权字段。' };
+        return { ok: false, error: 'FORBIDDEN_PAYLOAD_FIELD', detail: '这次确认没生效，重新打开合并卡再试。' };
       }
     }
     if (!validMemberId(payload.runId) || typeof payload.candidateId !== 'string' || !payload.candidateId.trim()
       || !Number.isSafeInteger(payload.round) || payload.round < 1
       || !Number.isSafeInteger(payload.candidateVersion) || payload.candidateVersion < 1) {
-      return { ok: false, error: 'INVALID_INPUT', detail: '缺少有效的候选标识或版本。' };
+      return { ok: false, error: 'INVALID_INPUT', detail: '这张合并卡已过期，回项目查看最新进度。' };
     }
     const { current, res } = await checkedMemberResult(ctx, () => ctx.rt.leader.selectIndependentCandidate(
       {
@@ -1751,13 +1748,13 @@ function createProjectMemberIpcBridge(deps) {
     if (!ctx.ok) return ctx;
     if (!validMemberId(payload.runId)
       || !Number.isSafeInteger(payload.attempt) || payload.attempt < 1) {
-      return { ok: false, error: 'INVALID_INPUT', detail: '缺少有效的 runId 或尝试代次。' };
+      return { ok: false, error: 'INVALID_INPUT', detail: '找不到这次任务，回项目看最新进度。' };
     }
     const active = ctx.rt.leader.getState()?.project?.activeRun;
     if (!active?.memberCard || active.runId !== payload.runId) {
       return { ok: false, error: 'RUN_MISMATCH', detail: '要停止的成员任务已结束。' };
     }
-    if (payload.attempt !== active.memberAttempt) return { ok: false, error: 'STALE_REVISION', detail: '写手尝试已更新。' };
+    if (payload.attempt !== active.memberAttempt) return { ok: false, error: 'STALE_REVISION', detail: '工程师已经开始下一次尝试，回项目看最新进度。' };
     const res = ctx.rt.leader.projectManager.stop({ runId: payload.runId, attempt: payload.attempt, requestId: ctx.requestId });
     return withFriendlyDetail(res);
   }
@@ -1802,7 +1799,7 @@ function createProjectMemberIpcBridge(deps) {
       return sanitizeOut({
         ok: false,
         error: 'UNDO_CONFLICT',
-        detail: `存在 ${preview.conflicts.length} 处并发编辑冲突，已中止撤销以保留用户修改。`,
+        detail: `有 ${preview.conflicts.length} 处改动和你的修改冲突，已为你保留现状。`,
         conflicts: preview.conflicts,
       });
     }
@@ -1839,7 +1836,7 @@ function createProjectMemberIpcBridge(deps) {
     });
     if (!ctx.ok) return ctx;
     if (!ctx.rt?.leader?.projectManager?.getRoleSplitState) {
-      return { ok: false, error: 'ROLE_SPLIT_UNAVAILABLE', detail: '当前运行不支持按项目分工控制面。' };
+      return { ok: false, error: 'ROLE_SPLIT_UNAVAILABLE', detail: '这次任务不能改分工，结束后可以重新出计划。' };
     }
     return ctx;
   }
@@ -1923,7 +1920,7 @@ function createProjectMemberIpcBridge(deps) {
           ok: false,
           published: false,
           code: 'APPLY_REQUIRED',
-          detail: '宿主没有这张合并卡的冻结暂存与闸门材料，禁止发布。',
+          detail: '找不到要合并的改动，回项目查看最新进度。',
         };
       }
       const binding = pm.getRoleSplitBinding();
@@ -1932,7 +1929,7 @@ function createProjectMemberIpcBridge(deps) {
           ok: false,
           published: false,
           code: 'STALE_CONTEXT',
-          detail: '合并材料对应的项目绑定已变化，禁止发布。',
+          detail: '项目文件夹换了，确认新文件夹后重新开工。',
         };
       }
       return rolePublishHost.executeProductionPublish({
@@ -2198,9 +2195,9 @@ async function findNextFallback(currentProvider, currentMode, triedProviders) {
 
 // 预检发现 provider 不可用时的原因文案（GPT 走 CLI，key 名帮不上忙）。
 function availUnavailableText(id, p, code) {
-  if (id === 'openai' && code === 'AUTH') return 'GPT 未登录 Codex（请在终端运行 codex login）';
-  if (id === 'openai' && code === 'CLI_NOT_FOUND') return '找不到 Codex CLI（codex）';
-  if (code === 'NO_KEY') return `${p && p.keyEnv ? p.keyEnv : 'API key'} 未配置`;
+  if (id === 'openai' && code === 'AUTH') return 'GPT 还没登录，去设置里的外部软件检查登录状态。';
+  if (id === 'openai' && code === 'CLI_NOT_FOUND') return '这台电脑没找到 Codex，去设置里的外部软件看看。';
+  if (code === 'NO_KEY') return `还没加 ${p?.label || '这个服务'} 的 Key，去设置里的 AI 账户添加。`;
   return friendlyError(code);
 }
 
@@ -2335,16 +2332,8 @@ function createWindow() {
     minWidth: 900,
     minHeight: 600,
     title: 'my-agent',
-    ...(isMac
-      ? {
-          titleBarStyle: 'hiddenInset',
-          vibrancy: 'sidebar',
-          visualEffectState: 'active',
-          backgroundColor: '#00000000',
-        }
-      : {
-          backgroundColor: '#19191c',
-        }),
+    backgroundColor: nativeTheme?.shouldUseDarkColors ? '#212121' : '#ffffff',
+    ...(isMac ? { titleBarStyle: 'hiddenInset' } : {}),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true, // 窗口里碰不到 node，安全默认值
@@ -2403,7 +2392,7 @@ function openLegacyLeaderWindowForTest() {
   const win = new BrowserWindow({
     width: 980,
     height: 720,
-    title: '负责人窗口 · 我的 Agent',
+    title: '项目经理',
     backgroundColor: '#17181a',
     webPreferences: {
       preload: path.join(__dirname, 'leader-preload.js'),
@@ -2616,7 +2605,7 @@ ipcMain.handle('space:create', async (event, payload = {}) => {
   if (!isMainWindowSender(event)) return { ok: false, error: 'INVALID_SENDER' };
   const beforeRev = spacesManager.getSelection().selectionRevision;
   if (payload && payload.selectionRevision !== undefined && payload.selectionRevision !== beforeRev) {
-    return { ok: false, error: 'STALE_CONTEXT', detail: '项目群选择版本已过期。' };
+    return { ok: false, error: 'STALE_CONTEXT', detail: '项目已切换，从左栏重新打开试试。' };
   }
   const leaderProviderId = payload?.leaderProviderId || 'deepseek';
   if (leaderProviderId === 'auto' || !resolveChatProvider(leaderProviderId)) {
@@ -2625,7 +2614,7 @@ ipcMain.handle('space:create', async (event, payload = {}) => {
   const picked = await pickFolderNative(mainWindow);
   if (!picked.ok) return { ok: false, cancelled: true };
   if (spacesManager.getSelection().selectionRevision !== beforeRev) {
-    return { ok: false, error: 'STALE_CONTEXT', detail: '弹窗期间项目群已切换，已取消新建操作。' };
+    return { ok: false, error: 'STALE_CONTEXT', detail: '项目已切换，再点一次「新建项目」。' };
   }
   // P3-3: 遇已有已归档群先提示确认恢复，不静默新建重复群
   const probe = spacesManager.createSpace({
@@ -2637,14 +2626,14 @@ ipcMain.handle('space:create', async (event, payload = {}) => {
   });
   if (probe && probe.ok && probe.archivedMatch) {
     const confirmed = await showNativeConfirm({
-      title: '恢复已归档项目群',
-      message: `所选目录对应已归档项目群「${(probe.space && probe.space.name) || '原项目'}」，是否恢复该群？`,
-      detail: '恢复后将保留原聊天记录、成员设置与 PROJECT.md，不会新建重复群。',
+      title: '恢复项目',
+      message: `这个文件夹已用过，要恢复「${(probe.space && probe.space.name) || '原项目'}」吗？`,
+      detail: '恢复后会接着用原来的聊天记录和设置。',
       parentWin: mainWindow,
     });
     if (!confirmed) return { ok: false, cancelled: true };
     if (spacesManager.getSelection().selectionRevision !== beforeRev) {
-      return { ok: false, error: 'STALE_CONTEXT', detail: '确认期间项目群已切换，请重试。' };
+      return { ok: false, error: 'STALE_CONTEXT', detail: '项目已切换，回原项目确认。' };
     }
     const restored = spacesManager.createSpace({
       rawDir: picked.filePath,
@@ -2670,9 +2659,9 @@ ipcMain.handle('space:confirmBinding', async (event, payload = {}) => {
   const meta = spacesManager.getSpaceMeta(spaceId);
   if (!meta) return { ok: false, error: 'SPACE_NOT_FOUND' };
   const confirmed = await showNativeConfirm({
-    title: '确认项目目录身份',
-    message: `项目群「${meta.name}」的目录卷设备号发生变化，但路径与 inode 一致。是否确认继续绑定该目录？`,
-    detail: meta.bindingWarning || '确认后将恢复正常派发权限。',
+    title: '确认文件夹',
+    message: `「${meta.name}」的文件夹好像换过磁盘，还用它吗？`,
+    detail: meta.bindingWarning || '确认后就可以在这个文件夹开工。',
     parentWin: isDedicatedLeaderWindowSender(event) ? leaderWindow : mainWindow,
   });
   if (!confirmed) return { ok: false, cancelled: true };
@@ -2682,7 +2671,7 @@ ipcMain.handle('space:confirmBinding', async (event, payload = {}) => {
 ipcMain.handle('space:rename', (event, payload = {}) => {
   if (!isMainWindowSender(event)) return { ok: false, error: 'INVALID_SENDER' };
   if (payload && payload.selectionRevision !== undefined && payload.selectionRevision !== spacesManager.getSelection().selectionRevision) {
-    return { ok: false, error: 'STALE_CONTEXT', detail: '项目群选择版本已过期。' };
+    return { ok: false, error: 'STALE_CONTEXT', detail: '项目已切换，从左栏重新打开试试。' };
   }
   const res = spacesManager.renameSpace(payload);
   if (res && res.ok && c2Services && c2Services.runtimeEventAdapter) {
@@ -2694,7 +2683,7 @@ ipcMain.handle('space:rename', (event, payload = {}) => {
 ipcMain.handle('space:archive', (event, payload = {}) => {
   if (!isMainWindowSender(event)) return { ok: false, error: 'INVALID_SENDER' };
   if (payload && payload.selectionRevision !== undefined && payload.selectionRevision !== spacesManager.getSelection().selectionRevision) {
-    return { ok: false, error: 'STALE_CONTEXT', detail: '项目群选择版本已过期。' };
+    return { ok: false, error: 'STALE_CONTEXT', detail: '项目已切换，从左栏重新打开试试。' };
   }
   const res = spacesManager.archiveSpace(payload);
   if (res && res.ok && c2Services && c2Services.runtimeEventAdapter) {
@@ -2821,15 +2810,15 @@ ipcMain.handle('session:reset', async (event, payload = {}) => {
       })()
     ));
   if (isBusy) {
-    return { ok: false, error: 'BUSY', detail: '当前有任务正在运行，停止后可清空上下文。' };
+    return { ok: false, error: 'BUSY', detail: '还有任务在做，停下后可以清空对话。' };
   }
 
   const channelLabel = channel === 'single' ? '单聊' : channel === 'group' ? '群聊' : '负责人';
   const spaceMeta = spacesManager.getSpaceMeta(spaceId);
   const confirmed = await showNativeConfirm({
     title: `清空${channelLabel}上下文`,
-    message: `确定清空「${(spaceMeta && spaceMeta.name) || spaceId}」的${channelLabel}短期上下文吗？`,
-    detail: '清空只移除该入口的短期聊天记录与摘要，不会删除项目文件、成员设置、撤销快照或 PROJECT.md。',
+    message: `确定清空「${(spaceMeta && spaceMeta.name) || spaceId}」的${channelLabel}的近期对话吗？`,
+    detail: '只清空这里的近期对话，项目文件和设置都会保留。',
     parentWin: fromLeader ? leaderWindow : mainWindow,
   });
   if (!confirmed) {
@@ -2946,6 +2935,28 @@ ipcMain.handle('group:continue', async (event, payload = {}) => {
 });
 
 const activeRoundtables = new Set();
+const roundtableHistory = new WeakMap();
+
+function roundtableMemberNotice(id, code) {
+  const name = providerLabel(id);
+  const notices = {
+    NO_KEY: ['还没加 Key，去设置里的 AI 账户添加。', 'acc'],
+    AUTH: ['登录没通过，去设置里的 AI 账户检查 Key 或重新登录。', 'acc'],
+    CLI_NOT_FOUND: ['这台电脑没找到这个软件，去设置里的外部软件看看。', 'ext'],
+    QUOTA: ['额度不够了，去设置里的 AI 账户看余额。', 'acc'],
+    CALL_BUDGET_EXCEEDED: ['今天的聊天和计划额度已用完，明天可以继续。', 'money'],
+    SPEND_BUDGET_EXCEEDED: ['今天的聊天和计划额度已用完，明天可以继续。', 'money'],
+    NETWORK: ['连不上这家 AI，去设置里的通知与网络看看。', 'notify'],
+    TIMEOUT: ['回复超时，请稍后再发。'],
+    RATE_LIMIT: ['发得有点快，等一会儿再发。'],
+    OVERLOADED: ['服务繁忙，请稍后再发。'],
+    TOOLS_UNSUPPORTED: ['改文件要让项目经理安排，去主群说就行。'],
+  };
+  const [reason, settingsSection] = Object.hasOwn(notices, code) ? notices[code]
+    : ['暂时回不了，去设置里的 AI 账户检查一下。', 'acc'];
+  return { speakerId: 'system', text: `${name} ${reason}`, settingsSection };
+}
+
 ipcMain.handle('roundtable:send', async (event, payload = {}) => {
   if (!isMainWindowSender(event)) return { ok: false, error: 'INVALID_SENDER' };
   const scope = spacesManager.validateScope(payload.scope);
@@ -2953,47 +2964,72 @@ ipcMain.handle('roundtable:send', async (event, payload = {}) => {
   const { spaceId } = scope;
   const meta = spacesManager.getSpaceMeta(spaceId);
   if (meta.isCasual || meta.archived || c2Services.settingsStore.get().roundtableEnabled === false) {
-    return { ok: false, detail: '当前项目无法发起圆桌。' };
+    return { ok: false, detail: '这个项目开不了圆桌，到设置里的协作检查开关。' };
   }
   const text = typeof payload.text === 'string' ? payload.text.trim() : '';
   const roundtableId = payload.roundtableId;
   if (!text || typeof roundtableId !== 'string' || !/^[a-f0-9-]{36}$/.test(roundtableId)) {
-    return { ok: false, detail: '请输入有效的圆桌议题。' };
+    return { ok: false, detail: '写一句想讨论的问题。' };
   }
-  if (activeRoundtables.has(spaceId)) return { ok: false, detail: '本项目已有一场圆桌正在进行。' };
+  if (activeRoundtables.has(spaceId)) return { ok: false, detail: '圆桌还在聊，等这轮结束再发。' };
   const configuredLeader = meta.leaderBinding?.providerId;
   const defaultLeader = c2Services.settingsStore.get().defaultLeader;
   const leaderId = [configuredLeader, defaultLeader, 'deepseek'].find(id => id && id !== 'auto');
   const memberIds = [...new Set([leaderId, ...meta.memberIds])];
   const emit = (type, fields = {}) => {
     const message = { type: 'roundtable:' + type, spaceId, roundtableId, standalone: true, ...fields };
-    c2Services.runtimeEventAdapter.handleLeaderEvent(message);
+    if (type !== 'delta') c2Services.runtimeEventAdapter.handleLeaderEvent(message);
     if (!event.sender.isDestroyed()) event.sender.send('roundtable:event', message);
   };
   activeRoundtables.add(spaceId);
   let status = 'failed';
   let replies = 0;
   try {
+    const readyIds = [];
+    for (const id of memberIds) {
+      const provider = resolveChatProvider(id);
+      const availability = typeof provider?.chat === 'function'
+        ? await checkAvailabilityForMode(id, 'chat').catch(() => null) : null;
+      if (availability?.available === true) {
+        readyIds.push(id);
+      } else {
+        const error = availability?.error || (availability?.authKind === 'apiKey' ? 'NO_KEY' : 'UNAVAILABLE');
+        emit('speak', roundtableMemberNotice(id, error));
+      }
+    }
+    if (readyIds.length === 0) return { ok: true };
+    const history = roundtableHistory.get(meta);
     const discussion = createGroupChatWithIdentity({
       spaceId,
-      providerIds: memberIds,
+      providerIds: readyIds,
       getProvider: resolveChatProvider,
-      availabilityOf,
+      availabilityOf: id => checkAvailabilityForMode(id, 'chat'),
+      routeMentions: false,
       quotaService,
+      initialState: history?.roundtableId === roundtableId ? history.state : null,
       onEvent(ev) {
         const msg = ev.message;
         if (ev.type === 'message-update' && msg?.kind === 'reply' && msg.status === 'complete') {
           replies++;
-          emit('speak', { speakerId: msg.authorId, text: redactText(msg.text, collectKnownSecrets()) });
+          const secrets = collectKnownSecrets();
+          emit('speak', { messageId: msg.id, speakerId: msg.authorId, text: redactText(msg.text, secrets),
+            reasoning: msg.reasoning, thoughtMs: msg.thoughtMs,
+            sources: msg.sources?.map(({ title, url }) => ({ title: redactText(title || '', secrets), url: redactText(url, secrets) })) });
+        } else if (ev.type === 'chunk') {
+          emit('delta', { messageId: ev.messageId, speakerId: ev.authorId, text: ev.text, reasoning: Boolean(ev.reasoning) });
         } else if (ev.type === 'message-add' && msg?.kind === 'notice' && msg.text) {
-          emit('speak', { speakerId: 'system', text: redactText(msg.text, collectKnownSecrets()) });
+          emit('speak', msg.errorCode ? roundtableMemberNotice(msg.authorId, msg.errorCode)
+            : { speakerId: 'system', text: redactText(msg.text, collectKnownSecrets()) });
         }
       },
     });
-    const res = await discussion.send({ text, memberIds });
-    if (!res.ok) return { ok: false, detail: res.detail };
+    const res = await discussion.send({ text, memberIds: readyIds });
+    if (!res.ok) return { ok: false, detail: '有成员刚离线，去设置里的 AI 账户看看。' };
     emit('start', { topic: text, participants: res.queue });
     await res.done;
+    const state = discussion.exportPersistState();
+    state.messages = state.messages.filter(msg => msg.status === 'complete' && ['user', 'reply'].includes(msg.kind)).slice(-64);
+    roundtableHistory.set(meta, { roundtableId, state });
     status = replies ? 'done' : 'failed';
     return { ok: true };
   } catch {
@@ -3039,7 +3075,7 @@ ipcMain.handle('identity:setCard', (event, payload = {}) => {
   if (!chk.ok) return chk;
   const providerId = payload && payload.providerId;
   if (!IDS.includes(providerId)) {
-    return { ok: false, error: 'INVALID_PROVIDER', detail: '未知的群成员。' };
+    return { ok: false, error: 'INVALID_PROVIDER', detail: '找不到这位成员，在左栏重新选一下。' };
   }
   // 渲染层统一传 card:{name,persona}；兼容扁平写法
   const rawCard = payload && payload.card && typeof payload.card === 'object' ? payload.card : payload || {};
@@ -3247,13 +3283,13 @@ ipcMain.handle('leader:dispatch', async (event, payload = {}) => {
     const refreshed = await leader.projectManager.refreshDraftReviewerStatus();
     if (refreshed && refreshed.reviewerStatus && !refreshed.reviewerStatus.available) {
       const confirmed = await showNativeConfirm({
-        title: '独立复核不可用',
-        message: '当前没有可用的独立复核模型（DeepSeek Pro、Kimi、豆包及 CLI/网关复核均未就绪），确定仍要派发？',
+        title: '缺少评审专家',
+        message: '还没有别家 AI 能做评审，要先开工吗？',
         detail:
-          '按规则严禁回退给写手同家模型（GPT）复核。继续派发后，写手完成本轮修改会在复核阶段暂停且无法判定「完成」。建议先配置 DEEPSEEK_API_KEY / MOONSHOT_API_KEY / DOUBAO_API_KEY / AUTOCLAW_GATEWAY_TOKEN 或登录 Qoder/CodeBuddy/Kiro CLI 并点击「重新检查」。',
+          '工程师做完后会等评审，去设置里的 AI 账户加一家就能继续。',
       });
       if (!confirmed) {
-        return { ok: false, cancelled: true, detail: '已取消派发：请先配置可用的独立复核后再试。' };
+        return { ok: false, cancelled: true, detail: '先到设置里加一家能做评审的 AI，再开工。' };
       }
       // 弹窗返回后重验 scope
       const postChk = spacesManager.validateScope({ spaceId, selectionRevision });
@@ -3303,7 +3339,7 @@ ipcMain.handle('leader:chooseFolder', async (event, payload = {}) => {
     return {
       ok: false,
       error: 'FOLDER_LOCKED_WHILE_RUNNING',
-      detail: '当前项目计划正在执行中，不可切换项目文件夹；请先停止或等待完成。',
+      detail: '项目还在做，停下或做完后就能换文件夹。',
     };
   }
   const picked = await pickFolderNative(isDedicatedLeaderWindowSender(event) ? leaderWindow : mainWindow);
@@ -3311,21 +3347,21 @@ ipcMain.handle('leader:chooseFolder', async (event, payload = {}) => {
 
   // 原生弹窗返回后重验选择版本
   if (spacesManager.getSelection().selectionRevision !== beforeSel.selectionRevision) {
-    return { ok: false, error: 'STALE_CONTEXT', detail: '选择文件夹期间项目群已切换，请重试。' };
+    return { ok: false, error: 'STALE_CONTEXT', detail: '项目已切换，回原项目重新选文件夹。' };
   }
 
   // 在多群聊架构下，从负责人窗口选文件夹 = 定位已有群 / 提示恢复归档群 / 新建项目群并同步两窗（P3-3）
   let created = spacesManager.createSpace({ rawDir: picked.filePath, restoreArchived: false });
   if (created && created.ok && created.archivedMatch) {
     const confirmed = await showNativeConfirm({
-      title: '恢复已归档项目群',
-      message: `所选目录对应已归档项目群「${(created.space && created.space.name) || '原项目'}」，是否恢复该群？`,
-      detail: '恢复后将保留原聊天记录、成员设置与 PROJECT.md。',
+      title: '恢复项目',
+      message: `这个文件夹已用过，要恢复「${(created.space && created.space.name) || '原项目'}」吗？`,
+      detail: '恢复后会接着用原来的聊天记录和设置。',
       parentWin: isDedicatedLeaderWindowSender(event) ? leaderWindow : mainWindow,
     });
     if (!confirmed) return { ok: false, cancelled: true };
     if (spacesManager.getSelection().selectionRevision !== beforeSel.selectionRevision) {
-      return { ok: false, error: 'STALE_CONTEXT', detail: '确认期间项目群已切换，请重试。' };
+      return { ok: false, error: 'STALE_CONTEXT', detail: '项目已切换，回原项目确认。' };
     }
     created = spacesManager.createSpace({ rawDir: picked.filePath, restoreArchived: true });
   }
@@ -3377,7 +3413,7 @@ ipcMain.handle('leader:confirmSuggestedFolder', async (event, payload = {}) => {
     return {
       ok: false,
       error: 'FOLDER_LOCKED_WHILE_RUNNING',
-      detail: '当前项目计划正在执行中，不可切换项目文件夹；请先停止或等待完成。',
+      detail: '项目还在做，停下或做完后就能换文件夹。',
     };
   }
 
@@ -3397,14 +3433,14 @@ ipcMain.handle('leader:confirmSuggestedFolder', async (event, payload = {}) => {
   let created = spacesManager.createSpace({ rawDir: cand.realPath, restoreArchived: false });
   if (created && created.ok && created.archivedMatch) {
     const confirmed = await showNativeConfirm({
-      title: '恢复已归档项目群',
-      message: `所选目录对应已归档项目群「${(created.space && created.space.name) || '原项目'}」，是否恢复该群？`,
-      detail: '恢复后将保留原聊天记录、成员设置与 PROJECT.md。',
+      title: '恢复项目',
+      message: `这个文件夹已用过，要恢复「${(created.space && created.space.name) || '原项目'}」吗？`,
+      detail: '恢复后会接着用原来的聊天记录和设置。',
       parentWin: isDedicatedLeaderWindowSender(event) ? leaderWindow : mainWindow,
     });
     if (!confirmed) return { ok: false, cancelled: true };
     if (spacesManager.getSelection().selectionRevision !== beforeSel.selectionRevision) {
-      return { ok: false, error: 'STALE_CONTEXT', detail: '确认期间项目群已切换，请重试。' };
+      return { ok: false, error: 'STALE_CONTEXT', detail: '项目已切换，回原项目确认。' };
     }
     created = spacesManager.createSpace({ rawDir: cand.realPath, restoreArchived: true });
   }
@@ -3475,7 +3511,7 @@ ipcMain.handle('leader:clearFolder', (event, payload = {}) => {
   const curRt = spacesManager.getRuntime(curSel.spaceId);
   const pState = curRt && curRt.leader ? curRt.leader.getState().project : null;
   if (pState && pState.activeRun) {
-    return { ok: false, error: 'FOLDER_LOCKED_WHILE_RUNNING', detail: '执行中不可解除项目文件夹绑定。' };
+    return { ok: false, error: 'FOLDER_LOCKED_WHILE_RUNNING', detail: '项目还在做，停下后可以移除文件夹。' };
   }
   // 退出项目模式 = 切回默认「闲聊」群并同步两窗
   return spacesManager.selectSpace(spacesManager.CASUAL_SPACE_ID);
@@ -3507,28 +3543,24 @@ ipcMain.handle('leader:updateDraft', async (event, payload = {}) => {
         return {
           ok: false,
           error: 'TRUST_NOT_APPLICABLE',
-          detail: '当前网络不是 Fake-IP 环境，无需也不能授予 Fake-IP 信任。',
+          detail: '这个网络不用单独授权。',
           qoderSandbox: live && live.qoderSandbox,
         };
       }
       const confirmed = await showNativeConfirm({
-        title: '确认信任本机此刻 Fake-IP 环境',
-        message: '仅为当前机器此刻的 Fake-IP 网络环境授予临时信任？',
-        detail: [
-          TUN_TRUST_SCOPE_NOTICE,
-          '信任记录仅保存在独立 0600 文件（不写入 config.json），换网或修改 DNS 后会自动失效并清除。',
-          `代理约束：${PROXY_PRE_ESTABLISH_FIN_CONSTRAINT}`,
-        ].join('\n\n'),
+        title: '信任代理',
+        message: '你开了代理，要临时允许通过它连接 AI 吗？',
+        detail: '只有连接 AI 服务会用这个代理，换网络或改 DNS 后需要重新确认。',
         parentWin: isDedicatedLeaderWindowSender(event) ? leaderWindow : mainWindow,
       });
       if (!confirmed) {
-        return { ok: false, cancelled: true, detail: '已取消授予 Fake-IP 信任。' };
+        return { ok: false, cancelled: true, detail: '已取消代理授权。' };
       }
       const postChk = spacesManager.validateScope({ spaceId: chk.spaceId, selectionRevision: chk.selectionRevision });
       if (!postChk.ok) return postChk;
       return pm.grantTunTrust({ confirm: true });
     }
-    return { ok: false, error: 'INVALID_TUN_ACTION', detail: `未知 TUN 操作：${action}` };
+    return { ok: false, error: 'INVALID_TUN_ACTION', detail: `代理设置没改成，重新检测一下网络。` };
   }
 
   // R9-W4：实验开关「Qoder 沙盒写手（实验）」切换（默认关闭）
@@ -3584,21 +3616,21 @@ ipcMain.handle('leader:resolveAction', async (event, payload = {}) => {
       const isCandidateGate = act.type === 'candidate_gate_approval';
       const execListText =
         isCandidateGate && Array.isArray(act.executableConfigFiles) && act.executableConfigFiles.length > 0
-          ? `需审批的可执行配置文件：${act.executableConfigFiles.map((f) => `${f.path} (${f.status})`).join('、')}`
+          ? `以下配置文件需要你确认：${act.executableConfigFiles.map((f) => `${f.path} (${f.status})`).join('、')}`
           : '';
       const confirmed = await showNativeConfirm({
         title: isForceRestore
-          ? '确认按轮首快照还原'
+          ? '恢复文件'
           : isCandidateGate
-            ? '确认批准候选发布（含可执行配置、依赖或删除/移动文件）'
+            ? '确认合并改动'
             : '确认敏感操作',
         message: isForceRestore
-          ? `确认按第 ${act.round} 轮轮首快照强制还原工作树？`
+          ? `要恢复到第 ${act.round} 轮开始前的文件吗？`
           : isCandidateGate
-            ? `确认批准第 ${act.round} 轮 Qoder 沙盒候选发布到真实项目目录？`
-            : `确认批准第 ${act.round} 轮操作（${act.type}）？`,
+            ? `要把第 ${act.round} 轮的改动合进项目文件夹吗？`
+            : `要继续第 ${act.round} 轮的这一步吗？`,
         detail: isForceRestore
-          ? '此操作将覆盖项目目录内的冲突改动并立即释放目录锁（不覆盖项目树外、临时目录及 .git 内部状态）。'
+          ? '恢复会盖掉你在项目文件夹里和这次冲突的改动。'
           : [
               act.detail || '',
               execListText,
@@ -3611,7 +3643,7 @@ ipcMain.handle('leader:resolveAction', async (event, payload = {}) => {
               .join('\n'),
       });
       if (!confirmed) {
-        return { ok: false, cancelled: true, detail: isForceRestore ? '用户取消了按快照还原。' : '用户取消了本次敏感操作确认。' };
+        return { ok: false, cancelled: true, detail: isForceRestore ? '已取消恢复。' : '已取消操作。' };
       }
       const postChk = spacesManager.validateScope({ spaceId, selectionRevision });
       if (!postChk.ok) return postChk;
@@ -3633,7 +3665,7 @@ ipcMain.handle('leader:resumeWriter', async (event, payload = {}) => {
   const { spaceId } = chk;
   const rt = spacesManager.getRuntime(spaceId);
   if (!rt || !rt.leader || typeof rt.leader.resumeWriterTask !== 'function') {
-    return { ok: false, error: 'RESUME_NOT_WIRED', detail: '续跑入口还没接上，已改的文件都还在，没有丢。' };
+    return { ok: false, error: 'RESUME_NOT_WIRED', detail: '暂时接不上这次任务，已改的文件都还在。' };
   }
   const resume = payload && payload.resume && typeof payload.resume === 'object' ? payload.resume : null;
   if (!resume) return { ok: false, error: 'RESUME_STATE_MISSING', detail: '没有找到上次的进度，不能接着做。' };
@@ -3650,7 +3682,8 @@ ipcMain.handle('leader:resumeWriter', async (event, payload = {}) => {
     }
     return res;
   } catch (err) {
-    return { ok: false, error: 'RESUME_FAILED', detail: `续跑没有成功：${err && err.message ? err.message : '未知原因'}。已改的文件还在。` };
+    console.warn('[resume]', err);
+    return { ok: false, error: 'RESUME_FAILED', detail: '没接着做，文件还在，可以再试一次。' };
   }
 });
 
@@ -3681,7 +3714,7 @@ ipcMain.handle('leader:undoRound', async (event, payload = {}) => {
     return {
       ok: false,
       error: 'UNDO_CONFLICT',
-      detail: `存在 ${preview.conflicts.length} 处并发编辑冲突，已中止撤销以保留用户修改。`,
+      detail: `有 ${preview.conflicts.length} 处改动和你的修改冲突，已为你保留现状。`,
       conflicts: preview.conflicts,
     };
   }
@@ -3789,7 +3822,7 @@ ipcMain.handle('chat', async (event, historyOrPayload, selectionArg = 'auto', re
 
   // 每群单占用槽：单聊也占群运行槽，防止与同群的群聊/派工并发，不同群可并行
   if (rt.single.activeRequest) {
-    return { ok: false, error: 'BUSY', detail: '当前单聊正在回复中，请稍候。', steps, requestId: rid };
+    return { ok: false, error: 'BUSY', detail: '还在回复，等这条说完再发。', steps, requestId: rid };
   }
   const controller = new AbortController();
   const acq = rt.groupChat.acquireExternalRun({
@@ -3850,7 +3883,7 @@ ipcMain.handle('chat', async (event, historyOrPayload, selectionArg = 'auto', re
       ? resolveChatProvider(selection)
       : null;
     if (retryReply) {
-      rawRoute = { provider: retryReply.provider, reason: '手动选择。', mode: 'chat' };
+      rawRoute = { provider: retryReply.provider, reason: '手动选择。', mode: retryReply.mode || 'chat' };
     } else if (manualExtraProv) {
       rawRoute = { provider: selection, reason: '手动选择。', mode: 'chat' };
     } else {
@@ -3869,7 +3902,10 @@ ipcMain.handle('chat', async (event, historyOrPayload, selectionArg = 'auto', re
     const explicitWebSearch = !retryReply && !isLegacyCall && historyOrPayload && typeof historyOrPayload.webSearch === 'boolean'
       ? historyOrPayload.webSearch
       : null;
-    if (explicitWebSearch === true) {
+    const socialTurn = isSocialTurn(lastUser);
+    if (route.mode === 'web' && socialTurn) {
+      route.mode = 'chat';
+    } else if (explicitWebSearch === true && route.mode !== 'mixed' && !socialTurn) {
       route = { ...route, mode: 'web' };
     }
 
@@ -3953,7 +3989,7 @@ ipcMain.handle('chat', async (event, historyOrPayload, selectionArg = 'auto', re
           ...(webToChat ? { ungrounded: true } : {}),
         });
         if (webToChat) {
-          emitScoped({ type: 'notice', provider: next.provider, reason: '本次未联网，改由 DeepSeek 普通回答。' });
+          emitScoped({ type: 'notice', provider: next.provider, reason: '这次没联网，换 DeepSeek 回答。' });
         }
         currentProvider = next.provider;
         mode = next.mode;
@@ -3974,7 +4010,7 @@ ipcMain.handle('chat', async (event, historyOrPayload, selectionArg = 'auto', re
 
     emitScoped({ type: 'selected', provider: currentProvider, reason: routeReason });
     if (route.webRequested) {
-      emitScoped({ type: 'notice', provider: currentProvider, reason: '本次未联网，无法核实实时信息。' });
+      emitScoped({ type: 'notice', provider: currentProvider, reason: '这次没联网，实时信息没法核实。' });
     }
 
     // GPT 的 CLI 模式不能调文件工具：普通模式下检测到本地文件意图就回退 DeepSeek
@@ -3994,7 +4030,7 @@ ipcMain.handle('chat', async (event, historyOrPayload, selectionArg = 'auto', re
           from: currentProvider,
           to: 'deepseek',
           error: 'TOOLS_UNSUPPORTED',
-          summary: 'GPT 的 CLI 模式无法调用文件工具，交由 DeepSeek 读取。',
+          summary: 'GPT 看不了文件，这次换 DeepSeek 来读。',
         });
         emitScoped({ type: 'fallback', from: currentProvider, to: 'deepseek', error: 'TOOLS_UNSUPPORTED' });
         currentProvider = 'deepseek';
@@ -4005,7 +4041,7 @@ ipcMain.handle('chat', async (event, historyOrPayload, selectionArg = 'auto', re
         return {
           ok: false,
           error: 'TOOLS_UNSUPPORTED',
-          detail: 'GPT 的 CLI 模式无法调用文件工具，且 DeepSeek 不可用，无法读取本地文件',
+          detail: 'GPT 看不了文件，去设置里的 AI 账户检查 DeepSeek。',
           steps,
           provider: currentProvider,
           reason: routeReason,
@@ -4104,11 +4140,13 @@ ipcMain.handle('chat', async (event, historyOrPayload, selectionArg = 'auto', re
       const prov = resolveChatProvider(currentProvider);
       const streamId = rid + ':' + streamSeq++;
       emitScoped({ type: 'stream-start', streamId, provider: currentProvider });
+      const thought = captureThought();
 
       const chatOptions = {
         mode,
         ...(isProjectChat ? { maxTokens: 4096 } : {}),
         onReasoning: text => {
+          thought.add(text);
           if (!event.sender.isDestroyed()) event.sender.send('agent-chunk', {
             spaceId: capturedSpaceId, sessionId: capturedSessionId, requestId: rid, streamId, text, reasoning: true,
           });
@@ -4116,6 +4154,7 @@ ipcMain.handle('chat', async (event, historyOrPayload, selectionArg = 'auto', re
         ...(incomingImages.length > 0 ? { images: incomingImages } : {}),
         signal: controller.signal,
         onDelta: (text) => {
+          thought.answer();
           if (!event.sender.isDestroyed()) {
             event.sender.send('agent-chunk', {
               spaceId: capturedSpaceId,
@@ -4226,7 +4265,7 @@ ipcMain.handle('chat', async (event, historyOrPayload, selectionArg = 'auto', re
             ...(webToChat ? { ungrounded: true } : {}),
           });
           if (webToChat) {
-            emitScoped({ type: 'notice', provider: next.provider, reason: '本次未联网，改由 DeepSeek 普通回答。' });
+            emitScoped({ type: 'notice', provider: next.provider, reason: '这次没联网，换 DeepSeek 回答。' });
           }
           if (next.provider === 'deepseek') {
             messages = rebuildForDeepSeek(baseMessages, toolResults);
@@ -4256,10 +4295,14 @@ ipcMain.handle('chat', async (event, historyOrPayload, selectionArg = 'auto', re
 
       if (dmCard && calls.length) {
         rollbackAppendedUser();
-        return { ok: false, error: 'DM_TOOLS_DISABLED', detail: '成员私聊只讨论需求，确认后由负责人派工。', requestId: rid };
+        return { ok: false, error: 'DM_TOOLS_DISABLED', detail: '改文件要让项目经理安排，去主群说就行。', requestId: rid };
       }
       if (calls.length === 0) {
         const text = res.message.content || '（模型没说话）';
+        const secrets = collectKnownSecrets();
+        const sources = sourcesForReply(res.meta?.sources, lastUser, text)
+          ?.map(({ title, url }) => ({ title: redactText(title || '', secrets), url: redactText(url, secrets) }));
+        const displayThought = thought.finish(reasoning => redactText(reasoning, secrets));
         if (isSessionStillCurrent()) {
           if (!retryReply && !dmCard && currentProvider === 'kimi') {
             const finalMsg = prov.replayAssistant
@@ -4279,20 +4322,23 @@ ipcMain.handle('chat', async (event, historyOrPayload, selectionArg = 'auto', re
               id: newUniqueId('smsg'),
               seq: ++rt.single.seq,
               role: 'assistant',
-              content: redactText(text, collectKnownSecrets()),
+              content: redactText(text, secrets),
               dmMemberId: threadKey,
               status: 'complete',
               origin: dataOrigin,
               provider: currentProvider,
               reason: routeReason,
               ...(fallback ? { fallback } : {}),
-              ...(res.meta && res.meta.sources ? { sources: res.meta.sources } : {}),
+              mode,
+              ...(sources ? { sources } : {}),
+              ...displayThought,
               requestId: rid,
               createdAt: Date.now(),
             };
             if (retryReply) {
               Object.assign(retryReply, {
-                content: reply.content, reason: reply.reason, sources: reply.sources, fallback: undefined,
+                content: reply.content, reason: reply.reason, sources: reply.sources, mode: reply.mode,
+                reasoning: reply.reasoning, thoughtMs: reply.thoughtMs, fallback: undefined,
               });
             } else {
               rt.single.messages.push(reply);
@@ -4310,7 +4356,8 @@ ipcMain.handle('chat', async (event, historyOrPayload, selectionArg = 'auto', re
           sessionId: capturedSessionId,
           ...(prep.notice ? { contextNotice: prep.notice } : {}),
           ...(fallback ? { fallback } : {}),
-          ...(res.meta && res.meta.sources ? { sources: res.meta.sources } : {}),
+          ...(sources ? { sources } : {}),
+          ...displayThought,
           requestId: rid,
           replyId: retryReply?.id || (!isLegacyCall ? rt.single.messages.at(-1)?.id : undefined),
         };
@@ -4822,13 +4869,13 @@ function initC2AndCrossLineModules() {
     if (!chk.ok) return chk;
     const meta = spacesManager.getSpaceMeta(chk.spaceId);
     if (!meta || meta.isCasual) {
-      return { ok: false, error: 'CASUAL_NOT_SUPPORTED', detail: '仅项目群内私聊成员支持「交给负责人」上报。' };
+      return { ok: false, error: 'CASUAL_NOT_SUPPORTED', detail: '在项目里私聊成员时，可以把消息交给项目经理。' };
     }
     const memberId = String((payload && payload.memberId) || '').trim().toLowerCase();
     const userWords = String((payload && payload.userWords) || '').trim().slice(0, 4000);
     const summary = String((payload && payload.summary) || userWords).trim().slice(0, 400);
     if (!memberId || !userWords) {
-      return { ok: false, error: 'INVALID_INPUT', detail: '缺少成员标识或用户原话。' };
+      return { ok: false, error: 'INVALID_INPUT', detail: '选一位成员，写一句要转给项目经理的话。' };
     }
     const rt = spacesManager.getRuntime(chk.spaceId);
     // 若 A1 已在 leader 实现 handleMemberEscalation，则先自动补交该项目历史积压，再直走真实裁决逻辑
@@ -4879,7 +4926,7 @@ function initC2AndCrossLineModules() {
       leaderProviderId: entry.leaderProviderId,
       userWords,
       summary,
-      message: '负责人还没接上，这条先记下了',
+      message: '这条已记下，项目经理暂时还没收到',
       recordedAt,
     };
     if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
@@ -4990,7 +5037,7 @@ function initC2AndCrossLineModules() {
           card = {
             kind: 'plan',
             actionId: draft.planId || null,
-            title: `计划 R${draft.revision || 1} 等你批准`,
+            title: `计划等你确认`,
             meta: `${draft.plan.tasks.length} 个任务 · 点开查看详情`,
             approveLabel: '打开看看',
           };
@@ -5143,6 +5190,7 @@ function initC2AndCrossLineModules() {
         next.budgetWarnAt80 !== prev.budgetWarnAt80
       ) {
         pushBudgetLimitsToAllLeaders();
+        broadcastQuotaUpdate(quotaService.getPublicSnapshot());
       }
       runtimeEventAdapter.pushHudRefresh();
     },
@@ -5190,7 +5238,8 @@ function initC2AndCrossLineModules() {
       }
       return { ok: true, bySpace };
     } catch (err) {
-      return { ok: false, error: 'RESTART_RECOVERY_SCAN_FAILED', detail: err && err.message ? err.message : String(err), bySpace: {} };
+      console.warn('[restart-recovery]', err);
+      return { ok: false, error: 'RESTART_RECOVERY_SCAN_FAILED', detail: '没找到上次的进度，重新打开项目试试。', bySpace: {} };
     }
   }
 

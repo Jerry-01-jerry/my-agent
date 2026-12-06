@@ -3,11 +3,11 @@
  */
 
 :root {
-  /* 深色主题交互层级（悬停背景浅一层约 6%，按下再深一层） */
-  --ma-hover-bg: rgba(255, 255, 255, 0.06);
-  --ma-hover-bg-filled: rgba(255, 255, 255, 0.12);
-  --ma-active-bg: rgba(255, 255, 255, 0.11);
-  --ma-active-bg-filled: rgba(255, 255, 255, 0.18);
+  /* 共用两套配色的悬停与按压层级 */
+  --ma-hover-bg: var(--theme-hover);
+  --ma-hover-bg-filled: var(--theme-pressed);
+  --ma-active-bg: var(--theme-pressed);
+  --ma-active-bg-filled: var(--theme-line-strong);
   --ma-active-scale: 0.97;
 
   /* 节拍：悬停进 100ms / 出 150ms，松手 120ms 弹回，弹层/计划卡入场 150ms */
@@ -19,44 +19,18 @@
   --ma-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --ma-ease-spring: cubic-bezier(0.2, 0.9, 0.3, 1);
 
-  /* 键盘 Tab 聚焦圈（macOS 系统蓝） */
-  --ma-focus-ring: rgba(96, 165, 250, 0.88);
-  --ma-focus-halo: rgba(96, 165, 250, 0.28);
+  /* 键盘 Tab 聚焦圈 */
+  --ma-focus-ring: var(--theme-focus);
+  --ma-focus-halo: var(--theme-pressed);
 
   /* 禁用透明度 */
   --ma-disabled-opacity: 0.42;
 
   /* 图标悬停提示（0.5s 延迟弹出） */
-  --ma-tip-bg: rgba(24, 24, 29, 0.96);
-  --ma-tip-fg: rgba(255, 255, 255, 0.92);
-  --ma-tip-border: rgba(255, 255, 255, 0.14);
-  --ma-tip-shadow: 0 8px 24px rgba(0, 0, 0, 0.48);
-}
-
-/* 浅色主题交互层级（如 3D 办公室浅色侧栏，或显式 data-theme="light" / 跟随系统浅色） */
-:root[data-theme="light"],
-[data-theme="light"] {
-  --ma-hover-bg: rgba(0, 0, 0, 0.058);
-  --ma-hover-bg-filled: rgba(0, 0, 0, 0.09);
-  --ma-active-bg: rgba(0, 0, 0, 0.105);
-  --ma-active-bg-filled: rgba(0, 0, 0, 0.15);
-  --ma-focus-ring: rgba(10, 132, 255, 0.88);
-  --ma-focus-halo: rgba(10, 132, 255, 0.22);
-  --ma-tip-bg: rgba(30, 32, 38, 0.94);
-  --ma-tip-fg: #ffffff;
-  --ma-tip-border: rgba(255, 255, 255, 0.12);
-  --ma-tip-shadow: 0 8px 22px rgba(20, 24, 34, 0.18);
-}
-
-@media (prefers-color-scheme: light) {
-  :root[data-theme="auto"] {
-    --ma-hover-bg: rgba(0, 0, 0, 0.058);
-    --ma-hover-bg-filled: rgba(0, 0, 0, 0.09);
-    --ma-active-bg: rgba(0, 0, 0, 0.105);
-    --ma-active-bg-filled: rgba(0, 0, 0, 0.15);
-    --ma-focus-ring: rgba(10, 132, 255, 0.88);
-    --ma-focus-halo: rgba(10, 132, 255, 0.22);
-  }
+  --ma-tip-bg: var(--theme-panel);
+  --ma-tip-fg: var(--theme-text);
+  --ma-tip-border: var(--theme-line-strong);
+  --ma-tip-shadow: 0 8px 24px var(--theme-shadow);
 }
 
 /* ── ③ 光标：按钮和列表保持 Mac 原生箭头，只有网页链接用小手 ────────── */
@@ -337,15 +311,17 @@ input:not([type="hidden"]):focus-visible,
   box-shadow: 0 0 0 4px var(--ma-focus-halo);
 }
 
-/* 文本区/内嵌搜索框聚焦态保持克制，不因首屏自动聚焦出现刺眼蓝框 */
+/* 输入框聚焦时强调外层轮廓，保留圆角。 */
 body #composer textarea#box:focus-visible,
+.v32-rt-comp-box .v32-rt-input:focus-visible,
 .srch input:focus-visible {
   outline: none !important;
   box-shadow: none;
 }
 body #composer:has(textarea#box:focus-visible),
+.v32-rt-comp-box:has(.v32-rt-input:focus-visible),
 .srch:has(input:focus-visible) {
-  border-color: rgba(255, 255, 255, 0.22);
+  border-color: var(--theme-focus);
 }
 
 /* ── ⑤ 禁用状态变淡、无悬停与按下效果 ────────────────────────────────── */

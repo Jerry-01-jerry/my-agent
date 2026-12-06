@@ -166,7 +166,7 @@
     $('ask').textContent = typeof payload.prompt === 'string' ? payload.prompt : '';
     $('ask').hidden = !$('ask').textContent;
     $('btitle').textContent = `${deliveryMeta.projectName} ${deliveryMeta.roundLabel}`;
-    $('bsub').textContent = `${deliveryMeta.title} 整轮交付`;
+    $('bsub').textContent = `${deliveryMeta.title} 交付完成`;
     $('fg-files').textContent = `${deliveryMeta.filesCount} 个文件`;
     $('fg-cost').textContent = deliveryMeta.costText;
     $('fg-time').textContent = `${deliveryMeta.durationMinutes} 分钟`;
@@ -799,7 +799,7 @@
     target = { x: r.left, y: r.top, s: r.width / W };
   }
 
-  const NAMES = ['拆分', '编写', '复核', '测试'];
+  const NAMES = ['拆分', '编写', '评审', '测试'];
   const busy = (c, t) => A.some((a) => a.c === c && a.k !== 'at' && t >= a.t0 - 60 && t <= a.t1 + (a.k === 'check' ? 320 : a.k === 'flag' ? a.until - a.t0 : 220));
   function setTxt(elem, txt, cls) {
     if (elem._t !== txt) { elem.textContent = txt; elem._t = txt; }

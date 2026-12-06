@@ -1,0 +1,166 @@
+.v32-markdown {
+  font-size: var(--theme-chat-size);
+  line-height: var(--theme-chat-leading);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.v32-bt-hide {
+  display: none;
+}
+.v32-msg-h {
+  font-size: inherit;
+  font-weight: 600;
+  color: var(--theme-text);
+}
+.v32-li-mark {
+  color: var(--v32-t2, var(--mut));
+}
+.v32-md-pre {
+  margin: 10px 0;
+  background: var(--theme-hover);
+  border: 0.5px solid var(--v32-line, var(--line));
+  border-radius: 10px;
+  overflow: hidden;
+}
+.v32-md-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 12px;
+  border-bottom: 0.5px solid var(--v32-line, var(--line));
+  font-family: var(--v32-mono, var(--mono));
+  font-size: var(--theme-small);
+  color: var(--v32-t3, var(--dim));
+}
+.v32-md-code-copy {
+  border: 0;
+  background: var(--theme-hover);
+  color: var(--v32-t2, var(--mut));
+  font-size: var(--theme-small);
+  padding: 2px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.v32-md-code-copy:hover {
+  background: var(--theme-pressed);
+  color: var(--v32-t1, var(--fg));
+}
+.v32-md-pre code {
+  display: block;
+  padding: 11px 14px;
+  border: 0;
+  background: transparent;
+  overflow-x: auto;
+  font-size: var(--theme-small);
+  line-height: 1.6;
+  white-space: pre;
+  word-break: normal;
+}
+.v32-md-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 10px 0;
+  font-size: 13px;
+}
+.v32-md-table th,
+.v32-md-table td {
+  border: 0.5px solid var(--v32-line2, var(--line));
+  padding: 6px 10px;
+  text-align: left;
+}
+.v32-md-table th {
+  background: var(--theme-hover);
+  font-weight: 600;
+}
+.v32-reply-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 0.14s ease, visibility 0.14s ease;
+}
+.v32-reply-actions-host:hover > .v32-reply-actions,
+.v32-reply-actions-host:focus-visible > .v32-reply-actions,
+.v32-reply-actions:has(:focus-visible),
+.v32-rt-bubble:focus-visible .v32-reply-actions {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+.v32-reply-act-btn {
+  border: 0;
+  background: transparent;
+  color: var(--v32-t3, var(--dim));
+  font-size: var(--theme-small);
+  padding: 3px 7px;
+  border-radius: 6px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.v32-reply-act-btn:hover {
+  background: var(--theme-hover);
+  color: var(--v32-t1, var(--fg));
+}
+
+.v32-typing-dots { display: inline-flex; align-items: center; gap: 4px; padding: 4px 0; }
+.v32-typing-dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--v32-t2, var(--mut)); animation: v32DotBounce 1.1s infinite ease-in-out; }
+.v32-typing-dots i:nth-child(2) { animation-delay: 0.16s; }
+.v32-typing-dots i:nth-child(3) { animation-delay: 0.32s; }
+@keyframes v32DotBounce { 0%, 80%, 100% { opacity: 0.35; transform: translateY(0); } 40% { opacity: 1; transform: translateY(-3px); } }
+.v32-think-box { margin: 4px 0 6px; font-size: var(--theme-small); color: var(--v32-t3, var(--dim)); }
+.v32-think-box summary { cursor: pointer; user-select: none; color: var(--v32-t2, var(--mut)); }
+.v32-think-body { margin-top: 4px; padding-left: 10px; border-left: 2px solid var(--v32-line2, var(--line)); white-space: pre-wrap; line-height: 1.55; }
+
+.v32-chat-waiting {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--v32-t2, var(--mut));
+  font-size: var(--theme-small);
+}
+.v32-think-body { max-height: 160px; overflow: auto; }
+
+.v32-markdown a, .v32-message-sources a {
+  color: var(--v32-t1, var(--fg));
+  text-underline-offset: 2px;
+}
+.v32-think-box summary, .v32-message-sources summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  list-style: none;
+}
+.v32-think-box summary::-webkit-details-marker,
+.v32-message-sources summary::-webkit-details-marker {
+  display: none;
+}
+.v32-think-box summary::after, .v32-message-sources summary::after {
+  content: "›";
+  font-size: 1.15em;
+  line-height: 1;
+}
+.v32-think-box[open] summary::after, .v32-message-sources[open] summary::after {
+  transform: rotate(90deg);
+}
+.v32-message-sources {
+  margin-top: 8px;
+  color: var(--v32-t2, var(--mut));
+  font-size: var(--theme-small);
+}
+.v32-message-sources summary {
+  padding: 0 8px;
+  border: 1px solid var(--v32-line2, var(--line));
+  border-radius: 8px;
+}
+.v32-message-sources ul {
+  margin: 4px 0 0;
+  padding: 0 8px;
+  list-style: none;
+  overflow-wrap: anywhere;
+}

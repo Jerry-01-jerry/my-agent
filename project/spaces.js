@@ -129,7 +129,7 @@ function sanitizeSourcesForDisk(sources, secrets) {
     if (!s || typeof s.url !== 'string') continue;
     out.push({
       title: redactText(String(s.title || s.url), secrets).slice(0, 200),
-      url: redactText(String(s.url), secrets).slice(0, 500),
+      url: redactText(s.url, secrets),
     });
   }
   return out.length ? out : undefined;
@@ -146,6 +146,13 @@ function copyMessageAttachments(out, message, secrets) {
       name: redactText(String(item.name || ''), secrets),
     }));
   }
+}
+
+function copyChatDisplay(out, message, secrets) {
+  const sources = sanitizeSourcesForDisk(message.sources, secrets);
+  if (sources) out.sources = sources;
+  if (typeof message.reasoning === 'string' && message.reasoning) out.reasoning = redactText(message.reasoning, secrets);
+  if (Number.isFinite(message.thoughtMs) && message.thoughtMs >= 0) out.thoughtMs = message.thoughtMs;
 }
 
 function sanitizeSingleMsgForDisk(m, secrets) {
@@ -172,8 +179,8 @@ function sanitizeSingleMsgForDisk(m, secrets) {
       error: String(m.fallback.error || ''),
     };
   }
-  const srcs = sanitizeSourcesForDisk(m.sources, secrets);
-  if (srcs) out.sources = srcs;
+  copyChatDisplay(out, m, secrets);
+  if (m.mode === 'web') out.mode = m.mode;
   if (typeof m.createdAt === 'number') out.createdAt = m.createdAt;
   return out;
 }
@@ -194,8 +201,7 @@ function sanitizeGroupMsgForDisk(m, secrets) {
   if (typeof m.errorCode === 'string' && m.errorCode) out.errorCode = m.errorCode;
   if (typeof m.errorStatus === 'number' && m.errorStatus > 0) out.errorStatus = m.errorStatus;
   if (typeof m.errorDetail === 'string' && m.errorDetail) out.errorDetail = redactText(m.errorDetail, secrets).slice(0, 200);
-  const srcs = sanitizeSourcesForDisk(m.sources, secrets);
-  if (srcs) out.sources = srcs;
+  copyChatDisplay(out, m, secrets);
   if (m.planId !== undefined) out.planId = String(m.planId);
   if (m.taskId !== undefined) out.taskId = String(m.taskId);
   if (m.attempt !== undefined) out.attempt = Number(m.attempt);
@@ -211,6 +217,7 @@ function sanitizeLeaderLogForDisk(e, secrets) {
     text: redactText(typeof e.text === 'string' ? e.text : '', secrets),
   };
   copyMessageAttachments(out, e, secrets);
+  copyChatDisplay(out, e, secrets);
   if (e.chatView === 'leader' || e.chatView === 'main') out.chatView = e.chatView;
   if (typeof e.displayText === 'string') out.displayText = redactText(e.displayText, secrets);
   if (e.kind === 'user' && e.planAction === true) out.planAction = true;
@@ -732,7 +739,7 @@ function createSpacesManager(deps = {}) {
           curStat.dev !== meta.binding.dev
         ) {
           meta.bindingStatus = 'dev_changed';
-          meta.bindingWarning = '项目目录所在卷设备号变化（路径与 inode 未变），请确认目录无误后继续。';
+          meta.bindingWarning = '项目文件夹好像换过磁盘，确认后就能继续。';
           return;
         }
       } catch (_) {}
@@ -883,7 +890,7 @@ function createSpacesManager(deps = {}) {
       return { ok: false, error: 'STALE_CONTEXT', detail: '当前项目群已切换，旧窗口操作已作废。' };
     }
     if (scope.selectionRevision !== undefined && scope.selectionRevision !== selectionRevision) {
-      return { ok: false, error: 'STALE_CONTEXT', detail: '项目群选择版本已过期，已拒绝旧操作。' };
+      return { ok: false, error: 'STALE_CONTEXT', detail: '项目已切换，从左栏重新打开试试。' };
     }
     if (channel && typeof scope.sessionId === 'string' && scope.sessionId) {
       const rt = getRuntime(reqSpaceId);
@@ -1284,7 +1291,7 @@ function createSpacesManager(deps = {}) {
         return {
           ok: false,
           error: 'NESTED_PROJECT_DIR',
-          detail: `恢复失败：该项目群目录与未归档群「${nested.name}」的目录互为祖先或后代，禁止嵌套绑定。`,
+          detail: `这个文件夹和「${nested.name}」有重叠，换个文件夹试试。`,
         };
       }
     }
@@ -1315,14 +1322,14 @@ function createSpacesManager(deps = {}) {
     }
     const meta = spacesMeta.get(spaceId);
     if (meta.archived) {
-      return { ok: false, error: 'SPACE_ARCHIVED', detail: '已归档项目群不可修改负责人设置。' };
+      return { ok: false, error: 'SPACE_ARCHIVED', detail: '先恢复项目，再换项目经理。' };
     }
     if (typeof providerId !== 'string' || !isValidLeaderProvider(providerId)) {
-      return { ok: false, error: 'INVALID_LEADER_PROVIDER', detail: `不支持的负责人模型：${providerId}` };
+      return { ok: false, error: 'INVALID_LEADER_PROVIDER', detail: `这家 AI 暂时不能当项目经理，换一家试试。` };
     }
     const curBinding = normalizeLeaderBinding(meta.leaderBinding);
     if (expectedRevision !== undefined && expectedRevision !== curBinding.settingsRevision) {
-      return { ok: false, error: 'STALE_REVISION', detail: '群负责人设置版本已变更，请刷新后重试。' };
+      return { ok: false, error: 'STALE_REVISION', detail: '项目经理设置刚改过，重新打开项目再选。' };
     }
 
     const rt = getRuntime(spaceId);
@@ -1490,7 +1497,7 @@ function createSpacesManager(deps = {}) {
     if (channel === 'leader' && rt.leader) {
       const ls = rt.leader.getState();
       if (ls.activeDraft || ls.activePlanRun || (ls.project && (ls.project.activeDraft || ls.project.activeRun))) {
-        return { ok: false, error: 'BUSY', detail: '负责人当前有正在起草或执行的任务，请停止后再清空上下文。' };
+        return { ok: false, error: 'BUSY', detail: '项目经理还在忙，停下后可以清空对话。' };
       }
     }
 

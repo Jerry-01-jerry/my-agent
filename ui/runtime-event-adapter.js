@@ -270,7 +270,7 @@ function createRuntimeEventAdapter(deps = {}) {
             bubble: summarizeBubbleText(c4) || '计划好了，等你批准',
           });
         }
-        emitHudToast(c4Cards ? c4Cards.labelOf(leaderId) : '项目经理', `计划 R${draft.revision || 1} 已出（${tasks.length} 个任务）`, '待你批准');
+        emitHudToast(c4Cards ? c4Cards.labelOf(leaderId) : '项目经理', `计划写好了，共 ${tasks.length} 个任务`, '待你批准');
       }
       syncOfficeHud();
       pushHudRefresh();
@@ -448,7 +448,7 @@ function createRuntimeEventAdapter(deps = {}) {
             memberId: testerId,
             status: 'testing',
             taskText: '跑测试中',
-            bubble: '正在运行程序测试…',
+            bubble: '正在跑测试…',
           });
         }
 
@@ -463,7 +463,7 @@ function createRuntimeEventAdapter(deps = {}) {
               actorId,
               role: '测试工程师',
               passed: Boolean(tr.passed),
-              summary: tr.passed ? '' : `退出码 ${tr.exitCode}`,
+              summary: tr.passed ? '' : `有测试没通过`,
             });
             if (office) {
               office.applyMemberEvent({
@@ -563,7 +563,7 @@ function createRuntimeEventAdapter(deps = {}) {
               });
             }
           }
-          emitHudToast('项目经理', pa.detail ? String(pa.detail).slice(0, 36) : '有待确认操作，等你确认', '待确认');
+          emitHudToast('项目经理', pa.detail ? String(pa.detail).slice(0, 36) : '有一项操作等你确认', '待确认');
         }
       }
 
@@ -581,7 +581,7 @@ function createRuntimeEventAdapter(deps = {}) {
           if (office) {
             office.applyMemberEvent({ memberId: leaderId, status: 'idle', taskText: '空闲', bubble: '' });
           }
-          emitHudToast('项目经理', run.status === 'completed' ? '本轮项目任务已完成' : '本轮项目运行已结束', run.status === 'completed' ? '完成' : '已结束');
+          emitHudToast('项目经理', run.status === 'completed' ? '这轮做完了' : '本轮项目运行已结束', run.status === 'completed' ? '完成' : '已结束');
         }
       }
 
@@ -604,7 +604,7 @@ function createRuntimeEventAdapter(deps = {}) {
         office.applyMemberEvent({ memberId: 'leader', status: 'idle', taskText: '空闲', bubble: '' });
       }
       if (markOnce(`run-end:${spaceId}:${ev.runId || ev.planId || 'none'}:${ev.status || ''}`)) {
-        emitHudToast('项目经理', ev.status === 'completed' ? '计划已执行完成' : '计划已结束', ev.status === 'completed' ? '完成' : '已结束');
+        emitHudToast('项目经理', ev.status === 'completed' ? '计划做完了' : '计划已结束', ev.status === 'completed' ? '完成' : '已结束');
       }
       syncOfficeHud();
       pushHudRefresh();

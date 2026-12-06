@@ -411,6 +411,8 @@ const tests = [
             clearTimeout,
             console,
           };
+          const sharedMessageSrc = fs.readFileSync(path.join(__dirname, '..', 'ui', 'chat-message.js'), 'utf8');
+          vm.runInNewContext(sharedMessageSrc, sandbox, { filename: 'ui/chat-message.js' });
           const rendererSrc = fs.readFileSync(path.join(__dirname, '..', 'apps', 'chat', 'renderer.js'), 'utf8');
           vm.runInNewContext(rendererSrc, sandbox, { filename: 'apps/chat/renderer.js' });
 

@@ -345,10 +345,13 @@ async function runR9DelTests(test) {
     const mainSource = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
     const leaderSource = fs.readFileSync(path.join(root, 'leader.html'), 'utf8');
 
-    assert.match(runSource, /需老板审批的[^\n']*删除\/移动文件/);
+    // X26 文案（Muse 12-06 19:35）：确认卡首句改人话，仍必须写明删除/移动文件。
+    assert.match(runSource, /合并前还要你确认[^\n']*删除\/移动文件/);
     assert.match(runSource, /拒绝发布含[^\n']*删除\/移动文件/);
-    assert.match(mainSource, /确认批准候选发布（含[^\n']*删除\/移动文件）/);
-    assert.match(leaderSource, /candidate_gate_approval:\s*'[^\n']*删除\/移动文件/);
+    // X26 文案：标题说合并，具体风险由弹窗正文展示。
+    assert.match(mainSource, /确认合并改动/);
+    // X26：旧窗口 leader.html 标题与 main.js 一致，删除/移动风险由弹窗正文（run.js 首句）展示。
+    assert.match(leaderSource, /candidate_gate_approval:\s*'确认合并改动'/);
   });
 
   await test('R9DEL-4 只新增与修改普通文件、无删除 → 仍为 pass（不误伤），不触发 CANDIDATE_DELETES_FILES', async () => {

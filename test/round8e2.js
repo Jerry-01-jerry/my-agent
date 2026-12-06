@@ -320,7 +320,8 @@ async function runRound8e2Tests(test) {
     assert.strictEqual(html.includes('不可装新包'), false, '确认卡严禁硬编码「不可装新包」（装包开启时与事实矛盾）');
     assert.ok(html.includes('writerPackageInstallNotice'), '确认卡必须读取 writerPackageInstallNotice');
     assert.ok(html.includes('writerPackageInstallReason'), '确认卡必须读取 writerPackageInstallReason（退回断网原因可见）');
-    assert.ok(html.includes('写手装包：已退回命令行断网'), '退回断网时确认卡必须有明确文案');
+    // X26 文案：网络降级时说明工程师不能联网装依赖。
+    assert.ok(html.includes('工程师暂时不能联网装依赖'), '退回断网时确认卡必须有明确文案');
   });
 }
 

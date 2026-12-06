@@ -37,9 +37,9 @@ module.exports = async function runRound9k(test) {
     assert.doesNotMatch(failure.technicalDetail, /secret123/);
     assert.equal(formatCodexServiceError('AUTH', 'not logged in'), null);
   });
-  await test('R9K-4 无复核员确认框列出豆包及配置项', () => {
-    const modal = source('main.js').split("title: '独立复核不可用'")[1].split('if (!confirmed)')[0];
-    assert.ok(modal.includes('豆包') && modal.includes('DOUBAO_API_KEY'));
+  await test('R9K-4 X26 文案：无评审专家时说明应去哪儿添加 AI', () => {
+    const modal = source('main.js').split("title: '缺少评审专家'")[1].split('if (!confirmed)')[0];
+    assert.ok(modal.includes('设置里的 AI 账户') && modal.includes('会等评审'));
   });
   await test('R9K-5 PROJECT.md 仅在装包退回时记录原因', () => {
     const { renderProjectMdManagedSection } = require('../project/run');

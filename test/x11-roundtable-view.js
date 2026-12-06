@@ -24,17 +24,18 @@ function runTests() {
     assert(shellCss.includes('.v32-rt-pane.active'));
   });
 
-  test('圆桌页包含空态文案、议题头、四阶段气泡与 6 行折叠', () => {
+  test('圆桌页包含空态文案、议题头和四阶段气泡，完整显示正文', () => {
     assert(shellJs.includes('遇到拿不准的事，几家 AI 在这商量。'));
     assert(shellJs.includes("blind_draft: '盲提方案'"));
     assert(shellJs.includes("cross_critique: '交叉质疑'"));
     assert(shellJs.includes("leader_decide: '项目经理拍板'"));
     assert(shellJs.includes("reproduce: '独立验证'"));
-    assert(shellJs.includes('forceFold: true'));
+    assert(shellJs.includes("formatMessageBody(body, ent.text || '', { ...ent, toggleHost: content })"));
+    assert(!shellJs.includes('forceFold'));
   });
 
   test('圆桌输入框先保留用户原话，再走独立圆桌 IPC', () => {
-    assert(shellJs.includes("entries: [{ speakerId: 'user', text: q }]"));
+    assert(shellJs.includes("session.entries.push({ speakerId: 'user', text: q })"));
     assert(shellJs.includes('window.api.roundtableSend({ scope: { spaceId, selectionRevision }, text: q, roundtableId })'));
     assert(!shellJs.includes("sourceView: 'roundtable'"));
     assert(shellJs.includes('handleRoundtableEvent(ev)'));
@@ -53,9 +54,12 @@ function runTests() {
       ],
       leader: { id: 'deepseek', family: 'deepseek' },
       rounds: 1,
-      ask: async (peer, stage) => {
+      ask: async (peer, stage, _data, progress) => {
         if (stage === 'reproduce') return JSON.stringify({ answer: '按模块拆', reason: '独立推导一致' });
-        return `${peer.id} 在 ${stage} 的独立意见`;
+        progress.onReasoning('对比两种拆法的耦合程度。');
+        const text = `${peer.id} 在 ${stage} 的独立意见\n` + '完整保留的依据。'.repeat(60) + '结束。';
+        progress.onDelta(text);
+        return text;
       },
       decide: async () => ({
         conclusion: '采用按模块拆',
@@ -71,6 +75,9 @@ function runTests() {
     assert(types.includes('roundtable:start'));
     assert(types.includes('roundtable:phase'));
     assert(types.includes('roundtable:speak'));
+    const speech = events.find(event => event.type === 'roundtable:speak');
+    assert(speech.text.length > 240 && speech.text.endsWith('结束。'));
+    assert(events.some(event => event.type === 'roundtable:delta' && event.messageId === speech.messageId && event.reasoning));
     assert(types.includes('roundtable:end'));
   });
 

@@ -376,10 +376,6 @@ async function runElectronChecks() {
       window.__scrollChatToBottom(log, false);
       const afterIncomingTop = log.scrollTop;
 
-      // 点第一条折叠消息「展开全部」后仍可滚动
-      const foldBtn = log.querySelector('.v32-fold-toggle');
-      if (foldBtn) foldBtn.click();
-
       // 滚回顶部测试弹性滚动（触顶上拉 deltaY < 0 产生正向位移）
       log.scrollTop = 0;
       log.dispatchEvent(new Event('scroll'));

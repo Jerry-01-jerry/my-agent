@@ -985,6 +985,8 @@ async function main() {
     );
     const extraSrc = webRes.meta.sources.find((s) => s.url === 'https://extra.example.org/a');
     assert.ok(extraSrc && extraSrc.title === '独立来源', '裸链接应能复用 web_search 中的标题');
+    assert.deepEqual(openai.extractSources([{ results: [{ url: 'https://extra.example.org/a' }] }], '我在，怎么了？'), [],
+      '模型未引用的搜索结果不应进入来源列表');
     assert.strictEqual(
       webRes.meta.sources.filter((s) => s.url === 'https://news.example.com/item/1').length,
       1,

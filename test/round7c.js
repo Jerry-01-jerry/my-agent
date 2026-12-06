@@ -856,7 +856,8 @@ async function runRound7cTests(test) {
       assert.strictEqual(d.draft.reviewerStatus.available, false, '仅 Copilot 就绪（GPT 写手调用前跳过）必须实算为不可用');
       assert.strictEqual(d.draft.reviewerStatus.activeReviewer, null);
       assert.strictEqual(d.draft.reviewerStatus.conditionalOnly, false);
-      assert.ok(d.draft.reviewerNotice.includes('独立复核不可用'), '徽标文案必须明示不可用');
+      // X26 文案：说明为何缺少可用的评审专家。
+      assert.ok(d.draft.reviewerNotice.includes('缺少评审专家'), '徽标文案必须明示不可用');
       assert.ok(d.draft.reviewerNotice.includes('Copilot'), '应说明 Copilot 未纳入的原因');
     } finally {
       if (savedDs !== undefined) process.env.DEEPSEEK_API_KEY = savedDs;

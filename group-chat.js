@@ -3,6 +3,7 @@
 // 导出纯函数（便于单测）以及依赖注入的状态机工厂 createGroupChat()。
 const crypto = require('crypto');
 const { ErrorCode, sanitizeErrorDetail } = require('./providers/chat-completions');
+const { sourcesForReply, captureThought } = require('./providers/chat-display');
 
 function newGlobalId(prefix) {
   return `${prefix}-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
@@ -727,7 +728,7 @@ function buildGroupMessages(opts) {
   return buildGroupMessagesWithMeta(opts).messages;
 }
 
-// 只暴露正文、引用及业务字段，绝不把私有回灌/推理字段漏给渲染层。
+// 展示思考来自流式事件。厂商的私有回灌字段始终留在主进程。
 function toPublicMessage(msg) {
   const out = {
     id: msg.id,
@@ -744,6 +745,10 @@ function toPublicMessage(msg) {
   if (typeof msg.errorStatus === 'number' && msg.errorStatus > 0) out.errorStatus = msg.errorStatus;
   if (typeof msg.errorDetail === 'string' && msg.errorDetail) out.errorDetail = msg.errorDetail;
   if (msg.sources) out.sources = msg.sources.map((s) => ({ title: s.title, url: s.url }));
+  if (msg.reasoning) {
+    out.reasoning = msg.reasoning;
+    out.thoughtMs = msg.thoughtMs;
+  }
   if (msg.planId !== undefined) out.planId = msg.planId;
   if (msg.taskId !== undefined) out.taskId = msg.taskId;
   if (msg.attempt !== undefined) out.attempt = msg.attempt;
@@ -756,6 +761,7 @@ function createGroupChat(deps = {}) {
   const getProviderStatus = deps.getProviderStatus;
   const availabilityOf = deps.availabilityOf;
   const quotaService = deps.quotaService || null;
+  const routeMentions = deps.routeMentions !== false;
   const contextManager = deps.contextManager || null;
   const allowDeepSeekSummary = typeof deps.allowDeepSeekSummary === 'function' ? deps.allowDeepSeekSummary : () => true;
   const spaceId = typeof deps.spaceId === 'string' && deps.spaceId ? deps.spaceId : 'casual';
@@ -1141,7 +1147,7 @@ function createGroupChat(deps = {}) {
     });
     if (run.retryReply) {
       run.retryOriginal = { ...msg };
-      Object.assign(msg, { runId: run.runId, text: '', status: 'streaming', sources: undefined });
+      Object.assign(msg, { runId: run.runId, text: '', status: 'streaming', sources: undefined, reasoning: undefined, thoughtMs: undefined });
     }
     if (!run.parallel) {
       run.currentProviderId = providerId;
@@ -1176,6 +1182,7 @@ function createGroupChat(deps = {}) {
   // 单成员调用与结算：取消/失败只回收自己这条消息，不影响同轮其他人。
   async function callMember(run, turn) {
     const { providerId, prov, probeTicket, msg, modelMessages } = turn;
+    const thought = captureThought();
 
     // 普通群聊使用 mode: 'chat'，省略 tools；Kimi 启用 60s 滑窗本地限额。
     const chatOptions = {
@@ -1184,6 +1191,7 @@ function createGroupChat(deps = {}) {
       ...(run.images?.length ? { images: run.images } : {}),
       onReasoning: delta => {
         if (delta && isRunActive(run) && msg.status === 'streaming') {
+          thought.add(delta);
           emit({ type: 'chunk', runId: run.runId, messageId: msg.id, authorId: providerId, text: delta, reasoning: true });
         }
       },
@@ -1192,6 +1200,7 @@ function createGroupChat(deps = {}) {
         if (!delta || !isRunActive(run) || msg.status !== 'streaming') {
           return;
         }
+        thought.answer();
         msg.text += delta;
         emit({
           type: 'chunk',
@@ -1276,9 +1285,8 @@ function createGroupChat(deps = {}) {
         : '（模型没说话）';
     msg.text = finalText;
     msg.status = 'complete';
-    if (res.meta && Array.isArray(res.meta.sources) && res.meta.sources.length > 0) {
-      msg.sources = res.meta.sources.map((s) => ({ title: s.title, url: s.url }));
-    }
+    msg.sources = sourcesForReply(res.meta?.sources, run.originalTopic?.text || lastTopic, finalText);
+    Object.assign(msg, thought.finish(deps.redactThought));
 
     // Kimi 私有回灌：仅保存在主进程私有映射，供后续调用 Kimi 使用
     if (providerId === 'kimi' && typeof prov.replayAssistant === 'function') {
@@ -1414,7 +1422,8 @@ function createGroupChat(deps = {}) {
     }
 
     // 同步先查 @ 语法：未知 @ 立即拒绝，避免占槽或触发全员花费
-    const parsed = parseMentions(retryReply ? '' : text, { order: providerOrder, labels });
+    const routingText = routeMentions && !retryReply ? text : '';
+    const parsed = parseMentions(routingText, { order: providerOrder, labels });
     if (parsed.unknownMentions.length > 0) {
       const names = parsed.unknownMentions.map((n) => '@' + n).join('、');
       const validHint = providerOrder.map((id) => '@' + labelOf(id, labels)).join(' / ');
@@ -1460,7 +1469,7 @@ function createGroupChat(deps = {}) {
       }
 
       const resolved = retryReply ? { ok: true, queue: selectedOrdered } : resolveRoundTargets({
-        text,
+        text: routingText,
         selectedIds: selectedOrdered,
         readyIds,
         order: providerOrder,

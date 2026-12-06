@@ -109,7 +109,8 @@ async function runRound7eTests(test) {
     // 2) 静态核对：确认卡兜底文案不列 AutoClaw；.env.example 注明暂不使用；主进程默认面板为停用态
     const leaderHtml = fs.readFileSync(path.join(__dirname, '..', 'leader.html'), 'utf8');
     assert.strictEqual(leaderHtml.includes('Kiro → AutoClaw'), false, '确认卡兜底复核链不得列 AutoClaw');
-    assert.ok(leaderHtml.includes('独立复核：Kimi → Qoder → 豆包 → DeepSeek Pro → CodeBuddy → 智谱 → Kiro → Copilot'));
+    // X26 文案：保留原先断言的状态和用户操作。
+    assert.ok(leaderHtml.includes('评审会从其他可用的 AI 里选。'));
 
     const envExample = fs.readFileSync(path.join(__dirname, '..', '.env.example'), 'utf8');
     assert.ok(/暂不使用，请勿填写/.test(envExample), '.env.example 必须注明「暂不使用，请勿填写」');

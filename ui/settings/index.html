@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>设置</title>
+<link rel="stylesheet" href="../theme.css">
 <link rel="stylesheet" href="settings.css">
 <link rel="stylesheet" href="../interact.css">
 </head>
@@ -34,7 +35,7 @@
       <!-- 1. AI 账号与额度（B2 keys + balance + D1 ChatGPT 登录） -->
       <section class="sec" id="acc">
         <h2>AI 账户</h2>
-        <div class="sd">配置 API Key 后即可使用，仅显示末 4 位。</div>
+        <div class="sd">加上 Key 就能用，这里只显示末 4 位。</div>
         <div class="grp" id="chatgpt-group"></div>
         <div class="grp" id="providers-group"></div>
         <div class="grp" id="custom-providers-group"></div>
@@ -44,21 +45,21 @@
       <!-- 2. MCP 服务器（B1） -->
       <section class="sec" id="mcp">
         <h2>MCP 服务器</h2>
-        <div class="sd">添加 MCP 工具，工程师和项目经理均可调用。</div>
+        <div class="sd">添加项目经理和工程师能用的 MCP 工具。</div>
         <div class="grp" id="mcp-group"></div>
       </section>
 
       <!-- 3. 外部软件（B6） -->
       <section class="sec" id="ext">
         <h2>外部软件</h2>
-        <div class="sd">检测本机已安装的 AI 工具，默认关闭，按需启用。</div>
+        <div class="sd">查看这台电脑装了哪些 AI 工具，按需开启。</div>
         <div class="grp" id="external-group"></div>
       </section>
 
       <!-- 4. 档位（同步 A3 留桩与主窗口） -->
       <section class="sec" id="tier">
         <h2>档位</h2>
-        <div class="sd">控制并行工程师数量与计划评审策略，始终遵守费用上限。</div>
+        <div class="sd">档位决定几位工程师一起做、哪些计划要评审。</div>
         <div class="grp">
           <div class="row">
             <div class="tx"><div class="t">默认档位</div></div>
@@ -66,7 +67,7 @@
           </div>
           <div class="tierd" id="tierd"></div>
           <div class="row">
-            <div class="tx"><div class="t">升级档位需确认</div><div class="d">对话中要求提高质量时，先出确认卡</div></div>
+            <div class="tx"><div class="t">升级档位需确认</div><div class="d">提高档位前会问你。</div></div>
             <div class="lock"><svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>始终开启</div>
           </div>
         </div>
@@ -75,18 +76,18 @@
       <!-- 5. 费用上限 -->
       <section class="sec" id="money">
         <h2>费用</h2>
-        <div class="sd">达到费用上限后自动停止调用。</div>
+        <div class="sd">花到上限就停。</div>
         <div class="grp">
           <div class="row">
-            <div class="tx"><div class="t">每轮上限</div><div class="d">单轮费用达到上限自动停止</div></div>
+            <div class="tx"><div class="t">每轮上限</div><div class="d">这一轮花到上限就停。</div></div>
             <div class="money">¥<input id="in-budget-round" type="number" min="0" step="0.5" value="3.00"></div>
           </div>
           <div class="row">
-            <div class="tx"><div class="t">每月上限</div><div class="d">左下角额度卡对照此上限</div></div>
+            <div class="tx"><div class="t">每月上限</div><div class="d">左下角可以看本月还剩多少。</div></div>
             <div class="money">¥<input id="in-budget-month" type="number" min="0" step="1" value="50.00"></div>
           </div>
           <div class="row">
-            <div class="tx"><div class="t">接近上限时提醒</div><div class="d">本月使用达到 80% 时提醒</div></div>
+            <div class="tx"><div class="t">接近上限时提醒</div><div class="d">这个月花到 80% 时提醒你。</div></div>
             <button type="button" class="tg" data-bool="budgetWarnAt80" aria-label="接近上限时提醒"></button>
           </div>
           <div class="row">
@@ -101,16 +102,16 @@
         <h2>协作</h2>
         <div class="grp">
           <div class="row">
-            <div class="tx"><div class="t">默认项目经理</div><div class="d">拆解任务并验收交付结果</div></div>
+            <div class="tx"><div class="t">默认项目经理</div><div class="d">安排任务、检查交付。</div></div>
             <select class="sel" id="sel-default-leader" aria-label="默认项目经理">
-              <option value="auto">默认（自动：DeepSeek → Kimi → …）</option>
+              <option value="auto">自动选择</option>
               <option value="deepseek">DeepSeek</option>
               <option value="kimi">Kimi</option>
               <option value="doubao">豆包</option>
               <option value="zhipu">智谱 GLM</option>
               <option value="qwen">千问</option>
               <option value="gemini">Gemini</option>
-              <option value="openai">GPT Codex CLI（外部软件）</option>
+              <option value="openai">GPT（Codex）</option>
             </select>
           </div>
           <div class="row">
@@ -118,8 +119,8 @@
             <button type="button" class="tg" data-bool="webSearchBeforeStart" aria-label="开始前联网搜索"></button>
           </div>
           <div class="row">
-            <div class="tx"><div class="t">大型计划交叉审核</div><div class="d">超过 5 步或涉及删除、花钱时由另一家先审</div></div>
-            <button type="button" class="tg" data-bool="crossReviewLargePlan" aria-label="大型计划交叉审核"></button>
+            <div class="tx"><div class="t">大计划先评审</div><div class="d">超过 5 步或涉及删除、花钱时由另一家先审</div></div>
+            <button type="button" class="tg" data-bool="crossReviewLargePlan" aria-label="大计划先评审"></button>
           </div>
           <div class="row">
             <div class="tx"><div class="t">圆桌讨论</div><div class="d">拿不准时让几家先各自写方案再互评</div></div>
@@ -130,11 +131,11 @@
             <div class="seg" id="seg-rtr" data-k="roundtableMaxRounds"><b></b><span data-v="1">1 轮</span><span data-v="2">2 轮</span></div>
           </div>
           <div class="row">
-            <div class="tx"><div class="t">圆桌结论独立核对</div><div class="d">不按多数票，关键结论由另一家复现</div></div>
+            <div class="tx"><div class="t">核对圆桌结论</div><div class="d">另一家 AI 会核对关键结论。</div></div>
             <div class="lock"><svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>始终开启</div>
           </div>
           <div class="row">
-            <div class="tx"><div class="t">成员工作时发送的消息</div><div class="d" id="qd">当前步骤完成后再处理</div></div>
+            <div class="tx"><div class="t">成员工作时发送的消息</div><div class="d" id="qd">这一步做完后再回</div></div>
             <div class="seg" id="seg-queue" data-k="messageWhileWorking"><b></b><span data-v="queue">排队</span><span data-v="immediate">立即发送</span></div>
           </div>
           <div class="row">
@@ -161,11 +162,11 @@
             <div class="seg" id="seg-office-mode" data-k="officeSceneMode"><b></b><span data-v="3d">3D</span><span data-v="simple">简洁</span></div>
           </div>
           <div class="row">
-            <div class="tx"><div class="t">屏幕边栏（HUD 小条）</div><div class="d">贴在屏幕边缘看进度，可拖到左、上、右边</div></div>
+            <div class="tx"><div class="t">屏幕边栏</div><div class="d">贴在屏幕边缘看进度，可拖到左、上、右边</div></div>
             <button type="button" class="tg" data-bool="hudEnabled" aria-label="HUD 小条开关"></button>
           </div>
           <div class="row">
-            <div class="tx"><div class="t">HUD 停靠位置</div></div>
+            <div class="tx"><div class="t">边栏位置</div></div>
             <div class="seg" id="seg-hud-dock" data-k="hudDock"><b></b><span data-v="left">左边</span><span data-v="top">上边</span><span data-v="right">右边</span></div>
           </div>
           <div class="row">
@@ -175,7 +176,7 @@
           <div class="row">
             <div class="tx"><div class="t">启动动画</div><div class="d">第一次打开时播放</div></div>
             <div class="btns">
-              <button type="button" class="btn" id="btn-replay-intro">重播入场动画</button>
+              <button type="button" class="btn" id="btn-replay-intro">重播动画</button>
               <button type="button" class="tg" data-bool="introEnabled" aria-label="启动动画"></button>
             </div>
           </div>
@@ -198,7 +199,7 @@
         <div class="grp">
           <div class="row">
             <div class="tx"><div class="t">配置存储位置</div><div class="d path" id="settings-path">~/.my-agent/ui-settings.json</div></div>
-            <button type="button" class="btn" id="btn-open-folder">在访达中打开</button>
+            <button type="button" class="btn" id="btn-open-folder">打开位置</button>
           </div>
         </div>
       </section>
@@ -219,19 +220,19 @@
             <div class="tx"><div class="t">代理</div><div class="d" id="pd">使用系统代理设置</div></div>
             <div class="seg" id="seg-proxy" data-k="proxyMode"><b></b><span data-v="system">跟随系统</span><span data-v="manual">手动</span><span data-v="none">不使用</span></div>
           </div>
-          <div class="row"><div class="tx"><div class="t">Fake-IP 检测</div><div class="d">检测到 Clash Fake-IP（198.18.x.x）时提醒</div></div><button type="button" class="tg" data-bool="fakeIpDetect"></button></div>
+          <div class="row"><div class="tx"><div class="t">代理网络提醒</div><div class="d">检测到需要确认信任的代理时提醒你。</div></div><button type="button" class="tg" data-bool="fakeIpDetect"></button></div>
         </div>
       </section>
 
       <!-- 10. 安全与排除 -->
       <section class="sec" id="safe">
         <h2>安全与排除</h2>
-        <div class="sd">以下安全策略始终开启，不可关闭。</div>
+        <div class="sd">这些保护一直开启。</div>
         <div class="grp">
-          <div class="row"><div class="tx"><div class="t">仅访问已授权的项目文件夹副本</div></div><div class="lock"><svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></div></div>
-          <div class="row"><div class="tx"><div class="t">工程师与评审专家由不同厂商的模型担任</div></div><div class="lock"><svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></div></div>
-          <div class="row"><div class="tx"><div class="t">测试结果只认程序退出码</div></div><div class="lock"><svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></div></div>
-          <div class="row"><div class="tx"><div class="t">删除、合并发布与付费操作必须确认</div></div><div class="lock"><svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></div></div>
+          <div class="row"><div class="tx"><div class="t">只读写你授权的项目文件夹副本</div></div><div class="lock"><svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></div></div>
+          <div class="row"><div class="tx"><div class="t">另一家 AI 负责评审</div></div><div class="lock"><svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></div></div>
+          <div class="row"><div class="tx"><div class="t">测试结果以实际运行结果为准</div></div><div class="lock"><svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></div></div>
+          <div class="row"><div class="tx"><div class="t">删除、合并与付费要你确认</div></div><div class="lock"><svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></div></div>
         </div>
         <div class="grp" id="excluded-group">
           <div class="chips" id="excluded-chips"></div>
@@ -242,7 +243,7 @@
         </div>
       </section>
 
-      <div class="empty" id="empty">无匹配的设置项</div>
+      <div class="empty" id="empty">没找到相关设置</div>
     </div>
   </main>
 </div>
@@ -250,11 +251,11 @@
 <!-- 外部软件风险确认弹窗（Qoder / CodeBuddy 等官方未明确允许） -->
 <div class="modal-bg" id="ext-confirm-modal" role="dialog" aria-modal="true">
   <div class="modal-box">
-    <h3 id="ext-modal-title">开启外部软件确认</h3>
+    <h3 id="ext-modal-title">开启外部软件</h3>
     <p id="ext-modal-desc"></p>
     <div class="modal-acts">
       <button type="button" class="btn" id="ext-modal-cancel">取消</button>
-      <button type="button" class="btn w" id="ext-modal-ok">我了解风险，确认开启</button>
+      <button type="button" class="btn w" id="ext-modal-ok">确认开启</button>
     </div>
   </div>
 </div>

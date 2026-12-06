@@ -90,7 +90,6 @@
   const draftingRequestsBySpace = new Map();
   const expiredDraftingCardsBySpace = new Map();
   let pendingChat = null;
-  const finishedThoughts = new Map();
   let draftingExpiryTimer = null;
   const lastDraftingCardBySpace = new Map();
   const dismissedRestartIds = new Set();
@@ -262,9 +261,9 @@
       if (q0 && q0.prompt) return q0.prompt;
     }
     const ad = getActiveDraft();
-    if (ad) return '计划已出，待你批准';
+    if (ad) return '计划写好了，等你确认';
     if (proj && proj.activeRun) {
-      if (proj.activeRun.pendingAction) return '有待审批操作';
+      if (proj.activeRun.pendingAction) return '有一项操作等你确认';
       return '正在推进第 ' + (proj.activeRun.currentRound || 1) + ' 轮…';
     }
     const logs = (leaderState && leaderState.log) || [];
@@ -342,7 +341,6 @@
           ...(curDraft ? { baseRevision: curDraft.revision } : {}),
         });
       }
-      const finalThought = pendingChat?.requestId === requestId ? pendingChat.progress : null;
       if (pendingChat?.requestId === requestId) pendingChat = null;
       if (res?.draftingCard && mode === 'plan') {
         draftingRequestsBySpace.set(spaceId, {
@@ -350,18 +348,12 @@
         });
       } else if (res && !res.ok && res.error !== 'CANCELLED') {
         if (opts.clarificationId && isExpired(res)) expiredCards.add(opts.clarificationId);
-        else statusMessage = isExpired(res) ? '这次操作已过期，请重新发送。' : res.detail || '发送给项目经理失败。';
+        else statusMessage = isExpired(res) ? '这次操作过期了，再发一次。' : res.detail || '没发出去，再点一次。';
       } else if (mode === 'plan') {
         draftingRequestsBySpace.delete(spaceId);
         lastDraftingCardBySpace.delete(spaceId);
       }
-      const snapshot = await loadLeaderState();
-      if (res?.ok && !finalThought?.planning && finalThought?.reasoning && snapshot?.spaceId === spaceId) {
-        const entry = opts.retryId ? snapshot.log?.find(item => item.id === opts.retryId)
-          : snapshot.log?.findLast(item => item.kind === 'leader' && item.chatView === sourceView);
-        if (entry) finishedThoughts.set(entry.id, finalThought);
-        if (finishedThoughts.size > 40) finishedThoughts.delete(finishedThoughts.keys().next().value);
-      }
+      await loadLeaderState();
       if (typeof safe(() => loadMemberCollabView) === 'function') {
         try { await loadMemberCollabView(); } catch (_) {}
       }
@@ -378,7 +370,8 @@
       }
       return res;
     } catch (err) {
-      statusMessage = '请求失败：' + String(err && err.message ? err.message : err);
+      console.warn('[project]', err);
+      statusMessage = '没发出去，再点一次。';
       return { ok: false, error: 'EXCEPTION', detail: statusMessage };
     } finally {
       clearInterval(progressTimer);
@@ -422,14 +415,15 @@
       const res = await window.api.leaderDispatch(payload);
       if (res && !res.ok && !res.cancelled && res.error !== 'CANCELLED') {
         if (isExpired(res)) expiredCards.add(`${d.planId}:${d.revision}`);
-        else statusMessage = res.detail || '派发失败。';
+        else statusMessage = res.detail || '没开工，回计划卡再试。';
       }
       await loadLeaderState();
       if (typeof safe(() => loadMemberCollabView) === 'function') {
         try { await loadMemberCollabView(); } catch (_) {}
       }
     } catch (err) {
-      statusMessage = '派发失败：' + String(err && err.message ? err.message : err);
+      console.warn('[project]', err);
+      statusMessage = '没开工，回计划卡再试。';
     } finally {
       actionBusy = false;
       notifyChange();
@@ -456,11 +450,12 @@
         statusMessage = skip ? '已按推荐项继续，点击「出计划」生成方案。' : '已提交你的方向选择，点击「出计划」生成方案。';
       } else {
         if (isExpired(res)) expiredCards.add(clarify.requirementId);
-        else statusMessage = res?.detail || '提交澄清失败。';
+        else statusMessage = res?.detail || '没发出去，再点一次。';
       }
       await loadLeaderState();
     } catch (err) {
-      statusMessage = '提交澄清失败：' + String(err);
+      console.warn('[project]', err);
+      statusMessage = '没发出去，再点一次。';
     } finally {
       actionBusy = false;
       notifyChange();
@@ -487,11 +482,11 @@
       } else if (res?.ok && decision === 'approve' && request?.cardId === card.cardId) {
         resumeOptions = { ...request.opts, draftingApprovalRef: res.approvalRef };
       } else if (!res?.ok) {
-        statusMessage = res?.detail || '确认失败，请重试。';
+        statusMessage = res?.detail || '没确认成功，再点一次。';
       }
       await loadLeaderState();
     } catch (_) {
-      statusMessage = '确认失败，请重试。';
+      statusMessage = '没确认成功，再点一次。';
     } finally {
       actionBusy = false;
       notifyChange();
@@ -550,7 +545,7 @@
       });
       if (res && !res.ok && !res.cancelled) {
         if (isExpired(res)) expiredCards.add(act.requestId);
-        else statusMessage = res.detail || '审批提交失败。';
+        else statusMessage = res.detail || '没发出去，再点一次。';
       }
       await loadLeaderState();
     } finally {
@@ -574,7 +569,7 @@
         snapshotId: showRun.canUndoRound.snapshotId,
       });
       if (res && res.ok) statusMessage = `已撤销第 ${res.round} 轮改动。`;
-      else if (res && !res.cancelled) statusMessage = res.detail || res.error || '撤销失败。';
+      else if (res && !res.cancelled) statusMessage = res.detail || res.error || '没能撤销，回项目再试。';
       await loadLeaderState();
     } finally {
       actionBusy = false;
@@ -613,7 +608,7 @@
     title.textContent = plan?.title || `计划 R${d.revision || 1}`;
     const st = document.createElement('span');
     st.className = 'v32-st';
-    st.textContent = d.dispatched ? '已派发' : '待你批准';
+    st.textContent = d.dispatched ? '已开工' : '待你批准';
     ph.append(title, st);
     card.appendChild(ph);
     if (d.planThought?.reasoning) {
@@ -634,7 +629,7 @@
       '异厂评审专家';
     const changeText = isProj && !d.featurePlan && d.maxRounds
       ? `最多 ${d.maxRounds} 轮`
-      : `${tasks.length || 1} 个子任务`;
+      : `${tasks.length || 1} 项任务`;
     const roundCap = d.desktopWork ? d.workCapFen / 100 : leaderState?.budgetLimits?.budgetPerRoundCny;
     const monthCap = leaderState?.budgetLimits?.budgetMonthlyCny;
     const estimateCap = rounds => Math.min(roundCap * (d.desktopWork && d.featurePlan ? 1 : rounds), monthCap || Infinity);
@@ -660,7 +655,7 @@
     card.appendChild(pg);
 
     // X12：计划卡内阵容段（拉谁进群、做什么、为什么选，支持内联换人或移除，批准后进群）
-    const rosterItems = (tasks.length > 0 ? tasks : [{ providerId: writerIds[0] || 'deepseek', title: d.goal || '项目执行', selectionReason: '主执行成员' }]).map((t, idx) => ({
+    const rosterItems = (tasks.length > 0 ? tasks : [{ providerId: writerIds[0] || 'deepseek', title: d.goal || '进度', selectionReason: '负责成员' }]).map((t, idx) => ({
       idx, taskId: t.id, originalProviderId: t.providerId,
       memberId: t.providerId || t.memberId || writerIds[0] || 'deepseek',
       task: t.title || t.goal || t.id || `子任务 ${idx + 1}`,
@@ -675,7 +670,7 @@
     rosterBox.className = 'v32-plan-roster';
     const rosterHead = document.createElement('div');
     rosterHead.className = 'v32-roster-head';
-    rosterHead.textContent = '拟邀进群阵容';
+    rosterHead.textContent = '开工成员';
     rosterBox.appendChild(rosterHead);
 
     rosterItems.forEach((item) => {
@@ -840,7 +835,7 @@
     if (expired && !answered) msg.classList.add('v32-expired-card');
     else if (answered) msg.classList.add('v32-resolved-card');
     const intro = document.createElement('div');
-    intro.textContent = '开工前请确认这几个选择。';
+    intro.textContent = '开工前先选一下。';
     wrap.appendChild(intro);
 
     questions.forEach((q) => {
@@ -885,7 +880,7 @@
       const okBtn = document.createElement('button');
       okBtn.type = 'button';
       okBtn.className = 'v32-btn pri';
-      okBtn.textContent = '确认所选方向';
+      okBtn.textContent = '确认选择';
       okBtn.disabled = actionBusy;
       okBtn.addEventListener('click', () => answerClarification(clarify, false, view, inline));
       const skipBtn = document.createElement('button');
@@ -961,7 +956,7 @@
 
     const body = document.createElement('div');
     body.className = 'v32-lanes';
-    body.textContent = act.detail || act.message || act.type || '请确认是否继续执行此敏感操作。';
+    body.textContent = act.detail || act.message || '要继续这项操作吗？';
     card.appendChild(body);
 
     const pa = document.createElement('div');
@@ -1020,7 +1015,7 @@
     wrap.appendChild(iconEl(isActive ? ICONS.spark : ICONS.file));
     const span = document.createElement('span');
     const stText = isActive
-      ? `正在执行第 ${run.currentRound || 1}/${run.maxRounds || 2} 轮`
+      ? `第 ${run.currentRound || 1}/${run.maxRounds || 2} 轮进行中`
       : `上一轮：${run.status === 'completed' ? '已完成' : (run.status || '已结束')}`;
     span.textContent = stText + (run.summary ? '，' + String(run.summary).slice(0, 80) : '');
     wrap.appendChild(span);
@@ -1187,6 +1182,7 @@
         const { msg, body, content } = createLeaderReply(providerId, entry.workRole);
         if (entry.kind === 'work_message') msg.dataset.workMessage = 'true';
         shell.formatMessageBody(body, entry.text, {
+          ...entry,
           toggleHost: content,
           actions: entry.kind !== 'work_message',
           onRetry: entry.kind === 'leader' && entry.chatView && entry.id && providerId === resolveLeaderProviderId()
@@ -1199,12 +1195,6 @@
           button.textContent = '出计划';
           button.addEventListener('click', () => sendToLeader('', 'plan', { sourceView: view }));
           body.appendChild(button);
-        }
-        const thought = finishedThoughts.get(entry.id);
-        if (thought) {
-          const progress = document.createElement('div');
-          shell.renderChatProgress(progress, { ...thought, text: '', done: true });
-          body.prepend(progress.firstElementChild);
         }
         container.appendChild(msg);
       }

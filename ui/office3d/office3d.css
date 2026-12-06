@@ -7,17 +7,17 @@
 
 :root {
   --hudw: min(320px, 30vw);
-  --bg: #f6f6f7;
-  --hud-bg: #fbfbfc;
-  --border: #ececef;
-  --ink: #1f2126;
-  --ink-2: #4a4d55;
-  --muted: #8b8e96;
-  --writing: #1f9d5c;
-  --testing: #2b6cb0;
-  --reviewing: #a8662a;
-  --roundtable: #6b4ce6;
-  --rest: #a0763a;
+  --bg: var(--theme-main);
+  --hud-bg: var(--theme-sidebar);
+  --border: var(--theme-line);
+  --ink: var(--theme-text);
+  --ink-2: var(--theme-secondary);
+  --muted: var(--theme-muted);
+  --writing: var(--theme-ok);
+  --testing: var(--theme-secondary);
+  --reviewing: var(--theme-warn);
+  --roundtable: var(--theme-text);
+  --rest: var(--theme-warn);
 }
 
 html,
@@ -50,14 +50,12 @@ body.embedded .rt-banner {
   max-width: min(440px, calc(100% - var(--hudw) - 48px));
   padding: 11px 20px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.92);
-  border: 1px solid rgba(31, 33, 38, 0.08);
+  background: var(--theme-panel);
+  border: 1px solid var(--theme-line);
   box-shadow: 0 8px 28px rgba(20, 24, 34, 0.08);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
   font-size: 13.5px;
   font-weight: 500;
-  color: #3a3d46;
+  color: var(--theme-secondary);
   text-align: center;
   pointer-events: none;
   z-index: 6;
@@ -103,11 +101,11 @@ body.embedded .rt-banner {
   gap: 8px;
   padding: 6px 14px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.94);
-  border: 1px solid #dfd9fb;
+  background: var(--theme-panel);
+  border: 1px solid var(--theme-line-strong);
   box-shadow: 0 6px 20px rgba(107, 76, 230, 0.08);
-  font-size: 12.5px;
-  color: #392c70;
+  font-size: var(--theme-small);
+  color: var(--ink);
   pointer-events: none;
   z-index: 6;
 }
@@ -121,7 +119,7 @@ body.embedded .rt-banner {
   height: 8px;
   border-radius: 50%;
   background: var(--roundtable);
-  box-shadow: 0 0 0 3px rgba(107, 76, 230, 0.18);
+  box-shadow: 0 0 0 3px var(--theme-pressed);
 }
 
 .rt-phase {
@@ -130,7 +128,7 @@ body.embedded .rt-banner {
 }
 
 .rt-sep {
-  color: #c5c0de;
+  color: var(--theme-secondary);
 }
 
 /* 成员 3D 浮标（带防重叠胶囊底与清晰阴影，不与人物和相邻标签混叠） */
@@ -155,19 +153,19 @@ body.embedded .rt-banner {
   align-items: center;
   padding: 3px 9px;
   border-radius: 9px;
-  background: rgba(255, 255, 255, 0.92);
-  border: 1px solid rgba(31, 33, 38, 0.08);
+  background: var(--theme-panel);
+  border: 1px solid var(--theme-line);
   box-shadow: 0 2px 8px rgba(18, 22, 32, 0.07);
 }
 
 .lbl b {
-  font-size: 12px;
+  font-size: var(--theme-small);
   font-weight: 600;
-  color: #2a2c31;
+  color: var(--ink);
 }
 
 .lbl span {
-  font-size: 11px;
+  font-size: var(--theme-small);
   color: var(--ink-2);
 }
 
@@ -202,10 +200,10 @@ body.embedded .rt-banner {
 
 .bub {
   margin-bottom: 5px;
-  font-size: 11px;
-  color: #5b5e66;
-  background: rgba(255, 255, 255, 0.94);
-  border: 1px solid #e6e7ea;
+  font-size: var(--theme-small);
+  color: var(--theme-secondary);
+  background: var(--theme-panel);
+  border: 1px solid var(--theme-line);
   border-radius: 9px;
   padding: 2px 8px;
   position: relative;
@@ -221,9 +219,9 @@ body.embedded .rt-banner {
   bottom: -4px;
   width: 6px;
   height: 6px;
-  background: #fff;
-  border-right: 1px solid #e6e7ea;
-  border-bottom: 1px solid #e6e7ea;
+  background: var(--theme-panel);
+  border-right: 1px solid var(--theme-line);
+  border-bottom: 1px solid var(--theme-line);
   transform: translateX(-50%) rotate(45deg);
 }
 
@@ -231,11 +229,11 @@ body.embedded .rt-banner {
   position: absolute;
   left: 0;
   top: 0;
-  font-size: 11.5px;
+  font-size: var(--theme-small);
   font-weight: 600;
-  color: #7d808a;
-  background: rgba(255, 255, 255, 0.78);
-  border: 1px solid #e5e6eb;
+  color: var(--theme-secondary);
+  background: var(--theme-panel);
+  border: 1px solid var(--theme-line);
   border-radius: 999px;
   padding: 2px 10px;
   white-space: nowrap;
@@ -243,17 +241,17 @@ body.embedded .rt-banner {
 
 .room-tag.active {
   color: var(--roundtable);
-  border-color: #d8cffc;
-  background: rgba(249, 247, 255, 0.94);
+  border-color: var(--theme-line-strong);
+  background: var(--theme-selected);
 }
 
 .zz {
   position: absolute;
   left: 0;
   top: 0;
-  font-size: 12px;
+  font-size: var(--theme-small);
   font-weight: 600;
-  color: #9a96b8;
+  color: var(--theme-secondary);
   letter-spacing: 2px;
 }
 
@@ -276,7 +274,7 @@ body.embedded .rt-banner {
 .hud h3 {
   font-size: 13px;
   font-weight: 500;
-  color: #6d7078;
+  color: var(--theme-secondary);
   margin-bottom: 12px;
 }
 
@@ -301,22 +299,22 @@ body.embedded .rt-banner {
 }
 
 .q .n small {
-  font-size: 12px;
+  font-size: var(--theme-small);
   font-weight: 400;
-  color: #a3a6ad;
+  color: var(--theme-secondary);
   margin-left: 3px;
 }
 
 .q .l {
-  font-size: 12px;
-  color: #7b7e86;
+  font-size: var(--theme-small);
+  color: var(--theme-secondary);
   margin-bottom: 4px;
 }
 
 .q .bar {
   height: 3px;
   border-radius: 2px;
-  background: #e9eaed;
+  background: var(--theme-line);
   margin-top: 6px;
   overflow: hidden;
 }
@@ -324,7 +322,7 @@ body.embedded .rt-banner {
 .q .bar i {
   display: block;
   height: 100%;
-  background: #2a2c31;
+  background: var(--theme-text);
   border-radius: 2px;
 }
 
@@ -337,7 +335,7 @@ body.embedded .rt-banner {
   pointer-events: auto;
   cursor: pointer;
   padding: 11px 0;
-  border-top: 1px solid #ededf0;
+  border-top: 1px solid var(--theme-line);
   background: transparent;
   border-left: 0;
   border-right: 0;
@@ -348,7 +346,7 @@ body.embedded .rt-banner {
 }
 
 .task:hover .r1 {
-  color: #000;
+  color: var(--theme-text);
 }
 
 .task .r1 {
@@ -361,30 +359,30 @@ body.embedded .rt-banner {
 }
 
 .task .st {
-  font-size: 12.5px;
+  font-size: var(--theme-small);
   font-weight: 500;
-  color: #a8662a;
+  color: var(--theme-warn);
 }
 
 .task .r2 {
   display: flex;
   justify-content: space-between;
-  font-size: 12px;
+  font-size: var(--theme-small);
   color: var(--muted);
   margin-top: 4px;
 }
 
 .none {
   text-align: center;
-  color: #a3a6ad;
-  font-size: 12.5px;
+  color: var(--theme-secondary);
+  font-size: var(--theme-small);
   margin-top: 14px;
 }
 
 .hud-footer {
   margin-top: auto;
   padding-top: 16px;
-  border-top: 1px solid #ededf0;
+  border-top: 1px solid var(--theme-line);
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -394,29 +392,29 @@ body.embedded .rt-banner {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 12.5px;
+  font-size: var(--theme-small);
   color: var(--ink-2);
 }
 
 .toggle-btn {
   appearance: none;
-  border: 1px solid #dcdde2;
-  background: #ffffff;
+  border: 1px solid var(--theme-line-strong);
+  background: var(--theme-panel);
   color: var(--ink);
   border-radius: 8px;
   padding: 5px 11px;
-  font-size: 12px;
+  font-size: var(--theme-small);
   font-weight: 500;
   cursor: pointer;
 }
 
 .toggle-btn:hover {
-  background: #f2f3f6;
+  background: var(--theme-selected);
 }
 
 .foot {
-  font-size: 11.5px;
-  color: #a3a6ad;
+  font-size: var(--theme-small);
+  color: var(--theme-secondary);
   line-height: 1.5;
 }
 
@@ -424,8 +422,8 @@ body.embedded .rt-banner {
   position: absolute;
   left: 28px;
   bottom: 20px;
-  font-size: 12px;
-  color: #a3a6ad;
+  font-size: var(--theme-small);
+  color: var(--theme-secondary);
   pointer-events: none;
 }
 
@@ -437,7 +435,7 @@ body.embedded .rt-banner {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(246, 246, 247, 0.96);
+  background: var(--theme-main);
   z-index: 10;
 }
 
@@ -447,8 +445,8 @@ body.embedded .rt-banner {
 
 .disabled-card {
   width: min(380px, 86%);
-  background: #ffffff;
-  border: 1px solid #e6e7ec;
+  background: var(--theme-panel);
+  border: 1px solid var(--theme-line);
   border-radius: 16px;
   padding: 28px 26px;
   text-align: center;
@@ -472,8 +470,8 @@ body.embedded .rt-banner {
 .primary-btn {
   appearance: none;
   border: 0;
-  background: #1f2126;
-  color: #ffffff;
+  background: var(--theme-text);
+  color: var(--theme-on-text);
   border-radius: 10px;
   padding: 9px 18px;
   font-size: 13px;
@@ -482,5 +480,5 @@ body.embedded .rt-banner {
 }
 
 .primary-btn:hover {
-  background: #343740;
+  filter: brightness(.93);
 }

@@ -28,8 +28,10 @@ async function runCase(name, fn) {
 async function runUnitChecks() {
   await runCase('C9-U1 ui/interact.css 定义深浅主题悬停/按下/光标/聚焦/禁用/入场/减弱动态公共样式', async () => {
     const css = fs.readFileSync(path.join(ROOT, 'ui/interact.css'), 'utf8');
-    assert.ok(css.includes('--ma-hover-bg: rgba(255, 255, 255, 0.06)'), '深色主题悬停约 6%');
-    assert.ok(css.includes(':root[data-theme="light"]'), '支持浅色主题独立调优');
+    const theme = fs.readFileSync(path.join(ROOT, 'ui/theme.css'), 'utf8');
+    assert.ok(css.includes('--ma-hover-bg: var(--theme-hover)'), '悬停颜色来自共享主题');
+    assert.ok(theme.includes('--theme-hover: light-dark(rgb(0 0 0 / 6%), rgb(255 255 255 / 6%))'));
+    assert.ok(css.includes('--ma-focus-ring: var(--theme-focus)'), '键盘聚焦圈使用中性色');
     assert.ok(css.includes('--ma-active-scale: 0.97'), '按下缩到 0.97');
     assert.ok(css.includes('--ma-dur-hover-in: 100ms'), '悬停进 100ms');
     assert.ok(css.includes('--ma-dur-hover-out: 150ms'), '悬停出 150ms');
@@ -47,16 +49,14 @@ async function runUnitChecks() {
       { file: 'index.html', css: 'ui/interact.css', js: 'ui/tooltip.js' },
       { file: 'ui/settings/index.html', css: '../interact.css', js: '../tooltip.js' },
       { file: 'ui/hud/index.html', css: '../interact.css', js: '../tooltip.js' },
-      { file: 'ui/office3d/index.html', css: '../interact.css', js: '../tooltip.js', light: true },
+      { file: 'ui/office3d/index.html', css: '../interact.css', js: '../tooltip.js' },
       { file: 'ui/outro/index.html', css: '../interact.css', js: '../tooltip.js' },
     ];
     for (const t of targets) {
       const html = fs.readFileSync(path.join(ROOT, t.file), 'utf8');
       assert.ok(html.includes(t.css), `${t.file} 必须引入 ${t.css}`);
       assert.ok(html.includes(t.js), `${t.file} 必须引入 ${t.js}`);
-      if (t.light) {
-        assert.ok(html.includes('data-theme="light"'), `${t.file} 浅色界面需标 data-theme="light"`);
-      }
+      assert.ok(html.includes('theme.css'), `${t.file} 必须引入深浅共享主题`);
     }
   });
 
@@ -78,7 +78,7 @@ function sleep(ms) {
 
 async function runElectronChecks() {
   const electron = require('electron');
-  const { app, BrowserWindow } = electron;
+  const { app, BrowserWindow, nativeTheme } = electron;
 
   const tmpUserData = fs.mkdtempSync(path.join(os.tmpdir(), 'my-agent-c9-ud-'));
   app.setPath('userData', tmpUserData);
@@ -88,6 +88,7 @@ async function runElectronChecks() {
   global.__TEST_CODEX_MISSING__ = true;
   process.env.DEEPSEEK_API_KEY = 'sk-test-c9-deepseek';
 
+  nativeTheme.themeSource = 'dark';
   require('../main.js');
   await app.whenReady();
 
@@ -198,7 +199,7 @@ async function runElectronChecks() {
     })()`);
     await forcePseudo('#v32-all-ai-row', []);
 
-    assert.strictEqual(pressedRow.bg, 'rgba(255, 255, 255, 0.11)', '按下背景应再深一层（0.11）');
+    assert.strictEqual(pressedRow.bg, 'rgba(255, 255, 255, 0.12)', '按下背景应再深一层（0.11）');
     assert.strictEqual(pressedRow.transform, 'matrix(0.97, 0, 0, 0.97, 0, 0)', '按下应缩到 0.97');
 
     await forcePseudo('#v32-plan-btn', ['hover', 'active']);
@@ -305,7 +306,7 @@ async function runElectronChecks() {
 
     await wc.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [] });
 
-    assert.strictEqual(rmRow.bg, 'rgba(255, 255, 255, 0.11)', '减弱动态效果下仍保留颜色变化');
+    assert.strictEqual(rmRow.bg, 'rgba(255, 255, 255, 0.12)', '减弱动态效果下仍保留颜色变化');
     assert.strictEqual(rmRow.transform, 'none', '减弱动态效果下按下不得缩放');
     assert.strictEqual(rmPop, 'none', '减弱动态效果下弹层不得播放微放大动画');
   });
@@ -317,7 +318,6 @@ async function runElectronChecks() {
       fs.mkdirSync(assetsDir, { recursive: true });
       await js(`(() => {
         document.getElementById('box')?.blur();
-        document.body.classList.add('v32-no-vibrancy');
       })()`);
       await sleep(80);
 
@@ -347,7 +347,7 @@ async function runElectronChecks() {
       await forcePseudo('#v32-plan-btn', [], planBtnId);
       await forcePseudo('#v32-fold-btn', [], foldBtnId);
       await forcePseudo('#v32-popover .v32-pop-item', [], popItemId);
-      await js(`document.body.click(); document.body.classList.remove('v32-no-vibrancy');`);
+      await js(`document.body.click();`);
 
       assert.ok(fs.statSync(path.join(assetsDir, 'c9-hover-tooltip.png')).size > 10000);
       assert.ok(fs.statSync(path.join(assetsDir, 'c9-press-focus-popover.png')).size > 10000);

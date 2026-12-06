@@ -923,7 +923,7 @@ function createDraftingApprovalStore({
     const sha = approvalRef && typeof approvalRef === 'object' ? approvalRef.sha256 : null;
     const entry = (sha && byApprovalSha.get(sha)) || (typeof cardId === 'string' && byCardId.get(cardId)) || null;
     if (!entry) {
-      return { ok: false, error: 'PAID_DRAFTING_UNAUTHORIZED', detail: '未找到宿主批准的起草卡回执。' };
+      return { ok: false, error: 'PAID_DRAFTING_UNAUTHORIZED', detail: '找不到费用确认，回计划卡重新确认。' };
     }
     if (entry.bindingEpoch !== currentEpoch) {
       return { ok: false, error: 'STALE_BINDING_EPOCH', detail: '项目目录绑定代次已变更，原起草批准失效。' };

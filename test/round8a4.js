@@ -660,7 +660,8 @@ process.stdin.on('data', (c) => {
       const d1 = await propose(mkLeader({ providerId: 'deepseek', selectionReason: '长 diff 复核最稳' }));
       assert.strictEqual(d1.reviewerStatus.preference.accepted, true);
       assert.strictEqual(d1.reviewerStatus.activeReviewer, 'deepseek');
-      assert.ok(d1.reviewerNotice.includes('负责人指定本轮复核员 deepseek'), d1.reviewerNotice);
+      // X26 文案：确认卡用评审专家并说明优先人选。
+      assert.ok(d1.reviewerNotice.includes('优先请 deepseek 评审'), d1.reviewerNotice);
       assert.ok(d1.reviewerNotice.includes('长 diff 复核最稳'));
       assert.ok(d1.reviewerNotice.indexOf('DeepSeek Pro') < d1.reviewerNotice.indexOf('Kimi'), '指定者必须置顶展示');
       assert.deepStrictEqual(d1.roundPlan.reviewerPreference, { providerId: 'deepseek', selectionReason: '长 diff 复核最稳' });
@@ -670,8 +671,8 @@ process.stdin.on('data', (c) => {
       assert.strictEqual(d2.reviewerStatus.preference.accepted, false);
       assert.strictEqual(d2.reviewerStatus.preference.reason, '该复核员未就绪');
       assert.strictEqual(d2.reviewerStatus.activeReviewer, 'deepseek');
-      assert.ok(d2.reviewerNotice.includes('未通过程序把关'), d2.reviewerNotice);
-      assert.ok(d2.reviewerNotice.includes('回退默认顺序'));
+      assert.ok(d2.reviewerNotice.includes('原选的评审专家用不了'), d2.reviewerNotice);
+      assert.ok(d2.reviewerNotice.includes('会换一家'));
 
       // 3) 指定 deepseek 但额度冷却中 → 拒绝（此时无任何就绪复核 → 不可用也要留痕）
       const d3 = await propose(mkLeader({ providerId: 'deepseek', selectionReason: '最稳' }, { quotaBlocked: true }));

@@ -75,12 +75,13 @@ async function runTests(test) {
   });
   await test('无效审查回执直接报错', async () => {
     const { calls, run } = scenario({ badReceipt: true });
-    await assert.rejects(run(), /回执需要 pass/);
+    // X26 文案：用户看到的报错改人话，断言新文案；调用顺序断言不变。
+    await assert.rejects(run(), /计划没评审完/);
     assert.deepEqual(calls, ['起草', '审计划']);
   });
   await test('无效修订不再派发或补问', async () => {
     const { calls, run } = scenario({ badRevision: true });
-    await assert.rejects(run(), /未交出修订后的任务单/);
+    await assert.rejects(run(), /没写出新版任务单/); // X26 文案
     assert.deepEqual(calls, ['起草', '审计划', '修订']);
   });
 }

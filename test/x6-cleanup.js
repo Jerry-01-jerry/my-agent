@@ -144,7 +144,8 @@ test('X6 ④ X1 主群可续跑卡文案使用「工程师」且无「做完了 
       remaining: ['待办：补 FORBIDDEN 分支'],
     },
   });
-  assert.ok(m.text.startsWith('工程师撞到了本任务的上限，先停下了。'), m.text);
+  // X26 文案：保留原先断言的状态和用户操作。
+  assert.ok(m.text.startsWith('这次任务用完了额度，工程师先停下了。'), m.text);
   assert.ok(!m.text.includes('写手'), m.text);
   assert.ok(!m.text.includes('做完了 写好'), m.text);
   assert.ok(m.text.includes('已经写好 index.html（改了 index.html、style.css）'), m.text);

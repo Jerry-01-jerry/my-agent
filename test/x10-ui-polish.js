@@ -21,6 +21,8 @@ function runTests() {
   const chatCss = fs.readFileSync(path.join(ROOT, 'apps/chat/styles.css'), 'utf8');
   const chatJs = fs.readFileSync(path.join(ROOT, 'apps/chat/renderer.js'), 'utf8');
   const chatHtml = fs.readFileSync(path.join(ROOT, 'apps/chat/index.html'), 'utf8');
+  const messageJs = fs.readFileSync(path.join(ROOT, 'ui/chat-message.js'), 'utf8');
+  const messageCss = fs.readFileSync(path.join(ROOT, 'ui/chat-message.css'), 'utf8');
   const copyDoc = fs.readFileSync(path.join(ROOT, 'docs/x10-copy.md'), 'utf8');
 
   test('#24 用户消息右对齐圆角气泡 + CH 头像（主应用 + 独立聊天 App）', () => {
@@ -36,10 +38,10 @@ function runTests() {
   });
 
   test('#29 ChatGPT 风格无卡片无边框 + 完整 Markdown + 代码块复制 + 悬停操作 + 取消默认折叠', () => {
-    assert(shellCss.includes('background: transparent;') && shellCss.includes('.v32-reply-actions'));
-    assert(shellJs.includes('opts.forceFold === true') && shellJs.includes('v32-md-pre') && shellJs.includes('v32-md-table'));
-    assert(shellJs.includes('v32-reply-actions') && shellJs.includes('v32-md-code-copy'));
-    assert(chatCss.includes('.msg-actions') && chatJs.includes('msg-actions'));
+    assert(shellCss.includes('background: transparent;') && messageCss.includes('.v32-reply-actions-host:hover'));
+    assert(messageJs.includes('v32-md-pre') && messageJs.includes('v32-md-table') && messageJs.includes('v32-md-code-copy'));
+    assert(shellJs.includes('window.UiChatMessage') && chatJs.includes('window.UiChatMessage'));
+    assert(!messageJs.includes('展开全部'));
   });
 
   test('#30 非视觉模型发图前提示 + 发给模型时带 X4 说明', () => {
@@ -61,10 +63,10 @@ function runTests() {
   });
 
   test('#35 联网开关高亮胶囊 + 传给主进程 + 删除 P1-5 项目禁用改写', () => {
-    assert(shellCss.includes('rgba(88, 166, 255, 0.18)'));
+    assert.match(shellCss, /\.v32-tog\.on \{[^}]*background: var\(--theme-selected\);[^}]*border-radius: 999px;/);
     assert(indexHtml.includes('webSearch,') && shellJs.includes('getWebSearchOn'));
     assert(!mainSrc.includes('项目群内已禁用联网模式'));
-    assert(mainSrc.includes("if (explicitWebSearch === true)"));
+    assert(mainSrc.includes('explicitWebSearch === true') && mainSrc.includes('isSocialTurn(lastUser)'));
   });
 
   test('#36 侧栏悬停展开去亮边/滚动条/分隔线 + 文件夹提示展开隐藏', () => {

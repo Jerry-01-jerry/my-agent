@@ -265,9 +265,9 @@ function scanUnfinishedTasksOnRestart({
     // 即使副本里没有 .my-agent-resume.json，只要 role-recovery.reconcileOnRestart 扫出未结算调用/未完成问题，也弹重启恢复卡
     if (items.length === 0 && reconcileSummary) {
       const descParts = [];
-      if (totalInFlight > 0) descParts.push(`${totalInFlight} 条未结算模型调用`);
+      if (totalInFlight > 0) descParts.push(`有 ${totalInFlight} 次 AI 调用的费用还没算完`);
       if (totalIssues > 0) descParts.push(`${totalIssues} 个待恢复问题`);
-      if (anyHalt) descParts.push('恢复账本需要核对');
+      if (anyHalt) descParts.push('费用还需要核对');
       items.push({
         id: stableRecoveryId(spaceId, `reconcile:${totalInFlight}:${totalIssues}:${anyHalt ? 1 : 0}`),
         type: 'restart_recovery',

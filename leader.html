@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<title>负责人窗口 · 我的 Agent</title>
+<title>项目经理</title>
 <style>
   :root { color-scheme: dark; }
   * { box-sizing: border-box; }
@@ -229,16 +229,16 @@
 <body>
   <header>
     <div class="title-wrap">
-      <h1>负责人窗口</h1>
+      <h1>项目经理</h1>
       <span id="leader-space-badge" class="proj-pill">闲聊（不绑目录）</span>
-      <span id="leader-model-badge">正在检测负责人模型…</span>
+      <span id="leader-model-badge">正在查看可用的 AI…</span>
     </div>
     <div class="header-controls">
-      <label for="leader-model-select" style="font-size:12px;color:#8a8f98;">负责人模型：</label>
-      <select id="leader-model-select" aria-label="选择负责人模型">
+      <label for="leader-model-select" style="font-size:12px;color:#8a8f98;">项目经理：</label>
+      <select id="leader-model-select" aria-label="选择项目经理">
         <option value="auto">默认（GPT Codex CLI → DeepSeek Pro）</option>
       </select>
-      <button type="button" id="leader-reset-btn" class="small-btn" title="清空负责人短期对话与未派发草案（保留项目进度与 PROJECT.md）">清空上下文</button>
+      <button type="button" id="leader-reset-btn" class="small-btn" title="清空近期对话和未开工的草稿，保留项目进度">清空上下文</button>
       <button type="button" id="recheck-btn" class="small-btn">重新检查</button>
     </div>
   </header>
@@ -252,9 +252,9 @@
 
   <main>
     <section id="log-pane">
-      <div class="pane-title">负责人沟通与审查记录（仅本窗可见；派发后执行过程同步至主窗群聊）</div>
+      <div class="pane-title">与项目经理对话，开工后可在主群看进度</div>
       <div id="leader-log">
-        <div class="lmsg leader" data-welcome="true">请告诉我你的目标。我会先拆出结构化任务计划，经你确认并点击“确认派发”后，才会在群里派发给团队成员执行。</div>
+        <div class="lmsg leader" data-welcome="true">说说你想做什么，我写好计划等你确认。</div>
       </div>
     </section>
 
@@ -270,7 +270,7 @@
         </div>
         <div id="folder-suggest-alts" class="folder-suggest-alts" style="display:none"></div>
       </div>
-      <div id="plan-empty" class="empty-state">尚未生成计划草案。在下方输入需求后，这里会展示完整子任务清单（指派、能力、依赖与完整指令），确认无误后再派发。</div>
+      <div id="plan-empty" class="empty-state">说说想做什么，计划写好后会显示在这里。</div>
       <div id="plan-content" style="display:none">
         <div class="plan-header">
           <div>
@@ -281,7 +281,7 @@
         </div>
 
         <div id="plan-notice" class="notice-box">
-          派发说明：确认派发后，各子任务数据将由对应的所选模型服务处理；首轮全部结束后负责人会审核结果，不合格的子任务最多返工 1 次（可能产生额外模型调用）。
+          开工后，由计划里选的 AI 处理任务。项目经理会检查结果，没通过的任务最多重做一次，可能增加费用。
         </div>
 
         <div id="revision-project-hint" class="revision-project-hint" style="display:none">
@@ -302,7 +302,7 @@
         </div>
 
         <div id="leader-clarification-card" class="proj-section" style="display:none">
-          <div id="leader-clarification-title" style="font-weight:600;color:#e7ecf5;">方向澄清（1–3 题）</div>
+          <div id="leader-clarification-title" style="font-weight:600;color:#e7ecf5;">开工前的选择</div>
           <div id="leader-clarification-questions" style="display:flex;flex-direction:column;gap:8px;"></div>
           <div class="proj-row">
             <button type="button" id="leader-clarification-submit-btn" class="primary-btn" style="height:30px;font-size:12px;">确认所选方向</button>
@@ -345,11 +345,11 @@
         <div id="project-confirm-card" class="proj-section" style="display:none">
           <div class="proj-row">
             <span id="proj-write-mode-pill" class="proj-pill warn">写入为事后拦截</span>
-            <span id="proj-writer-scope-pill" class="proj-pill">写手读取范围：检测中…</span>
-            <span id="proj-writer-web-pill" class="proj-pill">写手联网：检测中…</span>
-            <span id="proj-writer-selftest-pill" class="proj-pill">写手自查：检测中…</span>
+            <span id="proj-writer-scope-pill" class="proj-pill">工程师能读的文件：检测中…</span>
+            <span id="proj-writer-web-pill" class="proj-pill">工程师联网：检测中…</span>
+            <span id="proj-writer-selftest-pill" class="proj-pill">工程师自测：检测中…</span>
             <span id="proj-isolation-pill" class="proj-pill">检测测试隔离中…</span>
-            <span id="proj-reviewer-pill" class="proj-pill">独立复核：Kimi → Qoder → 豆包 → DeepSeek Pro → CodeBuddy → 智谱 → Kiro → Copilot</span>
+            <span id="proj-reviewer-pill" class="proj-pill">评审会从其他可用的 AI 里选。</span>
           </div>
           <div id="proj-notes-notice" class="notice-box" style="display:none"></div>
           <div id="proj-selection-meta" class="task-sub" style="display:none;white-space:pre-wrap;"></div>
@@ -367,7 +367,7 @@
             <div id="proj-acceptance-list"></div>
           </div>
           <div class="proj-field">
-            <label for="proj-test-cmd">测试命令（必填，不经 shell，只认真实退出码）：</label>
+            <label for="proj-test-cmd">测试命令（必填）</label>
             <input type="text" id="proj-test-cmd" placeholder="例如：npm test 或 node test/app.js" />
             <div id="proj-test-candidates" class="proj-row"></div>
           </div>
@@ -378,13 +378,13 @@
             </div>
             <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:#cfd4de;margin-top:16px;">
               <input type="checkbox" id="proj-kimi-summary" />
-              启用可选 Kimi 全库摘要（按量 API，首次确认派发后才调用，失败跳过）
+              用 Kimi 整理项目摘要，第一次开工后按用量计费
             </label>
           </div>
           <div class="proj-row" style="border-top:1px solid #2d323c;padding-top:8px;">
             <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:#cfd4de;">
               <input type="checkbox" id="proj-qoder-sandbox-toggle" />
-              启用 Qoder 沙盒写手（实验，默认关；关闭时不影响现有 Codex 写手路径）
+              用 Qoder 在项目副本里改文件（实验功能，默认关闭）
             </label>
           </div>
           <div class="proj-row">
@@ -400,11 +400,11 @@
             <span id="proj-qoder-tun-pill" class="proj-pill">TUN：未检测</span>
           </div>
           <div id="proj-qoder-baseline-cmd" class="task-sub"></div>
-          <div id="proj-qoder-exec-config-note" class="task-sub">需老板审批的可执行配置文件清单：若候选改动 package.json / lockfile / *.config.* / .npmrc / Makefile 等，将在发布闸门暂停并逐项列出供审批。</div>
+          <div id="proj-qoder-exec-config-note" class="task-sub">如果改动涉及 package.json、依赖锁文件或其他配置文件，合并前会先列出来等你确认。</div>
           <div id="proj-qoder-tun-notice" class="task-sub"></div>
           <div class="proj-row">
-            <button type="button" id="proj-tun-grant-btn" class="small-btn" disabled>信任本机此刻 Fake-IP 环境</button>
-            <button type="button" id="proj-tun-revoke-btn" class="small-btn" style="display:none">撤销 Fake-IP 信任</button>
+            <button type="button" id="proj-tun-grant-btn" class="small-btn" disabled>信任代理</button>
+            <button type="button" id="proj-tun-revoke-btn" class="small-btn" style="display:none">取消信任</button>
             <button type="button" id="proj-tun-refresh-btn" class="small-btn">重检 TUN/网络</button>
           </div>
           <div id="proj-qoder-proxy-constraint" class="task-sub warn"></div>
@@ -432,7 +432,7 @@
           <div id="leader-member-card-title" style="font-weight:600;color:#dce7fa;"></div>
           <div id="leader-member-card-meta" style="white-space:pre-wrap;font-size:12px;color:#c3cee0;"></div>
           <div class="proj-row">
-            <button type="button" id="leader-member-confirm-btn" class="primary-btn" style="height:30px;font-size:12px;">确认二期派发</button>
+            <button type="button" id="leader-member-confirm-btn" class="primary-btn" style="height:30px;font-size:12px;">开工</button>
           </div>
         </div>
 
@@ -445,8 +445,8 @@
         <div id="plan-tasks"></div>
 
         <div class="plan-actions">
-          <button type="button" id="dispatch-btn" class="primary-btn" disabled>确认派发</button>
-          <button type="button" id="undo-round-btn" class="small-btn" style="display:none;height:38px;">一键撤销上一轮</button>
+          <button type="button" id="dispatch-btn" class="primary-btn" disabled>开工</button>
+          <button type="button" id="undo-round-btn" class="small-btn" style="display:none;height:38px;">撤销上轮</button>
           <button type="button" id="stop-btn" class="danger-btn" style="display:none">停止</button>
         </div>
       </div>
@@ -461,7 +461,7 @@
         <option value="group">群聊协作</option>
         <option value="independent">各自独立</option>
       </select>
-      <textarea id="box" placeholder="输入任务目标，或针对当前草案提出修改意见…（Shift + Enter 换行）"></textarea>
+      <textarea id="box" placeholder="说说要做什么，或想怎么改计划"></textarea>
       <button type="button" id="discuss-btn" class="small-btn" style="display:none;height:48px;padding:0 14px;">发送讨论</button>
       <button type="button" id="propose-btn" class="primary-btn">生成计划</button>
     </div>
@@ -478,9 +478,9 @@
     codebuddy: 'CodeBuddy CLI',
     zhipu: '智谱 GLM',
     kiro: 'Kiro CLI',
-    autoclaw: 'AutoClaw 网关',
+    autoclaw: 'AutoClaw',
     copilot: 'Copilot CLI',
-    leader: '负责人',
+    leader: '项目经理',
   };
   const CAP_LABELS = {
     text: '纯文本（无工具）',
@@ -488,7 +488,7 @@
     publicWeb: '公开联网检索',
     projectWrite: '项目本地写代码',
     projectRead: '项目只读理解',
-    review: '独立复核',
+    review: '独立评审',
     longDocument: '长文档摘要',
   };
   const KIND_LABELS = {
@@ -510,18 +510,18 @@
     precheck: '预检中…',
     planning: '规划本轮…',
     snapshotting: '创建快照…',
-    launching: '启动沙盒写手…',
+    launching: '工程师准备开工…',
     executing: '执行中…',
     freezing: '冻结候选只读暂存…',
     testing: '运行测试中…',
-    reviewing: '独立复核中…',
+    reviewing: '评审中…',
     publishing: '发布候选到项目…',
     reworking: '返工执行中…',
     summarizing: '生成汇总中…',
     paused_action: '暂停待确认',
     paused_stuck: '暂停（连续2轮未解决）',
     paused_quota: '暂停（额度耗尽）',
-    quiescing: '正在收尾写手…',
+    quiescing: '工程师正在收尾…',
     rolling_back: '正在还原轮首快照…',
     rolled_back: '已还原至轮首快照',
     rollback_conflict: '回滚冲突（需人工核查）',
@@ -731,18 +731,18 @@
     const rt = (activePlanRun && activePlanRun.leaderRuntime) || leaderRuntime || (providerInfo && providerInfo.defaultPreview);
     leaderModelBadge.className = '';
     if (!rt || !rt.providerId) {
-      leaderModelBadge.textContent = '无可用负责人模型（请检查 Codex CLI 或 DEEPSEEK_API_KEY）';
+      leaderModelBadge.textContent = '还没有可用的项目经理，去设置里的 AI 账户看看。';
       leaderModelBadge.classList.add('fallback');
       return;
     }
     const modelSuffix = rt.model ? ` (${rt.model})` : '';
     if (rt.fallback) {
-      leaderModelBadge.textContent = `当前负责人：${label(rt.providerId)}${modelSuffix} · 已从 ${label(rt.fallback.from)} 回退`;
+      leaderModelBadge.textContent = `项目经理：${label(rt.providerId)}${modelSuffix} · 已从 ${label(rt.fallback.from)} 回退`;
       leaderModelBadge.classList.add('fallback');
     } else if (rt.mode === 'manual') {
-      leaderModelBadge.textContent = `当前负责人（手动）：${label(rt.providerId)}${modelSuffix}`;
+      leaderModelBadge.textContent = `项目经理：${label(rt.providerId)}${modelSuffix}`;
     } else {
-      leaderModelBadge.textContent = `当前负责人：${label(rt.providerId)}${modelSuffix}`;
+      leaderModelBadge.textContent = `项目经理：${label(rt.providerId)}${modelSuffix}`;
     }
   }
 
@@ -803,7 +803,7 @@
       const w = document.createElement('div');
       w.className = 'lmsg leader';
       w.dataset.welcome = 'true';
-      w.textContent = '请告诉我你的目标。我会先拆出结构化任务计划，经你确认并点击“确认派发”后，才会在群里派发给团队成员执行。';
+      w.textContent = '说说你想做什么，我写好计划等你确认。';
       leaderLogEl.appendChild(w);
       return;
     }
@@ -821,13 +821,13 @@
     const isCasual = !currentSpaceId || currentSpaceId === 'casual';
     leaderSpaceBadge.textContent = isCasual ? '闲聊（不绑目录）' : `项目群：${currentSpaceName}`;
     leaderSpaceBadge.title =
-      currentBindingWarning || (isCasual ? '当前为闲聊空间（不绑定项目目录）' : `当前所属项目群：${currentSpaceName}`);
+      currentBindingWarning || (isCasual ? '闲聊' : `项目：${currentSpaceName}`);
     if (leaderBindingNote) {
       const pendingLeader = projectState?.activeRun?.pendingRoundLeader;
       if (pendingLeader && pendingLeader.providerId) {
         leaderBindingNote.style.display = 'inline-block';
         leaderBindingNote.className = 'proj-pill warn';
-        leaderBindingNote.textContent = `下轮切换负责人：${label(pendingLeader.providerId)}（第 ${pendingLeader.effectiveRound} 轮生效）`;
+        leaderBindingNote.textContent = `下轮项目经理：${label(pendingLeader.providerId)}（第 ${pendingLeader.effectiveRound} 轮生效）`;
       } else if (leaderBinding && leaderBinding.providerId && leaderBinding.providerId !== 'auto') {
         leaderBindingNote.style.display = 'inline-block';
         leaderBindingNote.className = 'proj-pill';
@@ -886,10 +886,10 @@
         const rb = document.createElement('span');
         rb.className = 'badge ' + (rd.reviewResult.invalidated ? 'warn' : rd.reviewResult.verdict === 'pass' ? 'ok' : 'bad');
         rb.textContent = rd.reviewResult.invalidated
-          ? '复核已失效'
+          ? '评审已过期'
           : rd.reviewResult.ok
-            ? `独立复核(${rd.reviewResult.reviewerProviderId})：${rd.reviewResult.verdict === 'pass' ? '通过' : '未通过'}`
-            : '复核未完成';
+            ? `独立评审(${rd.reviewResult.reviewerProviderId})：${rd.reviewResult.verdict === 'pass' ? '通过' : '未通过'}`
+            : '评审还没结束';
         badges.appendChild(rb);
       }
       if (rd.gateResult) {
@@ -944,7 +944,7 @@
         const cfgLine = document.createElement('div');
         cfgLine.className = 'task-sub warn';
         cfgLine.textContent =
-          '可执行配置改动：' +
+          '配置改动：' +
           rd.gateResult.executableConfigFiles.map((f) => `${f.path}(${f.status})`).join('、');
         card.appendChild(cfgLine);
       }
@@ -1071,17 +1071,17 @@
     projQoderSandboxPanel.style.display = 'flex';
     projQoderSandboxStatusPill.textContent =
       qs.cliAvailable === false
-        ? '沙盒：Qoder CLI 未安装（不可启动）'
-        : qs.sandboxSummary || '沙盒：macOS sandbox-exec + 隔离副本 + 只读冻结暂存';
+        ? '没找到 Qoder，去设置里的外部软件看看。'
+        : 'Qoder 在项目副本里工作';
     projQoderSandboxStatusPill.className = qs.cliAvailable === false ? 'proj-pill bad' : 'proj-pill ok';
     projQoderNetworkPill.textContent =
-      qs.networkSummary || '网络/代理：经宿主本地白名单代理（仅放行模型域，禁直连）';
+      '通过代理连接 AI 服务';
     projQoderNetworkPill.className = 'proj-pill ok';
 
     const tunVerdict = tun && tun.verdict ? tun.verdict : 'unknown';
     const tunAllowed = Boolean(tun && tun.allowed);
     const tunTrusted = Boolean(tun && tun.trustFakeIp);
-    projQoderTunPill.textContent = `TUN 信任状态：${(tun && tun.statusText) || '待检测'}`;
+    projQoderTunPill.textContent = tunTrusted ? '已信任代理' : tunVerdict === 'fake_ip' ? '代理需要你确认信任' : tunVerdict === 'clean' ? '无需确认代理' : '还没确认网络状态';
     projQoderTunPill.className =
       tunVerdict === 'clean' || tunTrusted
         ? 'proj-pill ok'
@@ -1100,21 +1100,21 @@
         projQoderBaselineCmd.className = 'task-sub bad';
       }
     } else {
-      projQoderBaselineCmd.textContent = '基线测试命令：将在派发时仅从已验收基线 package.json 展开并送入沙盒闸门。';
+      projQoderBaselineCmd.textContent = '开工后会在副本里跑原有测试。';
       projQoderBaselineCmd.className = 'task-sub';
     }
 
     projQoderTunNotice.textContent =
-      `TUN 信任说明：${qs.tunTrustScopeNotice || '信任的是一台机器此刻的 Fake-IP 环境，换网/改 DNS 会自动失效'}`;
+      '换网络或改 DNS 后需要重新确认。';
     projTunGrantBtn.disabled = Boolean(busy || tunVerdict !== 'fake_ip' || tunAllowed);
     projTunRevokeBtn.style.display = tunTrusted ? 'inline-block' : 'none';
     projTunRevokeBtn.disabled = busy;
     projTunRefreshBtn.disabled = busy;
 
     projQoderProxyConstraint.textContent =
-      `代理约束（R9-I2）：${qs.proxyConstraint || '建立前 FIN 视为放弃，只读半关闭客户端不支持'}`;
+      '代理只用于连接获准的服务。';
     projQoderResidualRisk.textContent =
-      `残余风险：${qs.residualRisk || '发布后你自己运行项目代码，这一步不在沙盒里。'}`;
+      '合并后，你自行打开项目会使用真实文件。';
   }
 
   function draftSearchLine(search) {
@@ -1148,7 +1148,7 @@
       lines.push('隐含假设：\n' + cd.assumptions.map((a) => `• ${a}`).join('\n'));
     }
     if (Array.isArray(cd.clarificationSummary) && cd.clarificationSummary.length > 0) {
-      lines.push('方向澄清记录：\n' + cd.clarificationSummary.map((s) => `• ${s}`).join('\n'));
+      lines.push('开工前的选择：\n' + cd.clarificationSummary.map((s) => `• ${s}`).join('\n'));
     }
     for (const page of cd.webSearch?.pages || []) {
       const result = page.fact || (page.status === 'unavailable' ? '网址打不开（未取得可核实的正文）' : '未核实网址内容');
@@ -1193,7 +1193,7 @@
     if (leaderClarificationCard) {
       if (clarify && Array.isArray(clarify.clarification?.questions) && clarify.clarification.questions.length > 0) {
         leaderClarificationCard.style.display = 'flex';
-        leaderClarificationTitle.textContent = `方向澄清（${clarify.clarification.questions.length} 题）：${clarify.goal || ''}`;
+        leaderClarificationTitle.textContent = `开工前有 ${clarify.clarification.questions.length} 个问题：${clarify.goal || ''}`;
         if (lastClarificationId !== clarify.requirementId) {
           lastClarificationId = clarify.requirementId;
           clarificationSelectionState.clear();
@@ -1316,7 +1316,7 @@
     planContentEl.style.gap = '12px';
     if (planEmptyEl) planEmptyEl.style.display = 'none';
     if (planTitleEl) planTitleEl.textContent = '按项目分工待老板确认';
-    if (planMetaEl) planMetaEl.textContent = `当前项目群：${currentSpaceName}`;
+    if (planMetaEl) planMetaEl.textContent = `项目：${currentSpaceName}`;
     if (planStatusPill) {
       planStatusPill.textContent = '待老板确认';
       planStatusPill.className = 'plan-status-pill';
@@ -1357,11 +1357,11 @@
           planTitleEl.textContent = projectState.independentDraft
             ? `独立方案对比草案（${projectState.independentDraft.count} 份）`
             : projectState.pendingClarification
-              ? '等待方向澄清'
+              ? '等待你的选择'
               : projectState.pendingDraftingCard
                 ? '等待付费授权确认'
                 : '按项目分工待老板确认';
-          planMetaEl.textContent = `当前项目群：${currentSpaceName}`;
+          planMetaEl.textContent = `项目：${currentSpaceName}`;
           planStatusPill.textContent = '待老板确认';
           planStatusPill.className = 'plan-status-pill';
           planNoticeEl.style.display = 'none';
@@ -1372,7 +1372,7 @@
         const sensWarn = currentBindingWarning || (projectState.selectedFolder && projectState.selectedFolder.sensitiveWarning);
         planEmptyEl.textContent = sensWarn
           ? `${sensWarn} 请修复或重新绑定后再在下方输入任务目标理解项目。`
-          : '已选定项目文件夹。在下方输入任务目标，负责人将先只读理解项目并生成 PROJECT.md 草稿（确认派发前零工人修改/测试/复核调用）。';
+          : '文件夹已选好，说说想做什么。';
         planContentEl.style.display = 'none';
         if (projQoderSandboxPanel) projQoderSandboxPanel.style.display = 'none';
         renderQuotaWarnings([], []);
@@ -1409,8 +1409,8 @@
         ];
         const notice = [
           '写入模式：写入为事后拦截',
-          `写手读取范围：${runScopeLabel}`,
-          `写手能力：${capabilities.join(' / ')}`,
+          `工程师能读的文件：${runScopeLabel}`,
+          `工程师能做什么：${capabilities.join(' / ')}`,
           `测试隔离：${projRun.isolation?.available ? 'macOS sandbox-exec' : '测试未隔离'}`,
         ];
         if (projRun.notionLog?.notice) notice.push(`工作日志：${projRun.notionLog.notice}`);
@@ -1427,10 +1427,10 @@
             test_command_change: '测试配置变化确认',
             stuck: act.terminal ? '自主尝试已用尽' : '连续 2 轮未解决',
             plan_delta: '计划差额待重新确认',
-            no_independent_reviewer: '独立复核不可用',
+            no_independent_reviewer: '缺少评审专家',
             paused_quota: '额度耗尽暂停',
             rollback_conflict: '回滚冲突需人工核查',
-            candidate_gate_approval: '候选发布闸门审批（可执行配置/依赖/删除/移动文件）',
+            candidate_gate_approval: '确认合并改动',
           };
           projectActionBanner.style.display = 'flex';
           projectActionTitle.textContent = `暂停待决定（第 ${act.round} 轮 · ${actionTypeLabels[act.type] || act.type}）`;
@@ -1439,7 +1439,7 @@
           if (act.type === 'candidate_gate_approval') {
             const extraLines = [];
             if (Array.isArray(act.executableConfigFiles) && act.executableConfigFiles.length > 0 && !detailText.includes(act.executableConfigFiles[0].path)) {
-              extraLines.push('可执行配置文件清单：' + act.executableConfigFiles.map((f) => `${f.path}（${f.status}）`).join('、'));
+              extraLines.push('需要确认的配置：' + act.executableConfigFiles.map((f) => `${f.path}（${f.status}）`).join('、'));
             }
             if (act.tunStatusText && !detailText.includes(act.tunStatusText)) {
               extraLines.push('TUN 状态：' + act.tunStatusText);
@@ -1447,7 +1447,7 @@
             if (act.proxyConstraint && !detailText.includes(act.proxyConstraint)) {
               extraLines.push('代理约束（R9-I2）：' + act.proxyConstraint);
             }
-            const risk = act.residualRisk || (act.confirmationCard && act.confirmationCard.residualRisk) || '发布后你自己运行项目代码，这一步不在沙盒里。';
+            const risk = act.residualRisk || (act.confirmationCard && act.confirmationCard.residualRisk) || '合并后，你自行打开项目会使用真实文件。';
             if (!detailText.includes(risk)) {
               extraLines.push('残余风险：' + risk);
             }
@@ -1523,7 +1523,7 @@
                   ? '批准并发布'
                   : '批准继续';
             actionRejectBtn.style.display = hideReject ? 'none' : 'inline-block';
-            actionRejectBtn.textContent = act.type === 'candidate_gate_approval' ? '拒绝发布' : '拒绝';
+            actionRejectBtn.textContent = act.type === 'candidate_gate_approval' ? '不合并' : '拒绝';
             actionStopBtn.textContent = '停止计划';
           }
           actionApproveBtn.disabled = actionBusy;
@@ -1552,29 +1552,25 @@
         projectConfirmCard.style.display = 'flex';
 
         planTitleEl.textContent = projDraft.roundPlan ? projDraft.roundPlan.title : '项目草稿待确认';
-        planMetaEl.textContent = `${projDraft.planId} · rev ${projDraft.revision} · 目录：${projDraft.displayPath}（草稿阶段零工人修改/测试/复核调用）`;
+        planMetaEl.textContent = `${projDraft.planId} · rev ${projDraft.revision} · 目录：${projDraft.displayPath}（确认前不会改文件）`;
         planStatusPill.textContent = projDraft.testCommand ? '草稿待确认' : '测试命令待填写';
         planStatusPill.className = 'plan-status-pill';
         planNoticeEl.style.display = 'block';
         const authNotice =
           projDraft.reviewAuthNotice ||
-          '复核调用在确认派发时一并授权，将按量调用 DeepSeek Pro 或备选 Kimi';
+          '开工时一并确认评审费用。';
         const estReview =
           projDraft.estimatedReviewCallsText ||
-          `预计复核调用：每轮约 1 次，最多 ${projDraft.maxRounds} 轮共约 ${projDraft.maxRounds} 次按量调用`;
+          `预计每轮评审 1 次，共约 ${projDraft.maxRounds} 次。`;
         const wsRestricted = Boolean(projDraft.writerSandbox && projDraft.writerSandbox.restrictedRead);
         const wsWebEnabled = Boolean(wsRestricted && projDraft.writerSandbox && projDraft.writerSandbox.webSearchEnabled);
         const wsSelfTestEnabled = Boolean(wsRestricted && projDraft.writerSandbox && projDraft.writerSandbox.selfTestEnabled);
         const writerScopeLine = wsRestricted
-          ? `${projDraft.writerReadScopeNotice || '写手读取范围：仅项目目录'}。`
+          ? `${projDraft.writerReadScopeNotice || '工程师能读的文件：仅项目目录'}。`
           : '';
-        const writerWebReason =
-          projDraft.writerWebSearchReason ||
-          (projDraft.writerSandbox && projDraft.writerSandbox.webSearchReason) ||
-          '';
         const writerWebLine = wsWebEnabled
-          ? `${projDraft.writerWebSearchNotice || '写手可联网搜索（命令行仍断网）'}（网页内容仅作参考）。`
-          : `写手联网搜索已退回关闭${writerWebReason ? `（原因：${writerWebReason}）` : ''}。`;
+          ? `${projDraft.writerWebSearchNotice || '工程师能联网搜索'}（网页内容仅作参考）。`
+          : `工程师联网搜索已关闭。`;
         const wsPackageInstallEnabled = Boolean(wsRestricted && projDraft.writerSandbox && projDraft.writerSandbox.packageInstallEnabled);
         const writerPackageInstallReason =
           projDraft.writerPackageInstallReason ||
@@ -1582,16 +1578,12 @@
           '';
         const writerPackageLine = wsRestricted
           ? wsPackageInstallEnabled
-            ? `${projDraft.writerPackageInstallNotice || '写手可经代理从 registry.npmjs.org 装包（强制 --ignore-scripts，其余域名一律拒）'}。`
-            : `写手装包：已退回命令行断网${writerPackageInstallReason ? `（原因：${writerPackageInstallReason}）` : ''}。`
+            ? `${projDraft.writerPackageInstallNotice || '工程师可通过代理安装 npm 依赖，会跳过安装脚本'}。`
+            : `工程师暂时不能联网装依赖${/Fake-IP/i.test(writerPackageInstallReason) ? '，先检查代理设置' : ''}。`
           : '';
-        const writerSelfTestReason =
-          projDraft.writerSelfTestReason ||
-          (projDraft.writerSandbox && projDraft.writerSandbox.selfTestReason) ||
-          '';
         const writerSelfTestLine = wsSelfTestEnabled
-          ? `${projDraft.writerSelfTestNotice || '写手可自跑确认测试（最终结果以主程序沙箱测试退出码为准）'}。`
-          : `写手自查已退回关闭${writerSelfTestReason ? `（原因：${writerSelfTestReason}）` : ''}。`;
+          ? `${projDraft.writerSelfTestNotice || '工程师可以在副本里试跑测试'}。`
+          : `工程师自测已关闭。`;
         const writerRisk = projDraft.writerReadRiskNotice || '';
         const writerRiskReason =
           projDraft.writerReadRiskReason ||
@@ -1603,7 +1595,7 @@
             : '';
         const rollbackNote =
           projDraft.rollbackScopeNotice ||
-          '回滚仅覆盖项目目录内的文件，不覆盖项目树外、临时目录及 .git 内部状态';
+          '只恢复项目文件夹内的相关文件';
         const omittedNotice = projDraft.omittedTasksNotice || '';
         planNoticeEl.textContent = [
           `${projDraft.writeInterceptionNotice}。`,
@@ -1616,52 +1608,52 @@
           omittedNotice ? `${omittedNotice}。` : '',
           writerRiskLine,
           `${rollbackNote}。`,
-          `点击「确认并派发」后将在选定目录内最多自动推进 ${projDraft.maxRounds} 轮。`,
+          `开工后会在选定文件夹里做最多 ${projDraft.maxRounds} 轮。`,
         ].filter(Boolean).join('\n');
         renderQuotaWarnings(['openai', 'deepseek', 'kimi'], projDraft.quotaWarnings);
 
         if (projDraft.experimentalQoderSandbox) {
-          projWriteModePill.textContent = 'Qoder 沙盒写手（实验）：隔离副本 → 冻结 → 闸门 → 发布';
+          projWriteModePill.textContent = 'Qoder 会在副本里改文件，等你确认合并。';
           projWriteModePill.className = 'proj-pill ok';
         } else {
           projWriteModePill.textContent = '写入为事后拦截';
           projWriteModePill.className = 'proj-pill warn';
         }
         if (wsRestricted) {
-          projWriterScopePill.textContent = projDraft.writerReadScopeNotice || '写手读取范围：仅项目目录';
+          projWriterScopePill.textContent = projDraft.writerReadScopeNotice || '工程师能读的文件：仅项目目录';
           projWriterScopePill.className = 'proj-pill ok';
         } else {
-          projWriterScopePill.textContent = '写手读取范围：未收紧（已退回 workspace-write）';
+          projWriterScopePill.textContent = '工程师能读的文件：范围未收窄';
           projWriterScopePill.className = 'proj-pill warn';
         }
         if (wsWebEnabled) {
-          projWriterWebPill.textContent = projDraft.writerWebSearchNotice || '写手可联网搜索（命令行仍断网）';
+          projWriterWebPill.textContent = projDraft.writerWebSearchNotice || '工程师能联网搜索';
           projWriterWebPill.className = 'proj-pill ok';
         } else {
-          projWriterWebPill.textContent = '写手联网：已关闭（已退回）';
+          projWriterWebPill.textContent = '工程师联网：已关闭';
           projWriterWebPill.className = 'proj-pill warn';
         }
         if (wsSelfTestEnabled) {
-          projWriterSelfTestPill.textContent = '写手可自查测试（以主程序退出码为准）';
+          projWriterSelfTestPill.textContent = '工程师可以试跑测试';
           projWriterSelfTestPill.className = 'proj-pill ok';
         } else {
-          projWriterSelfTestPill.textContent = '写手自查：已关闭（已退回）';
+          projWriterSelfTestPill.textContent = '工程师自测：已关闭';
           projWriterSelfTestPill.className = 'proj-pill warn';
         }
         if (projDraft.isolation && projDraft.isolation.available) {
           projIsolationPill.textContent = '测试隔离：macOS sandbox-exec';
           projIsolationPill.className = 'proj-pill ok';
         } else {
-          projIsolationPill.textContent = '测试未隔离（派发即确认在过滤副本运行）';
+          projIsolationPill.textContent = '开工即同意在筛选过的项目副本里跑测试。';
           projIsolationPill.className = 'proj-pill warn';
         }
         const selectedReviewer = projDraft.roundPlan?.reviewerPreference;
         if (selectedReviewer && (selectedReviewer.providerId || selectedReviewer.selectionReason || selectedReviewer.quotaSource)) {
           const revIdentity = [selectedReviewer.providerId, selectedReviewer.model, selectedReviewer.strength, selectedReviewer.quotaSource].filter(Boolean).join(' / ');
           const revReasons = [selectedReviewer.selectionReason, selectedReviewer.deviationReason].filter(Boolean).join(' · ');
-          projReviewerPill.textContent = `复核员：${[revIdentity, revReasons].filter(Boolean).join(' · ')}`;
+          projReviewerPill.textContent = `评审专家：${[revIdentity, revReasons].filter(Boolean).join(' · ')}`;
         } else {
-          projReviewerPill.textContent = projDraft.reviewerNotice || '独立复核：Kimi → Qoder → 豆包 → DeepSeek Pro → CodeBuddy → 智谱 → Kiro → Copilot';
+          projReviewerPill.textContent = projDraft.reviewerNotice || '评审会从其他可用的 AI 里选。';
         }
         if (projDraft.reviewerStatus && projDraft.reviewerStatus.available) {
           projReviewerPill.className = projDraft.reviewerStatus.conditionalOnly ? 'proj-pill warn' : 'proj-pill ok';
@@ -1759,10 +1751,10 @@
           draftIssues.push(currentBindingWarning);
         }
         if (!projDraft.testCommand) {
-          draftIssues.push('尚未填写测试命令（待填写），请先填写后再点击“确认并派发”。');
+          draftIssues.push('填上测试命令就能开工。');
         }
         if (projDraft.reviewerStatus && !projDraft.reviewerStatus.available) {
-          draftIssues.push('独立复核不可用：Kimi、豆包、DeepSeek Pro 及 CLI 复核均未就绪（按规则严禁回退 GPT）。若现在派发，写手完成改动后将在复核阶段暂停且无法判定「完成」；请先配置 API key 或登录 Qoder/CodeBuddy CLI 后点击「重新检查」。');
+          draftIssues.push('还没有别家 AI 能做评审，到设置里加一家再开工。');
         }
         planIssuesEl.style.display = draftIssues.length > 0 ? 'flex' : 'none';
         if (draftIssues.length > 0) {
@@ -1783,7 +1775,7 @@
     projectConfirmCard.style.display = 'none';
     projectActionBanner.style.display = 'none';
     projectRoundsEl.style.display = 'none';
-    planEmptyEl.textContent = '尚未生成计划草案。在下方输入需求后，这里会展示完整子任务清单（指派、能力、依赖与完整指令），确认无误后再派发。';
+    planEmptyEl.textContent = '说说想做什么，计划写好后会显示在这里。';
 
     // 优先展示：正在运行的计划 → 未派发的草案 → 最近已完成的计划
     const showRun = activePlanRun || (currentDraft && !currentDraft.dispatched ? null : lastPlanRun);
@@ -1824,7 +1816,7 @@
       planStatusPill.textContent = showDraft.dispatchable ? '草案待确认' : '存在阻断项';
       planStatusPill.className = 'plan-status-pill';
       planNoticeEl.style.display = 'block';
-      planNoticeEl.textContent = '派发前不会调用任何团队成员。你可以继续在下方输入修改意见，或直接点击“确认派发”。';
+      planNoticeEl.textContent = '现在还能改计划，点「开工」后成员才会动手。';
       if (showDraft.projectIntentHint && !folderSuggestion) {
         revisionProjectHintEl.style.display = 'flex';
         revisionProjectHintTextEl.textContent = showDraft.projectIntentHint.text;
@@ -1896,7 +1888,7 @@
         if (t.needsReview) {
           const revBadge = document.createElement('span');
           revBadge.className = 'badge warn';
-          revBadge.textContent = '基于旧版依赖，需复核';
+          revBadge.textContent = '依赖变了，需要重新检查';
           badges.appendChild(revBadge);
         }
       }
@@ -2003,8 +1995,8 @@
           : '理解项目并出草稿';
       box.placeholder = autonomyEventsV2
         ? '回车默认先讨论，需要正式出方案点「出计划」…（Shift + Enter 换行）'
-        : '输入任务目标，或针对当前草案提出修改意见…（Shift + Enter 换行）';
-      dispatchBtn.textContent = '确认并派发';
+        : '说说要做什么，或想怎么改计划';
+      dispatchBtn.textContent = '开工';
       const hasCmd = Boolean((projTestCmd && projTestCmd.value.trim()) || (pDraft && pDraft.testCommand));
       const canProjDispatch = Boolean(pDraft && !pDraft.dispatched && hasCmd && !currentBindingWarning && !drafting && !planRunning && !actionBusy);
       dispatchBtn.disabled = !canProjDispatch;
@@ -2021,7 +2013,7 @@
       undoRoundBtn.disabled = !canUndo;
     } else {
       proposeBtn.textContent = currentDraft && !currentDraft.dispatched ? '修改计划' : '生成计划';
-      dispatchBtn.textContent = '确认派发';
+      dispatchBtn.textContent = '开工';
       undoRoundBtn.style.display = 'none';
       const canDispatch = Boolean(
         currentDraft &&
@@ -2059,7 +2051,7 @@
       lastHydratedProjectDraftKey = '';
       if (projectState) projectState.draft = null;
       renderFullLog([]);
-      statusHint.textContent = '已清空当前项目群的负责人短期上下文（PROJECT.md 与已绑定目录保留）。';
+      statusHint.textContent = '已清空近期对话，项目文件都在。';
     } else if (ev.type === 'folder-suggestion') {
       folderSuggestion = ev.suggestion || null;
       showFolderAlternatives = false;
@@ -2241,7 +2233,8 @@
         }
       }
     } catch (e) {
-      statusHint.textContent = '读取负责人状态失败：' + String(e);
+      console.warn('[project]', e);
+      statusHint.textContent = '这步没完成，再试一次。';
     } finally {
       stateLoaded = true;
       while (bufferedEvents.length > 0) {
@@ -2258,7 +2251,8 @@
       renderLeaderModelSelect();
       refreshControls();
     } catch (e) {
-      statusHint.textContent = '检查模型可用性失败：' + String(e);
+      console.warn('[project]', e);
+      statusHint.textContent = '这步没完成，再试一次。';
     }
   }
 
@@ -2285,12 +2279,13 @@
       if (res && res.ok) {
         if (res.sessionId) currentLeaderSessionId = res.sessionId;
         await loadSnapshot(true);
-        statusHint.textContent = '已清空负责人短期上下文。';
+        statusHint.textContent = '已清空近期对话。';
       } else if (res && !res.cancelled) {
-        statusHint.textContent = (res && res.detail) || '当前无法清空上下文。';
+        statusHint.textContent = (res && res.detail) || '对话没清空，再试一次。';
       }
     } catch (e) {
-      statusHint.textContent = '清空上下文失败：' + String(e);
+      console.warn('[project]', e);
+      statusHint.textContent = '这步没完成，再试一次。';
     } finally {
       actionBusy = false;
       refreshControls();
@@ -2324,7 +2319,8 @@
         statusHint.textContent = (res && res.detail) || '绑定建议目录失败。';
       }
     } catch (e) {
-      statusHint.textContent = '绑定建议目录失败：' + String(e);
+      console.warn('[project]', e);
+      statusHint.textContent = '没能选中文件夹，重新选一个。';
     } finally {
       actionBusy = false;
       refreshControls();
@@ -2359,7 +2355,8 @@
         statusHint.textContent = (res && res.detail) || '选择项目文件夹失败。';
       }
     } catch (e) {
-      statusHint.textContent = '选择文件夹失败：' + String(e);
+      console.warn('[project]', e);
+      statusHint.textContent = '没能选中文件夹，重新选一个。';
     } finally {
       actionBusy = false;
       refreshControls();
@@ -2386,7 +2383,8 @@
         statusHint.textContent = (res && res.detail) || '生成普通计划失败。';
       }
     } catch (e) {
-      statusHint.textContent = '生成普通计划失败：' + String(e);
+      console.warn('[project]', e);
+      statusHint.textContent = '这步没完成，再试一次。';
     } finally {
       actionBusy = false;
       refreshControls();
@@ -2412,7 +2410,8 @@
         statusHint.textContent = (res && res.detail) || '选择项目文件夹失败。';
       }
     } catch (e) {
-      statusHint.textContent = '选择文件夹失败：' + String(e);
+      console.warn('[project]', e);
+      statusHint.textContent = '没能选中文件夹，重新选一个。';
     } finally {
       actionBusy = false;
       refreshControls();
@@ -2424,7 +2423,7 @@
     statusHint.textContent = '';
     const res = await window.leaderApi.clearFolder({ scope: currentScope() });
     if (!res || !res.ok) {
-      statusHint.textContent = (res && res.detail) || '当前无法退出项目模式。';
+      statusHint.textContent = (res && res.detail) || '项目还没退出，等任务停下再试。';
     } else {
       if (res.spaceId) currentSpaceId = res.spaceId;
       if (typeof res.selectionRevision === 'number') currentSelectionRevision = res.selectionRevision;
@@ -2449,15 +2448,16 @@
       if (res && res.ok) {
         if (res.draft) projectState.draft = res.draft;
         statusHint.textContent = nextEnabled
-          ? '已开启 Qoder 沙盒写手（实验），已刷新沙盒/网络/TUN 状态与异厂复核清单。'
-          : '已关闭 Qoder 沙盒写手（实验），恢复默认 Codex 写手路径。';
+          ? '已启用 Qoder。'
+          : '已关闭 Qoder，接下来用 Codex。';
       } else {
         projQoderSandboxToggle.checked = Boolean(pDraft.experimentalQoderSandbox);
         statusHint.textContent = (res && res.detail) || '切换实验开关失败。';
       }
     } catch (e) {
       projQoderSandboxToggle.checked = Boolean(pDraft.experimentalQoderSandbox);
-      statusHint.textContent = '切换实验开关失败：' + String(e);
+      console.warn('[project]', e);
+      statusHint.textContent = '这步没完成，再试一次。';
     } finally {
       actionBusy = false;
       refreshControls();
@@ -2481,17 +2481,18 @@
         if (res.qoderSandbox) projectState.qoderSandbox = res.qoderSandbox;
         statusHint.textContent =
           tunTrustAction === 'grant'
-            ? '已授予当前机器此刻 Fake-IP 环境临时信任（独立 0600 文件，换网/改 DNS 自动失效）。'
+            ? '已临时信任代理，换网络或改 DNS 后需要重新确认。'
             : tunTrustAction === 'revoke'
               ? res.trustFileRemoved === true
-                ? '已撤销 Fake-IP 信任并清除 0600 信任记录。'
-                : '已撤销 Fake-IP 信任。'
+                ? '已取消代理授权。'
+                : '已取消代理授权。'
               : '已重新检测 TUN / 网络状态。';
       } else if (res && !res.cancelled) {
         statusHint.textContent = (res && res.detail) || 'TUN 状态操作失败。';
       }
     } catch (e) {
-      statusHint.textContent = 'TUN 状态操作失败：' + String(e);
+      console.warn('[project]', e);
+      statusHint.textContent = '这步没完成，再试一次。';
     } finally {
       actionBusy = false;
       refreshControls();
@@ -2522,7 +2523,8 @@
         statusHint.textContent = (res && res.detail) || '更新草稿失败。';
       }
     } catch (e) {
-      statusHint.textContent = '更新草稿失败：' + String(e);
+      console.warn('[project]', e);
+      statusHint.textContent = '这步没完成，再试一次。';
     } finally {
       actionBusy = false;
       refreshControls();
@@ -2548,7 +2550,8 @@
         statusHint.textContent = (res && res.detail) || '审批提交失败。';
       }
     } catch (e) {
-      statusHint.textContent = '审批提交失败：' + String(e);
+      console.warn('[project]', e);
+      statusHint.textContent = '没发出去，再点一次。';
     } finally {
       actionBusy = false;
       refreshControls();
@@ -2574,7 +2577,8 @@
         statusHint.textContent = (res && res.detail) || '撤销失败。';
       }
     } catch (e) {
-      statusHint.textContent = '撤销失败：' + String(e);
+      console.warn('[project]', e);
+      statusHint.textContent = '这步没完成，再试一次。';
     } finally {
       actionBusy = false;
       refreshControls();
@@ -2621,7 +2625,8 @@
         statusHint.textContent = (res && (res.detail || res.error)) || '发送失败。';
       }
     } catch (e) {
-      statusHint.textContent = '请求失败：' + String(e);
+      console.warn('[project]', e);
+      statusHint.textContent = '这步没完成，再试一次。';
     } finally {
       actionBusy = false;
       refreshControls();
@@ -2652,7 +2657,8 @@
         statusHint.textContent = (res && (res.detail || res.error)) || '起草卡审批失败。';
       }
     } catch (e) {
-      statusHint.textContent = '起草卡审批失败：' + String(e);
+      console.warn('[project]', e);
+      statusHint.textContent = '没发出去，再点一次。';
     } finally {
       actionBusy = false;
       refreshControls();
@@ -2680,13 +2686,14 @@
       });
       if (res && res.ok) {
         projectState.pendingClarification = null;
-        statusHint.textContent = skip ? '已按推荐项完成方向澄清，请继续点击「出计划」。' : '已提交你的方向选择，请继续点击「出计划」。';
+        statusHint.textContent = skip ? '已选推荐项，点「出计划」继续。' : '已记下你的选择，点「出计划」继续。';
         await loadSnapshot(false);
       } else {
-        statusHint.textContent = (res && (res.detail || res.error)) || '提交方向澄清失败。';
+        statusHint.textContent = (res && (res.detail || res.error)) || '没发出去，再点一次。';
       }
     } catch (e) {
-      statusHint.textContent = '提交方向澄清失败：' + String(e);
+      console.warn('[project]', e);
+      statusHint.textContent = '没发出去，再点一次。';
     } finally {
       actionBusy = false;
       refreshControls();
@@ -2711,10 +2718,11 @@
         projectState.independentDraft = null;
         await loadSnapshot(false);
       } else {
-        statusHint.textContent = (res && (res.detail || res.error)) || '独立候选确认派发失败。';
+        statusHint.textContent = (res && (res.detail || res.error)) || '没能开始做这版，回确认卡再试。';
       }
     } catch (e) {
-      statusHint.textContent = '独立候选确认派发失败：' + String(e);
+      console.warn('[project]', e);
+      statusHint.textContent = '这步没完成，再试一次。';
     } finally {
       actionBusy = false;
       refreshControls();
@@ -2736,13 +2744,14 @@
         requestId: 'lsel-' + Date.now().toString(36),
       });
       if (res && res.ok) {
-        statusHint.textContent = `已选定唯一候选 ${cand.memberId || cand.candidateId}，将进入测试、异厂复核与发布。`;
+        statusHint.textContent = `已选好方案，接下来跑测试和评审。`;
         await loadSnapshot(false);
       } else {
         statusHint.textContent = (res && (res.detail || res.error)) || '选定候选失败。';
       }
     } catch (e) {
-      statusHint.textContent = '选定候选失败：' + String(e);
+      console.warn('[project]', e);
+      statusHint.textContent = '这步没完成，再试一次。';
     } finally {
       actionBusy = false;
       refreshControls();
@@ -2778,7 +2787,8 @@
         statusHint.textContent = (res && res.detail) || '生成计划失败。';
       }
     } catch (e) {
-      statusHint.textContent = '请求失败：' + String(e);
+      console.warn('[project]', e);
+      statusHint.textContent = '这步没完成，再试一次。';
     } finally {
       actionBusy = false;
       refreshControls();
@@ -2808,10 +2818,11 @@
           experimentalQoderSandbox: Boolean(projQoderSandboxToggle && projQoderSandboxToggle.checked),
         });
         if (!res || (!res.ok && res.error !== 'CANCELLED')) {
-          statusHint.textContent = (res && res.detail) || (res && res.cancelled ? '' : '项目派发失败。');
+          statusHint.textContent = (res && res.detail) || (res && res.cancelled ? '' : '没开工，回计划卡再试。');
         }
       } catch (e) {
-        statusHint.textContent = '项目派发请求失败：' + String(e);
+        console.warn('[project]', e);
+        statusHint.textContent = '没开工，回计划卡再试。';
       } finally {
         actionBusy = false;
         refreshControls();
@@ -2834,10 +2845,11 @@
         providerId: selectedLeaderProvider,
       });
       if (!res || (!res.ok && res.error !== 'CANCELLED')) {
-        statusHint.textContent = (res && res.detail) || '派发失败。';
+        statusHint.textContent = (res && res.detail) || '没开工，回计划卡再试。';
       }
     } catch (e) {
-      statusHint.textContent = '派发请求失败：' + String(e);
+      console.warn('[project]', e);
+      statusHint.textContent = '没开工，回计划卡再试。';
     } finally {
       actionBusy = false;
       refreshControls();
@@ -2887,16 +2899,17 @@
           leaderBinding = res.leaderBinding || { providerId: next, settingsRevision: (leaderBinding?.settingsRevision ?? 0) + 1 };
           selectedLeaderProvider = res.leaderBinding?.providerId || next;
           statusHint.textContent = res.pending
-            ? `已排定新负责人（${label(next)}），将在下一轮首调前生效。`
-            : `已为当前群绑定负责人：${label(next)}。`;
+            ? `下一轮换 ${label(next)} 做项目经理。`
+            : `已换成 ${label(next)} 做项目经理。`;
           await loadSnapshot(false);
         } else {
           leaderModelSelect.value = selectedLeaderProvider;
-          statusHint.textContent = (res && (res.detail || res.error)) || '切换负责人失败。';
+          statusHint.textContent = (res && (res.detail || res.error)) || '没换成项目经理，再选一次。';
         }
       } catch (e) {
         leaderModelSelect.value = selectedLeaderProvider;
-        statusHint.textContent = '切换负责人失败：' + String(e);
+        console.warn('[project]', e);
+        statusHint.textContent = '这步没完成，再试一次。';
       } finally {
         actionBusy = false;
         refreshControls();
@@ -2938,7 +2951,8 @@
         statusHint.textContent = (res && res.detail) || '查找项目文件夹失败。';
       }
     } catch (e) {
-      statusHint.textContent = '查找项目文件夹失败：' + String(e);
+      console.warn('[project]', e);
+      statusHint.textContent = '没能选中文件夹，重新选一个。';
     } finally {
       actionBusy = false;
       refreshControls();
@@ -3029,7 +3043,7 @@
           if (pPlan) {
             const nTasks = Array.isArray(pPlan.tasks) ? pPlan.tasks.length : 0;
             const budget = pPlan.budget || {};
-            leaderRoleSplitBudget.textContent = `宿主复算：任务数 ${nTasks} ｜ 预估调用 ${budget.estimatedCalls ?? '-'} 次 ｜ 调用上限 ${budget.maxCalls ?? '-'} 次 ｜ 必需验收预留 ${budget.acceptanceReserve?.calls ?? '-'} 次`;
+            leaderRoleSplitBudget.textContent = `任务数 ${nTasks} ｜ 预估调用 ${budget.estimatedCalls ?? '-'} 次 ｜ 调用上限 ${budget.maxCalls ?? '-'} 次 ｜ 必需验收预留 ${budget.acceptanceReserve?.calls ?? '-'} 次`;
             leaderRoleSplitBudget.style.display = 'block';
           } else {
             leaderRoleSplitBudget.textContent = '';
@@ -3088,9 +3102,9 @@
     const card = leaderMemberView.pendingCard;
     if (card && leaderMemberCard) {
       leaderMemberCard.style.display = 'flex';
-      leaderMemberCardTitle.textContent = `二期确认卡 · ${card.source === 'owner' ? '老板直派' : '负责人计划'}（${card.planId}）`;
+      leaderMemberCardTitle.textContent = `开工确认`;
       leaderMemberCardMeta.textContent = [
-        `模式：${card.mode} · 写手：${card.memberId}（${card.writerFamily || 'alibaba'}）`,
+        `工程师：${label(card.memberId)}`,
         `目标：${card.goal}`,
         `反问：${(card.capability && card.capability.notice) || '不支持反问'}`,
       ].join('\n');
@@ -3136,7 +3150,7 @@
             answer: '已确认',
             requestId: 'lans-' + Date.now().toString(36),
           });
-          if (!res || !res.ok) statusHint.textContent = (res && res.detail) || (res && res.error) || '当前无法回答。';
+          if (!res || !res.ok) statusHint.textContent = (res && res.detail) || (res && res.error) || '回答没发出去，回卡片再试。';
           else loadLeaderMemberView();
         });
         qBox.appendChild(badge);
@@ -3224,7 +3238,7 @@
         expectedModeRevision: card.modeRevision,
         requestId: 'lconf-' + Date.now().toString(36),
       });
-      if (!res || !res.ok) statusHint.textContent = (res && res.detail) || (res && res.error) || '派发失败。';
+      if (!res || !res.ok) statusHint.textContent = (res && res.detail) || (res && res.error) || '没开工，回计划卡再试。';
       else await loadLeaderMemberView();
     });
   }

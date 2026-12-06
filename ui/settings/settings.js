@@ -86,9 +86,9 @@
   const Logos = window.UiLogos || { LOGOS: {} };
 
   const TIER_DESC = {
-    best: '每一步使用最强模型，同时最多 5 位工程师，所有计划均由另一厂商评审专家交叉审核。费用最高。',
-    balanced: '默认推荐：同时最多 3 位工程师，超过 5 步或涉及删除、付费时由另一厂商交叉审核。',
-    budget: '优先使用免费与低价模型，同时 1 位工程师，不审计划但保留异厂评审与费用上限。',
+    best: '最多 5 位工程师一起做，每份计划都由另一家 AI 看一遍。',
+    balanced: '最多 3 位工程师一起做，大计划或涉及删除、花钱时先评审。',
+    budget: '优先用免费或低价模型，每次 1 位工程师，另一家 AI 检查交付。',
   };
   const TRASH_SVG = '<svg viewBox="0 0 24 24"><path d="M4 7h16"/><path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/><path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12"/><path d="M10 11v6M14 11v6"/></svg>';
   const PROXY_DESC = {
@@ -293,7 +293,7 @@
     $('#tierd').textContent = TIER_DESC[s.tier] || TIER_DESC.balanced;
     renderSeg($('#seg-rtr'), s.roundtableMaxRounds);
     renderSeg($('#seg-queue'), s.messageWhileWorking);
-    $('#qd').textContent = s.messageWhileWorking === 'immediate' ? '立即发送，成员优先处理你的新消息' : '当前步骤完成后再处理';
+    $('#qd').textContent = s.messageWhileWorking === 'immediate' ? '立即发送，成员优先处理你的新消息' : '这一步做完后再回';
     renderSeg($('#seg-err'), s.consecutiveFailPause);
     renderSeg($('#seg-office-mode'), s.officeSceneMode);
     renderSeg($('#seg-hud-dock'), s.hudDock);
@@ -330,7 +330,7 @@
     const titleEl = $('#ext-modal-title');
     const descEl = $('#ext-modal-desc');
     const modalEl = $('#ext-confirm-modal');
-    if (titleEl) titleEl.textContent = `确认开启外部软件：${pendingExtConfirm.label}`;
+    if (titleEl) titleEl.textContent = `开启 ${pendingExtConfirm.label}`;
     if (descEl) descEl.textContent = pendingExtConfirm.consentMessage;
     if (modalEl) modalEl.classList.add('open');
   }
@@ -433,7 +433,7 @@
       '仅支持 ChatGPT Plus / Pro 订阅账号；使用量计入你的 Codex 额度。';
     const acct = signedIn && chatgptInfo.activeAccount ? (chatgptInfo.activeAccount.email || chatgptInfo.activeAccount.accountId || '已登录') : '未登录';
     tx.innerHTML = `<div class="t">ChatGPT 套餐登录<span class="tag ${signedIn ? 'ok' : ''}">${signedIn ? '已登录' : '订阅账号'}</span></div>` +
-      `<div class="d">${signedIn ? `当前账号：${acct}；` : ''}${copy}</div>`;
+      `<div class="d">${signedIn ? `已登录：${acct}；` : ''}${copy}</div>`;
     const btns = document.createElement('div');
     btns.className = 'btns';
     const btn = document.createElement('button');
@@ -517,7 +517,7 @@
       const text = bal.displayText.trim();
       if (bal.status === 'error') {
         return {
-          num: '查询失败',
+          num: '暂时查不到',
           sub: text,
           title: text,
           isOfficial,
@@ -577,7 +577,7 @@
     if (!list.length) {
       const r = document.createElement('div');
       r.className = 'row';
-      r.innerHTML = '<div class="tx"><div class="t">加载模型列表失败或暂无接口</div></div>';
+      r.innerHTML = '<div class="tx"><div class="t">暂时看不到模型列表，返回 AI 账户重试。</div></div>';
       grp.appendChild(r);
       return;
     }
@@ -634,7 +634,7 @@
       const testBtn = document.createElement('button');
       testBtn.type = 'button';
       testBtn.className = 'btn';
-      testBtn.textContent = '测连通';
+      testBtn.textContent = '测连接';
       const kd = document.createElement('div');
       kd.className = 'kd';
       kd.textContent = '';
@@ -651,7 +651,7 @@
             kd.className = 'kd ok';
             await loadKeysAndBalance();
           } else {
-            kd.textContent = (res && (res.detail || res.error)) || '保存失败';
+            kd.textContent = 'Key 没保存，检查一下有没有贴全。';
             kd.className = 'kd bad';
           }
         } finally {
@@ -666,10 +666,10 @@
         try {
           const res = await api.keysTest({ providerId: p.id });
           if (res && res.ok) {
-            kd.textContent = `连通正常（${res.latencyMs || 0} ms）`;
+            kd.textContent = `连接正常`;
             kd.className = 'kd ok';
           } else {
-            kd.textContent = (res && (res.detail || res.error)) || '连接测试失败';
+            kd.textContent = res?.error === 'NO_KEY' ? '先贴上 API Key。' : '连不上服务，检查 Key 和网络后再试。';
             kd.className = 'kd bad';
           }
         } finally {
@@ -1008,7 +1008,7 @@
           msgEl.className = 'kd ok';
           await loadKeysAndBalance();
         } else {
-          msgEl.textContent = (res && (res.detail || res.error)) || '添加失败';
+          msgEl.textContent = res?.detail || '没加上，检查填写的内容后再试。';
           msgEl.className = 'kd bad';
         }
       } finally {
@@ -1117,7 +1117,7 @@
         msg.className = 'kd ok';
         await loadMcp();
       } else {
-        msg.textContent = (res && (res.detail || res.error)) || '添加失败';
+        msg.textContent = res?.detail || '没加上，检查填写的内容后再试。';
         msg.className = 'kd bad';
       }
     });
@@ -1129,11 +1129,11 @@
     grp.textContent = '';
     const head = document.createElement('div');
     head.className = 'row';
-    head.innerHTML = '<div class="tx"><div class="t">本机外部软件检测</div><div class="d">仅只读检测安装与登录态，不启动外部会话、不读对方凭据</div></div>';
+    head.innerHTML = '<div class="tx"><div class="t">已安装的软件</div><div class="d">只看安装和登录状态，不会打开这些软件。</div></div>';
     const scanBtn = document.createElement('button');
     scanBtn.type = 'button';
     scanBtn.className = 'btn';
-    scanBtn.textContent = '重新检测';
+    scanBtn.textContent = '再查一次';
     scanBtn.addEventListener('click', async () => {
       scanBtn.disabled = true;
       scanBtn.textContent = '检测中…';
@@ -1142,7 +1142,7 @@
         await loadExternal();
       } finally {
         scanBtn.disabled = false;
-        scanBtn.textContent = '重新检测';
+        scanBtn.textContent = '再查一次';
       }
     });
     head.appendChild(scanBtn);
@@ -1339,7 +1339,7 @@
   function renderDefaultLeaderSelect(explicitVal) {
     const lSel = $('#sel-default-leader');
     if (!lSel) return;
-    const curVal = explicitVal !== undefined ? explicitVal : ((settings && settings.defaultLeader) || lSel.value || 'auto');
+    const curVal = explicitVal !== undefined ? explicitVal : (curSettings?.defaultLeader || lSel.value || 'auto');
     const API_ORDER = ['deepseek', 'kimi', 'doubao', 'zhipu', 'qwen', 'gemini'];
     const LABELS = { deepseek: 'DeepSeek', kimi: 'Kimi', doubao: '豆包', zhipu: '智谱 GLM', qwen: '千问', gemini: 'Gemini' };
     const provList = (keysData && Array.isArray(keysData.providers)) ? keysData.providers : [];
@@ -1372,7 +1372,7 @@
     }
     const oaInfo = provMap.get('openai');
     const oaConfigured = Boolean(oaInfo && (oaInfo.configured || oaInfo.hasKey));
-    addOpt('openai', oaConfigured ? 'GPT Codex CLI（外部软件）' : 'GPT Codex CLI（外部软件 · 未配置）', false);
+    addOpt('openai', oaConfigured ? 'GPT（Codex）' : 'GPT（Codex 未连接）', false);
     if (![...lSel.options].some((o) => o.value === curVal)) {
       addOpt(curVal, curVal, false);
     }

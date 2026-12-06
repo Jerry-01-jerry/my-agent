@@ -85,7 +85,7 @@ async function runTests(test) {
   await test('未点名但负责人提议圆桌时，字段不全也追问；仍不合格则停止', async () => {
     const prompts = [];
     await assert.rejects(fixture({ text: '生成登记任务单', firstReply: { roundtable: { topic: topic.topic } },
-      repairReply: plan, prompts }), /补问.*两种/);
+      repairReply: plan, prompts }), /没给出两种拆法/); // X26 文案；补问次数由下一行 prompts.length === 2 保证
     assert.equal(prompts.length, 2);
   });
   await test('已核对的圆桌在用户答完方向题后沿用', async () => {

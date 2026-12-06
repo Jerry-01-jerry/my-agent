@@ -70,17 +70,17 @@
       id: 'gemini',
       name: 'Gemini',
       color: '#8b9cff',
-      sub: '免费额度多 · Google AI Studio',
+      sub: 'Google AI Studio',
       placeholder: 'AIza...',
-      guide: '前往 <strong>aistudio.google.com/apikey</strong> 一键免费创建 API Key。',
+      guide: '前往 <strong>aistudio.google.com/apikey</strong> 免费创建 API Key。',
     },
     {
       id: 'kimi',
       name: 'Kimi',
       color: '#b9c3d3',
-      sub: '中文好 · 月之暗面开放平台',
+      sub: '月之暗面开放平台',
       placeholder: 'sk-...',
-      guide: '前往 <strong>platform.moonshot.cn</strong> 创建 API Key（自带 25 秒调用间隔保护）。',
+      guide: '前往 <strong>platform.moonshot.cn</strong> 创建 API Key。',
     },
     {
       id: 'doubao',
@@ -354,7 +354,7 @@
     const v = vendorById(state.activeVendor);
     const raw = ($('key-input').value || '').trim();
     if (raw.length < 6) {
-      setKeyStatus('请先粘贴完整的 API Key（至少 6 位）。', 'warn');
+      setKeyStatus('贴上完整的 API Key，至少 6 个字符。', 'warn');
       return;
     }
     const btn = $('btn-save-key');
@@ -365,7 +365,7 @@
       if (api && typeof api.setKey === 'function') {
         const saved = await api.setKey({ providerId: v.id, apiKey: raw });
         if (!saved || !saved.ok) {
-          setKeyStatus((saved && saved.detail) || '保存失败，请检查 Key 格式。', 'bad');
+          setKeyStatus((saved && saved.detail) || 'Key 没存上，检查一下有没有贴全。', 'bad');
           return;
         }
         const masked = (saved.provider && saved.provider.masked) || ('****' + raw.slice(-4));
@@ -380,7 +380,7 @@
           if (tested && tested.ok) {
             setKeyStatus(`已保存并连接成功（${tested.latencyMs || 0}ms）。`, 'ok');
           } else {
-            setKeyStatus(`Key 已保存，但连接测试未通过：${(tested && tested.detail) || '请稍后在设置里重试'}`, 'warn');
+            setKeyStatus(`Key 已保存，连不上服务，去设置里检查 Key 和网络。`, 'warn');
           }
         } else {
           setKeyStatus(`已安全保存（${masked}）。`, 'ok');
@@ -393,10 +393,10 @@
         $('key-input').value = '';
         renderVendorTabs();
         $('key-masked').textContent = `已记录 ${masked}`;
-        setKeyStatus(`预览模式已记录 ${v.name}（${masked}），接入主程序后将存入系统钥匙串。`, 'ok');
+        setKeyStatus(`这里没有保存 Key，可以到设置里添加 ${v.name}。`, 'ok');
       }
     } catch (err) {
-      setKeyStatus('当前主进程尚未注册密钥接口，已留桩；稍后可在设置页完成配置。', 'warn');
+      setKeyStatus('这里还不能保存，去设置里的 AI 账户加 Key。', 'warn');
     } finally {
       btn.disabled = false;
     }
@@ -405,7 +405,7 @@
   async function signInChatGpt() {
     const btn = $('btn-chatgpt-login');
     btn.disabled = true;
-    setKeyStatus('正在拉起浏览器登录 ChatGPT（仅支持 Plus / Pro，用量计入你的 Codex 额度）…', '');
+    setKeyStatus('正在打开浏览器登录 ChatGPT…', '');
     try {
       if (api && typeof api.signInChatGpt === 'function') {
         const res = await api.signInChatGpt();
@@ -414,15 +414,15 @@
           if (!state.members.includes('openai')) state.members.push('openai');
           renderVendorTabs();
           renderVendorPanel();
-          setKeyStatus('ChatGPT 套餐登录成功（用量计入你的 Codex 额度）。', 'ok');
+          setKeyStatus('已登录，用量计入 Codex 额度。', 'ok');
         } else {
-          setKeyStatus((res && res.detail) || 'ChatGPT 登录未完成，请重试或改贴 API Key。', 'warn');
+          setKeyStatus('ChatGPT 还没登录，再试一次或贴 API Key。', 'warn');
         }
       } else {
-        setKeyStatus('请在主程序里点击登录（仅支持 Plus / Pro，用量计入 Codex 额度）。', 'warn');
+        setKeyStatus('用 Plus 或 Pro 账号登录，费用计入 Codex 额度。', 'warn');
       }
     } catch (_) {
-      setKeyStatus('主进程尚未接入 ChatGPT 登录通道，可先贴 API Key 或稍后在设置里登录。', 'warn');
+      setKeyStatus('这里暂时登不了 ChatGPT，可以贴 Key 或去设置里登录。', 'warn');
     } finally {
       btn.disabled = false;
     }
@@ -468,10 +468,10 @@
     const badge = $('cross-vendor-badge');
     if (state.members.length >= 2) {
       badge.className = 'badge-ok';
-      badge.textContent = `已选 ${state.members.length} 家 · 满足异厂互查`;
+      badge.textContent = `已选 ${state.members.length} 家，可以交叉检查`;
     } else {
       badge.className = 'badge-warn';
-      badge.textContent = '建议至少选 2 家不同厂商以启用异厂互查';
+      badge.textContent = '再选一家 AI 来检查。';
     }
   }
 
@@ -600,7 +600,7 @@
     });
     $('btn-pick-folder').addEventListener('click', async () => {
       if (!api || typeof api.pickFolder !== 'function') {
-        $('folder-path').textContent = '预览模式无法调起系统目录选择器（主程序可用）';
+        $('folder-path').textContent = '这里打不开文件夹选择器，可以到项目里再选。';
         return;
       }
       try {
@@ -614,7 +614,7 @@
     });
     $('btn-clear-folder').addEventListener('click', () => {
       state.folderPath = null;
-      $('folder-path').textContent = '未绑定文件夹（可稍后绑定）';
+      $('folder-path').textContent = '还没选文件夹';
       $('btn-clear-folder').style.display = 'none';
     });
     $('btn-enter-app').addEventListener('click', finishOnboarding);

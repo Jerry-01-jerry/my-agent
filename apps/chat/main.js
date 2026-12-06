@@ -35,6 +35,7 @@ function registerChatIpc(ipcMain, service) {
       content: payload.content,
       providerId: payload.providerId || null,
       model: payload.model || null,
+      retryId: payload.retryId || null,
       streamId,
       onDelta: (delta, meta) => {
         if (sender && typeof sender.isDestroyed === 'function' && !sender.isDestroyed()) {
@@ -42,6 +43,7 @@ function registerChatIpc(ipcMain, service) {
             streamId: meta.streamId,
             conversationId: meta.conversationId,
             delta,
+            reasoning: meta.reasoning,
           });
         }
       },
@@ -64,13 +66,13 @@ function registerChatIpc(ipcMain, service) {
   });
 }
 
-function createWindow(BrowserWindow) {
+function createWindow(BrowserWindow, nativeTheme) {
   const win = new BrowserWindow({
     width: 1180,
     height: 780,
     minWidth: 1024,
     minHeight: 700,
-    backgroundColor: '#000000',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#212121' : '#ffffff',
     title: 'my-agent 聊天',
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     trafficLightPosition: process.platform === 'darwin' ? { x: 16, y: 16 } : undefined,
@@ -83,7 +85,10 @@ function createWindow(BrowserWindow) {
     },
   });
 
-  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) require('electron').shell.openExternal(url).catch(() => {});
+    return { action: 'deny' };
+  });
   win.webContents.on('will-navigate', (e, url) => {
     if (!String(url || '').startsWith('file://')) {
       e.preventDefault();
@@ -95,7 +100,7 @@ function createWindow(BrowserWindow) {
 }
 
 function bootElectronApp() {
-  const { app, BrowserWindow, ipcMain } = require('electron');
+  const { app, BrowserWindow, ipcMain, nativeTheme } = require('electron');
   app.setName('my-agent 聊天');
 
   let service = null;
@@ -105,11 +110,11 @@ function bootElectronApp() {
     const dataDir = path.join(app.getPath('userData') || getDefaultDataDir(), 'chat-history');
     service = createChatService({ dataDir });
     registerChatIpc(ipcMain, service);
-    mainWindow = createWindow(BrowserWindow);
+    mainWindow = createWindow(BrowserWindow, nativeTheme);
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) {
-        mainWindow = createWindow(BrowserWindow);
+        mainWindow = createWindow(BrowserWindow, nativeTheme);
       }
     });
   });

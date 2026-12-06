@@ -52,7 +52,8 @@ async function runNodeTests() {
   await runCase('X1-U1 撞上限：卡上写「工程师撞到了…已花 ¥A，已经…，还差 …。再花 ¥B 接着做？」，¥B 优先用本任务原预算', async () => {
     const m = c4.buildResumeCardModel({ type: 'writer_resumable', stopCode: 'MAX_TOTAL_TOKENS', resumable: true, resume: stubResume(), budgetYuan: 2.5 });
     assert.strictEqual(m.canResume, true);
-    assert.ok(m.text.startsWith('工程师撞到了本任务的上限，先停下了。'), m.text);
+    // X26 文案：保留原先断言的状态和用户操作。
+    assert.ok(m.text.startsWith('这次任务用完了额度，工程师先停下了。'), m.text);
     assert.ok(!m.text.includes('写手'), '不用旧角色名「写手」：' + m.text);
     assert.ok(m.text.includes('已花 ¥1.23'), m.text);
     assert.ok(m.text.includes('已经写好 index.html（改了 index.html、style.css）'), '去叠词且文件不重复：' + m.text);

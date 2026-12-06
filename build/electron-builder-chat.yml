@@ -40,6 +40,9 @@ files:
   - router.js
   - deepseek.js
   - apps/chat/**/*
+  - ui/theme.css
+  - ui/chat-message.css
+  - ui/chat-message.js
   - ui/interact.css
   - ui/rubber-scroll.js
   - ui/tooltip.js

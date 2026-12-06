@@ -121,22 +121,33 @@ function createChatStore({ dataDir = getDefaultDataDir() } = {}) {
     return items;
   }
 
-  function appendMessage(id, msg = {}) {
+  function writeMessage(id, msg = {}, replaceId = null) {
     const conv = getConversation(id);
     if (!conv) return null;
+    const index = replaceId ? conv.messages.findIndex(entry => entry.id === replaceId && entry.role === 'assistant') : -1;
+    if (replaceId && index < 0) return null;
+    const previous = conv.messages[index];
     const role = ['user', 'assistant', 'system'].includes(msg.role) ? msg.role : 'user';
     const content = typeof msg.content === 'string' ? msg.content : '';
     const entry = {
-      id: `m_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+      id: previous?.id || `m_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
       role,
       content,
-      timestamp: typeof msg.timestamp === 'number' ? msg.timestamp : Date.now(),
+      timestamp: previous?.timestamp ?? (typeof msg.timestamp === 'number' ? msg.timestamp : Date.now()),
       ...(msg.providerId ? { providerId: String(msg.providerId) } : {}),
       ...(msg.model ? { model: String(msg.model) } : {}),
       ...(msg.observedModel ? { observedModel: String(msg.observedModel) } : {}),
       ...(msg.usage && typeof msg.usage === 'object' ? { usage: msg.usage } : {}),
       ...(msg.cancelled ? { cancelled: true } : {}),
+      ...(msg.sources?.length ? { sources: msg.sources } : {}),
+      ...(msg.reasoning ? { reasoning: msg.reasoning, thoughtMs: msg.thoughtMs } : {}),
     };
+    if (previous) {
+      conv.messages[index] = entry;
+      conv.updatedAt = Date.now();
+      writeJsonAtomic(convFilePath(id), conv);
+      return { conversation: conv, message: entry };
+    }
     conv.messages.push(entry);
     conv.updatedAt = entry.timestamp;
     if (role === 'user' && (conv.title === '新对话' || !conv.title) && content.trim()) {
@@ -212,7 +223,7 @@ function createChatStore({ dataDir = getDefaultDataDir() } = {}) {
     listConversations,
     getConversation,
     createConversation,
-    appendMessage,
+    appendMessage: writeMessage,
     updateConversation,
     deleteConversation,
     getSettings,
