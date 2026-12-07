@@ -23,7 +23,7 @@ const {
 
 const DEEPSEEK_BALANCE_URL = 'https://api.deepseek.com/user/balance';
 const KIMI_BALANCE_URL = 'https://api.moonshot.cn/v1/users/me/balance';
-const ALLOWED_BALANCE_HOSTS = new Set(['api.deepseek.com', 'api.moonshot.cn']);
+const ALLOWED_BALANCE_HOSTS = new Set(['api.deepseek.com', 'api.moonshot.cn', 'api.moonshot.ai']);
 
 const DEFAULT_COOLDOWN_MS = 30 * 60 * 1000; // 30 分钟
 const SHORT_BACKOFF_BASE_MS = 30 * 1000; // P1-6: 限速短退避 30s 起、翻倍、最多 3 次
@@ -232,11 +232,19 @@ async function fetchDeepSeekBalance(apiKey, { httpGet = defaultHttpGet, timeoutM
   return { status: 'unknown', amount: null, currency: null, isAvailable };
 }
 
-async function fetchKimiBalance(apiKey, { httpGet = defaultHttpGet, timeoutMs = HTTP_TIMEOUT_MS } = {}) {
+async function fetchKimiBalance(apiKey, { httpGet = defaultHttpGet, timeoutMs = HTTP_TIMEOUT_MS, baseUrl } = {}) {
   if (!apiKey || typeof apiKey !== 'string' || !apiKey.trim()) {
     return { status: 'unconfigured', amount: null, currency: null, isAvailable: null };
   }
-  const res = await httpGet(KIMI_BALANCE_URL, {
+  let url = KIMI_BALANCE_URL;
+  if (baseUrl) {
+    const international = isAllowedBalanceHost(baseUrl, 'api.moonshot.ai');
+    if (international) url = 'https://api.moonshot.ai/v1/users/me/balance';
+    else if (!isAllowedBalanceHost(baseUrl, 'api.moonshot.cn')) {
+      return { status: 'error', amount: null, currency: null, isAvailable: null };
+    }
+  }
+  const res = await httpGet(url, {
     headers: {
       Accept: 'application/json',
       Authorization: 'Bearer ' + apiKey.trim(),
@@ -256,7 +264,7 @@ async function fetchKimiBalance(apiKey, { httpGet = defaultHttpGet, timeoutMs = 
   return {
     status: 'ok',
     amount: num,
-    currency: 'CNY',
+    currency: url === KIMI_BALANCE_URL ? 'CNY' : 'USD',
     isAvailable: num > 0,
   };
 }
@@ -1243,11 +1251,11 @@ function createQuotaService(deps = {}) {
         } else if (providerId === 'kimi') {
           const key = hostCfg.kimi && hostCfg.kimi.apiKey;
           const bizUrl = hostCfg.kimi && hostCfg.kimi.baseUrl;
-          if (usingDefaultHttp && bizUrl && !isAllowedBalanceHost(bizUrl, 'api.moonshot.cn')) {
+          if (usingDefaultHttp && bizUrl && !['api.moonshot.cn', 'api.moonshot.ai'].some(host => isAllowedBalanceHost(bizUrl, host))) {
             if (cur.fetchedAt !== null) cur.stale = true;
             else cur.status = 'unknown';
           } else {
-            const res = await fetchKimiBalance(key, { httpGet });
+            const res = await fetchKimiBalance(key, { httpGet, ...(usingDefaultHttp ? { baseUrl: bizUrl } : {}) });
             if (res.status === 'ok') {
               cur.status = 'ok';
               cur.amount = res.amount;

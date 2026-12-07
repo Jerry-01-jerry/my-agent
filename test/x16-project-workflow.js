@@ -202,12 +202,19 @@ async function run() {
     const daily = JSON.parse(fs.readFileSync(path.join(budgets, dailyFile), 'utf8'));
     assert.deepEqual(new Set(Object.values(daily.reservations).map(call => call.purpose)), new Set(['owner_chat', 'drafting']));
     assert.ok(Object.values(daily.reservations).every(call => call.status === 'settled'));
-    assert.match(await js('document.querySelector("[data-work-approval]").innerText'), /GPT[\s\S]*开工成员[\s\S]*开工/);
+    assert.match(await js('document.querySelector("[data-work-approval]").innerText'), /开工成员[\s\S]*GPT[\s\S]*开工/);
+    assert.equal(await js('document.querySelector("[data-work-approval] .v32-roster-sel").value'), 'deepseek');
     assert.equal(await js('document.querySelector("[data-work-approval] .v32-think-box").open'), false);
     await shot('06-带阵容的开工卡.png');
     passed++;
 
-    await js('document.querySelector("#group-log [data-work-approval] button.pri").click()');
+    await js(`(() => {
+      const card = document.querySelector('#group-log [data-work-approval]');
+      const writer = card.querySelector('.v32-roster-sel');
+      writer.value = 'openai';
+      writer.dispatchEvent(new Event('change', { bubbles: true }));
+      card.querySelector('button.pri').click();
+    })()`);
     await waitFor('currentSpaceMeta().memberIds.includes("openai") && currentSpaceMeta().memberIds.includes("doubao")');
     await waitFor('Boolean(document.querySelector("[data-dm-member=openai]") && document.querySelector("[data-dm-member=doubao]"))');
     await waitFor(displayed('开始 制作两页演示文稿'));
@@ -216,8 +223,8 @@ async function run() {
 
     await waitFor(displayed('已接手（GPT（Codex CLI） 超时'));
     await shot('08-Codex超时自动接手.png');
-    await waitFor(displayed('正在读 说明会.txt'));
-    await waitFor(displayed('正在制作演示文稿'));
+    await waitFor(displayed('已读 说明会.txt'));
+    await waitFor(displayed('已制作演示文稿'));
     await shot('09-逐步更新进度.png');
     assert.equal(failedCli, 1);
     passed++;

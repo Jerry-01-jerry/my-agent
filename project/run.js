@@ -1,7 +1,7 @@
 // 第六轮项目模式核心：Skill 热读、独立复核、多轮状态机、审批门禁、连续问题停机、撤销与五段式收尾摘要。
 const { formatCodexServiceError } = require('../providers/openai');
 const { getProjectConfig: getKimiProjectConfig } = require('../providers/kimi');
-const { isDocumentPath, requestedDocument, requestedPageCount, verifyDocuments } = require('./document-delivery');
+const { isDocumentPath, requestedDocument, requestedPageCount, verifyDocuments, reviewCopyPath } = require('./document-delivery');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -2378,7 +2378,9 @@ function createProjectManager(deps = {}) {
   }
 
   let planSeq = 0;
-  let revisionSeq = 0;
+  let revisionSeq = getConversationLog().reduce((revision, entry) =>
+    entry.kind === 'work_plan' && Number.isSafeInteger(entry.revision)
+      ? Math.max(revision, entry.revision) : revision, 0);
   let actionSeq = 0;
 
   let selectedFolder = null; // { folderId, projectId, displayPath, isGitRepo, sensitiveFiles, sensitiveWarning }
@@ -6198,6 +6200,18 @@ function createProjectManager(deps = {}) {
     return /^(?:(?:那就|那|好[，, ]*|可以[，, ]*)?开始(?:吧|呀|啊|啦)?(?:[，, ]*你在等什么)?|开工(?:吧|呀)?)[！!。？? ]*$/.test(text);
   }
 
+  function invitesPlan(text) {
+    return /(?:现在出计划可以吗|(?:是否|要不要|可以现在|现在可以|需要我|要我)(?:现在)?(?:就)?(?:安排)?(?:出|起草|写)(?:一[份个]?)?计划|(?:没问题|同意)(?:的话)?[，, ]*(?:我)?(?:现在|这就|就)(?:就)?(?:安排)?(?:出|起草|写)(?:一[份个]?)?计划)/.test(text || '');
+  }
+
+  function normalizeDiscussionReply(text) {
+    return text.replace(/[^。！？!?\n]+[。！？!?]?/g, sentence => {
+      if (invitesPlan(sentence)) return sentence;
+      return sentence.replace(/(?:那)?(?:我(?:们)?)?(?:这就|现在就|马上|立即|接下来会|会先)(?:安排|开始)?(?:出|起草|写|拟定)[^，,；;。！？!?]{0,14}?计划[。！!]?/g,
+        '现在出计划可以吗？');
+    });
+  }
+
   function originalOwnerWords(entries) {
     return entries.filter(entry => entry.kind === 'user' && !entry.planAction)
       .map(entry => entry.displayText ?? entry.text).filter(Boolean).join('\n');
@@ -6210,10 +6224,14 @@ function createProjectManager(deps = {}) {
     const chatView = payload.chatView === 'leader' ? 'leader' : 'main';
     const log = getConversationLog().filter(entry => entry.chatView === chatView);
     const words = typeof payload.text === 'string' ? payload.text.trim() : '';
-    const start = desktopProject && !payload.retryId && isStartRequest(words);
+    const latest = log.at(-1);
+    const clarification = desktopProject ? getDesktopClarification(chatView) : null;
+    const agreed = /^(?:好(?:的|呀|啊|吧)?|行(?:的|啊|吧)?|可以|没问题|同意|确认|ok|okay|yes)[！!。．.，,\s]*$/i.test(words)
+      && ((latest?.kind === 'leader' && invitesPlan(latest.text))
+        || (latest?.kind === 'work_clarification' && latest.cardId === clarification?.requirementId));
+    const start = desktopProject && !payload.retryId && (isStartRequest(words) || agreed);
     if (payload.action === 'plan' || start) {
       if (!desktopProject) return proposeProject(payload);
-      const clarification = getDesktopClarification(chatView);
       if (payload.clarificationId && clarification?.requirementId !== payload.clarificationId) {
         return { ok: false, error: 'CARD_NOT_FOUND', detail: '这张卡已过期。' };
       }
@@ -6238,7 +6256,10 @@ function createProjectManager(deps = {}) {
         if (!text) return { ok: false, error: 'EMPTY_TEXT', detail: '找不到上次的需求，请重新发一下。' };
         return proposeProject({ ...payload, text, ownerWords, chatView, planUserText: '接着做', planAction: true,
           recentPlanContext: ['继续上一次运行，保留现有交付，只做未完成的工作。', delivery.text,
-            files.length ? '已合并的文件：' + files.join('、') : '上次没有合并交付文件。'].join('\n') });
+            files.length ? '已合并的文件：' + files.join('、') : '上次没有合并交付文件。',
+            delivery.pendingReviewFiles?.length ? '已保存待评审的文件：' + delivery.pendingReviewFiles.join('、') : '',
+          ].filter(Boolean).join('\n') }, delivery.pendingReviewFiles?.length
+            ? { runId: delivery.runId, files: delivery.pendingReviewFiles } : null);
       }
       const chat = log.filter(entry => entry.kind === 'leader' ||
         (entry.kind === 'user' && !isStartRequest(entry.text))).slice(-8);
@@ -6296,7 +6317,7 @@ function createProjectManager(deps = {}) {
       .slice(-8)
       .map(m => `${m.kind === 'user' ? '老板' : '项目经理'}：${m.text.trim().slice(0, 400)}`);
     const promptText = [
-      '像真人一样直接回答老板的问题。需求明确时可以顺带问一句是否现在出计划。',
+      '直接回答老板的问题。这里只讨论，不能出计划、派活或开工。需求明确时，可以用「现在出计划可以吗？」请老板确认。不要承诺正在安排或稍后自动完成任何动作。',
       `当前项目目录：${path.basename(binding.realPath)}`,
       prefBlock,
       recentLog.length ? '最近对话：\n' + recentLog.join('\n') : '',
@@ -6306,11 +6327,22 @@ function createProjectManager(deps = {}) {
     const attachments = original?.attachments || payload.attachments;
     const requestId = typeof payload.requestId === 'string' ? payload.requestId : undefined;
     const thought = captureThought();
+    let pendingText = '';
     const emitDelta = (delta, reasoning = false) => {
       if (!delta) return;
       if (reasoning) thought.add(delta);
       else thought.answer();
       onEvent({ type: 'leader_delta', requestId, delta, reasoning });
+    };
+    const streamDiscussion = delta => {
+      if (!delta) return;
+      if (!desktopProject) return emitDelta(delta);
+      thought.answer();
+      pendingText += delta;
+      const ends = Math.max(...['。', '！', '？', '\n'].map(mark => pendingText.lastIndexOf(mark))) + 1;
+      if (!ends) return;
+      emitDelta(normalizeDiscussionReply(pendingText.slice(0, ends)));
+      pendingText = pendingText.slice(ends);
     };
     const controller = new AbortController();
     ownerChatController = controller;
@@ -6319,14 +6351,15 @@ function createProjectManager(deps = {}) {
         binding, promptText, readyIds: await resolveReadyIds(), selectedLeader, budgetLedger: ledger,
         signal: controller.signal,
         budgetPurpose: 'owner_chat', approvalModeRevision, includeReferenceSummary: false, isDiscussion: true, fastChat: true,
-        onDelta: emitDelta, onReasoning: delta => emitDelta(delta, true), images,
+        onDelta: streamDiscussion, onReasoning: delta => emitDelta(delta, true), images,
       });
       if (controller.signal.aborted) return { ok: false, error: ErrorCode.CANCELLED };
       if (!res.ok) return chatBudgetError(res);
       const secrets = resolveAllHostSecrets();
-      const sources = sourcesForReply(res.sources, text, res.text)
+      const replyText = desktopProject ? normalizeDiscussionReply(res.text || '') : res.text || '';
+      const sources = sourcesForReply(res.sources, text, replyText)
         ?.map(({ title, url }) => ({ title: redactText(title || '', secrets), url: redactText(url, secrets) }));
-      const reply = { kind: 'leader', chatView, text: res.text || '', providerId: res.providerId, model: res.model,
+      const reply = { kind: 'leader', chatView, text: replyText, providerId: res.providerId, model: res.model,
         sources, reasoning: undefined, thoughtMs: undefined, ...thought.finish(value => redactText(value, secrets)) };
       if (retry) {
         replaceLog(retry.id, reply);
@@ -6343,14 +6376,14 @@ function createProjectManager(deps = {}) {
       }
       return { ok: true, mode: 'discuss', planCreated: false, draft: null, reply: reply.text,
         providerId: res.providerId, model: res.model,
-        suggestPlan: /出计划|起草计划|可以开工/.test(reply.text),
+        suggestPlan: invitesPlan(reply.text),
         budgetSnapshot: ledger ? ledger.getSnapshot() : null };
     } finally {
       ownerChatController = null;
     }
   }
 
-  async function proposeProject(payload = {}) {
+  async function proposeProject(payload = {}, reviewSource = null) {
     if (!isPlainObject(payload)) {
       return { ok: false, error: 'INVALID_INPUT', detail: '参数格式不正确。' };
     }
@@ -7095,6 +7128,7 @@ function createProjectManager(deps = {}) {
         } : {}),
         userWords: text,
         ownerWords,
+        ...(documentSpec && reviewSource ? { reviewSource } : {}),
         ...(documentSpec ? { documentSpec: { ...documentSpec, pages: documentSpec.pages || requestedPageCount(goal) } } : {}),
         planId,
         revision,
@@ -8636,6 +8670,7 @@ function createProjectManager(deps = {}) {
       featurePlan: targetDraft.featurePlan,
       desktopWork: Boolean(targetDraft.desktopWork),
       documentSpec: targetDraft.documentSpec,
+      reviewSource: targetDraft.reviewSource,
       ownerWords: targetDraft.ownerWords,
       initialRoundPlan: targetDraft.roundPlan,
       initialTopoOrder: targetDraft.topoOrder.slice(),
@@ -8877,7 +8912,8 @@ function createProjectManager(deps = {}) {
         : task ? '工程师没能完成「' + task.title + '」。' : '交付没能合并到项目文件夹。';
       appendLog({ kind: 'delivery', chatView: 'main', runId: run.runId, providerId: run.roundLeader?.providerId,
         text: redactText(text, resolveAllHostSecrets()), technicalDetail: redactText(summaryText, resolveAllHostSecrets()),
-        deliverables: run.deliverables || [], canContinue: run.status !== 'completed',
+        deliverables: run.deliverables || [], pendingReviewFiles: run.pendingReviewFiles,
+        canContinue: run.status !== 'completed',
         continueContext: { text: run.userWords, ownerWords: run.ownerWords,
           files: run.featureEvidence?.merges.flatMap(merge => merge.files) || [] } });
       return;
@@ -9094,17 +9130,21 @@ function createProjectManager(deps = {}) {
     return checked;
   }
 
-  function selectDesktopReviewer(plan, readyIds, leaderId) {
-    const writers = new Set(plan.tasks.filter(task => task.capability === 'projectWrite')
+  function desktopReviewers(plan, readyIds, leaderId) {
+    const writers = new Set(plan.tasks
       .map(task => resolveModelVendorPolicy(task.model, task.providerId).vendor));
     const descriptors = registeredProjectModels({ includeMultiModels: true })
       .filter(d => REVIEWER_POOL_IDS.has(d.memberId) && d.reviewEligible)
       .sort((a, b) => Number(a.memberId === leaderId) - Number(b.memberId === leaderId));
     const seats = descriptors.map(d => ({ providerId: d.memberId, model: d.model, strength: d.defaultStrength }));
-    return [plan.reviewerPreference, ...seats].filter(Boolean).find(candidate =>
+    return [plan.reviewerPreference, ...seats].filter(Boolean).filter(candidate =>
       readyIds.includes(candidate.providerId) && !writers.has(resolveModelVendorPolicy(candidate.model, candidate.providerId).vendor)
         && desktopBillable(candidate.providerId, candidate.model)
-        && (getReviewerProvider?.(candidate.providerId)?.projectChat || getProvider?.(candidate.providerId)?.projectChat)) || null;
+        && (getReviewerProvider?.(candidate.providerId)?.projectChat || getProvider?.(candidate.providerId)?.projectChat));
+  }
+
+  function selectDesktopReviewer(plan, readyIds, leaderId) {
+    return desktopReviewers(plan, readyIds, leaderId)[0] || null;
   }
 
   function openDesktopWorkLedger(run, draft, readyIds, approvalStore, bindingEpoch) {
@@ -9118,7 +9158,8 @@ function createProjectManager(deps = {}) {
     const assignments = run.initialRoundPlan.tasks.map(task => asSeat(task, 'work'));
     const reviewer = run.initialRoundPlan.reviewerPreference;
     const reviewSeat = reviewer && asSeat(reviewer, 'review');
-    if (reviewSeat) assignments.push(reviewSeat);
+    run.desktopReviewers = desktopReviewers(run.initialRoundPlan, readyIds, run.roundLeader?.providerId);
+    for (const candidate of run.desktopReviewers) assignments.push(asSeat(candidate, 'review'));
     const alternateModels = desktopRosterOptions({ capability: 'projectWrite' }, readyIds, { includeExternal: false })
       .filter(seat => seat.vendor !== reviewSeat?.family);
     run.desktopFallbacks = alternateModels;
@@ -9178,9 +9219,12 @@ function createProjectManager(deps = {}) {
     try {
       result = await send();
     } finally {
-      const actual = projectCallSpend(provider, model, result, pricingTable);
+      const authRejected = result?.error === ErrorCode.AUTH && result.status === 401 && !result.usage;
+      const actual = authRejected
+        ? { unit: reserved.reservation.unit, amount: 0, quality: 'reported' }
+        : projectCallSpend(provider, model, result, pricingTable);
       try {
-        await ledger.settle(reservationId, { callId: result?.callId || (result?.ok || result?.usage ? reservationId : null), unit: actual.unit, amount: actual.amount, quality: actual.quality,
+        await ledger.settle(reservationId, { callId: result?.callId || (result?.ok || result?.usage || authRejected ? reservationId : null), unit: actual.unit, amount: actual.amount, quality: actual.quality,
           outcome: result?.ok ? 'ok' : (result?.error || 'error') });
       } catch (_) {
         // An unsettled send keeps its reservation.
@@ -9573,13 +9617,22 @@ function createProjectManager(deps = {}) {
     if (run.qualityTier === 'budget') writerCandidates.sort((a, b) => priceRank(a) - priceRank(b));
     if (run.qualityTier === 'balanced') writerCandidates.sort((a, b) => Number(a.paid) - Number(b.paid));
     run.writerResumes = require('./writer-resume').createWriterResumes();
-    const progress = (providerId, text) => {
+    const progressRows = new Map();
+    const endProgress = key => {
+      const row = progressRows.get(key);
+      if (!row) return;
+      progressRows.delete(key);
+      replaceLog(row.id, { progressDone: true });
+    };
+    const progress = (key, providerId, text) => {
       if (!run.desktopWork || !isRunAlive(run)) return;
-      const last = getConversationLog().at(-1);
-      if (last?.kind === 'work_progress' && last.runId === run.runId && last.providerId === providerId && last.text === text) {
+      const last = progressRows.get(key);
+      if (last && last.providerId === providerId && last.text === text) {
         replaceLog(last.id, { repeatCount: (last.repeatCount || 1) + 1 });
       } else {
-        appendLog({ kind: 'work_progress', chatView: 'main', runId: run.runId, providerId, text });
+        endProgress(key);
+        const row = appendLog({ kind: 'work_progress', chatView: 'main', runId: run.runId, providerId, text });
+        if (row) progressRows.set(key, row);
       }
     };
     const speak = (workRole, providerId, text) => {
@@ -9598,6 +9651,7 @@ function createProjectManager(deps = {}) {
     }
     function membersFor(role, task) {
       const card = formatRoleCardForPrompt({ role, task });
+      const key = role === 'writer' ? task.id : 'review';
       function wrap(provider) {
         if (!provider) return provider;
         return { ...provider, projectChat(messages, options) {
@@ -9616,7 +9670,7 @@ function createProjectManager(deps = {}) {
         getProvider: id => wrap(getProvider?.(id) || getReviewerProvider?.(id)),
         config, pricingTable, writerCandidates, ...(mcpConfig ? { mcp: mcpConfig } : {}),
         invoke: (selection, send) => invokeRunMember(run, selection, send),
-        taskTimeoutMs, onProgress: progress,
+        taskTimeoutMs, onProgress: (id, text) => progress(key, id, text), onProgressSettled: () => endProgress(key),
         onWriterTakeover: (id, task) => {
           if (!run.desktopWork || !isRunAlive(run)) return;
           onEvent({ type: 'project-writer-takeover', runId: run.runId, providerId: id });
@@ -9624,6 +9678,11 @@ function createProjectManager(deps = {}) {
           speak('engineer', id, '收到，我来接着做。');
         },
         onReviewStart: id => speak('manager', manager, '@' + memberName(id) + '，请检查交付结果。'),
+        onReviewSettled: () => endProgress(key),
+        onReviewAuthFailure: (id, fallbackId) => {
+          if (fallbackId) speak('manager', manager, memberName(id) + ' 的 key 无效，去设置里重贴，或换一位评审专家。'
+            + '已换 ' + memberName(fallbackId) + ' 继续评审。');
+        },
         onReviewFinished: (id, feature, count) => speak('reviewer', id, count
           ? '我检查了「' + feature.name + '」，有 ' + count + ' 处需要改。'
           : '我检查了「' + feature.name + '」，可以交付。'),
@@ -9649,11 +9708,15 @@ function createProjectManager(deps = {}) {
       });
     }
     await require('./feature-run').executeFeaturePlan({
-      write: (task, ...rest) => {
+      write: async (task, ...rest) => {
         speak('engineer', rest[3]?.providerId || task.providerId, rest[1]?.length ? '收到，我来处理评审指出的问题。' : '收到，我来做「' + task.title + '」。');
-        progress(task.providerId, '开始 ' + task.title);
+        progress(task.id, task.providerId, '开始 ' + task.title);
         const card = formatRoleCardForPrompt({ role: 'writer', task });
-        return membersFor('writer', task).write({ ...task, systemPrompt: card, roleCard: card }, ...rest);
+        try {
+          return await membersFor('writer', task).write({ ...task, systemPrompt: card, roleCard: card }, ...rest);
+        } finally {
+          endProgress(task.id);
+        }
       },
       review: input => membersFor('reviewer', { title: input.feature.name,
         acceptanceText: input.acceptance.map(a => a.text).join('；') }).review(input),
@@ -9672,14 +9735,15 @@ function createProjectManager(deps = {}) {
         if (isRunAlive(run) && result.decision === 'approve') run.status = run.phase = 'running';
         return result;
       },
-      test: (binding, files) => {
-        if (run.documentSpec) {
-          progress(manager, '正在检查交付文件…');
-          return verifyDocuments(binding, files, run.documentSpec);
+      test: async (binding, files) => {
+        progress('test', manager, run.documentSpec ? '正在检查交付文件…' : '正在跑测试…');
+        try {
+          if (run.documentSpec) return verifyDocuments(binding, files, run.documentSpec);
+          return await testRunnerFn(binding, run.testCommand, { timeoutMs: testTimeoutMs, signal: run.signal,
+            forceUnsandboxed: forceUnsandboxedTests });
+        } finally {
+          endProgress('test');
         }
-        progress(manager, '正在跑测试…');
-        return testRunnerFn(binding, run.testCommand, { timeoutMs: testTimeoutMs, signal: run.signal,
-          forceUnsandboxed: forceUnsandboxedTests });
       },
     });
     run.status = run.phase = 'completed';
@@ -16014,6 +16078,7 @@ function createProjectManager(deps = {}) {
     openRunBudgetLedger: options => openRunBudgetLedger(options),
     recordMemberTrackRecord,
     handleOwnerMessage,
+    getPendingReviewDocument: (runId, file) => reviewCopyPath(backupBaseDir, runId, file),
     callOwnerChat,
     isOwnerChatBusy: () => Boolean(ownerChatController),
     handleMemberEscalation,

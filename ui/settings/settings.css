@@ -27,7 +27,8 @@ html, body {
 }
 .win {
   display: grid;
-  grid-template-columns: 196px 1fr;
+  grid-template-columns: 196px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   height: 100vh;
 }
 .nav {
@@ -123,9 +124,10 @@ html, body {
   line-height: 1.5;
 }
 .main {
+  min-height: 0;
+  -webkit-app-region: no-drag;
   overflow-y: auto;
-  overscroll-behavior-y: auto;
-  contain: layout style;
+  overscroll-behavior-y: contain;
   position: relative;
   background: var(--bg);
 }

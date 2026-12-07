@@ -443,7 +443,7 @@ function loadHostReviewerConfig(envMod = env, { secretStore = null } = {}) {
         const cred = activeStore.getProviderCredential(id);
         if (cred && cred.apiKey && cred.source !== 'env') {
           out[id] = {
-            ...(out[id] || {}),
+            ...(id === 'kimi' ? {} : out[id]),
             apiKey: cred.apiKey,
             ...(cred.baseUrl ? { baseUrl: cred.baseUrl } : {}),
             ...(cred.model ? { model: cred.model } : {}),

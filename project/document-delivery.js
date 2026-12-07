@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { inspectZip } = require('../toolbox/zip');
+const { resolveToolboxPath } = require('../toolbox/path-guard');
 
 const formats = {
   presentation: ['.pptx'],
@@ -100,4 +101,41 @@ function verifyDocuments(binding, files, spec) {
   return { ran: true, passed, exitCode: passed ? 0 : 1, steps, command: '内置文件检查' };
 }
 
-module.exports = { isDocumentPath, requestedDocument, requestedPageCount, verifyDocuments };
+function reviewCopyPath(backupDir, runId, file, allowMissingLeaf = false) {
+  if (!/^prun-[a-z0-9-]+$/.test(runId || '') || path.isAbsolute(file)) return null;
+  const result = resolveToolboxPath(backupDir, `review-documents/${runId}/${file}`, {
+    allowMissingLeaf, allowedExtensions: Object.values(formats).flat(),
+  });
+  return result.ok ? result.absPath : null;
+}
+
+function retainReviewDocuments(backupDir, runId, binding, files) {
+  return files.filter(file => {
+    const source = resolveToolboxPath(binding.realPath, file, { allowMissingLeaf: false });
+    const destination = reviewCopyPath(backupDir, runId, file, true);
+    if (!source.ok || !destination) return false;
+    try {
+      fs.mkdirSync(path.dirname(destination), { recursive: true, mode: 0o700 });
+      fs.copyFileSync(source.absPath, destination, fs.constants.COPYFILE_EXCL);
+      fs.chmodSync(destination, 0o600);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
+
+function restoreReviewDocument(backupDir, runId, binding, file) {
+  const source = reviewCopyPath(backupDir, runId, file);
+  const destination = resolveToolboxPath(binding.realPath, file);
+  if (!source || !destination.ok) return false;
+  try {
+    fs.mkdirSync(path.dirname(destination.absPath), { recursive: true, mode: 0o700 });
+    fs.copyFileSync(source, destination.absPath, fs.constants.COPYFILE_EXCL);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+module.exports = { isDocumentPath, requestedDocument, requestedPageCount, verifyDocuments, retainReviewDocuments, reviewCopyPath, restoreReviewDocument };

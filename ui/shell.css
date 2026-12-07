@@ -478,6 +478,10 @@ body.folded.peek .v32-side {
 .v32-global-drawer .v32-row.unconfigured {
   color: var(--v32-t3);
 }
+.v32-global-drawer .v32-ai-history {
+  padding-left: 49px;
+  color: var(--v32-t2);
+}
 .v32-global-drawer .v32-row.unconfigured:hover {
   color: var(--v32-t2);
 }
@@ -924,18 +928,19 @@ body #banner code {
 /* ── 聊天滚动区 + 顶底渐隐遮罩（C8 ⑩/⑪：原生 overflow:auto + 独立合成层 + 弹性滚动）── */
 body .chat-log,
 #leader-log {
-  flex: 1;
+  flex: 1 1 0;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
+  overflow-anchor: none;
   overscroll-behavior-y: auto;
-  contain: layout style;
+  -webkit-app-region: no-drag;
   padding: 68px max(24px, calc((100% - 760px) / 2)) 166px;
   display: flex;
   flex-direction: column;
   gap: 14px;
-  -webkit-mask-image: linear-gradient(transparent 34px, #000 86px, #000 calc(100% - 168px), transparent calc(100% - 118px));
-  mask-image: linear-gradient(transparent 34px, #000 86px, #000 calc(100% - 168px), transparent calc(100% - 118px));
 }
+body .chat-log > * { flex-shrink: 0; }
 body .chat-log::-webkit-scrollbar,
 #leader-log::-webkit-scrollbar {
   width: 0;
@@ -1440,7 +1445,7 @@ body footer {
   z-index: 8;
   border-top: 0;
   padding: 8px 24px 18px;
-  background: transparent;
+  background: linear-gradient(transparent, var(--v32-main) 24px);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -2266,6 +2271,7 @@ body.v32-office-active footer {
 }
 .v32-settings-modal {
   position: relative;
+  -webkit-app-region: no-drag;
   width: clamp(680px, 60vw, 860px);
   height: clamp(500px, 75vh, 720px);
   max-width: calc(100vw - 48px);

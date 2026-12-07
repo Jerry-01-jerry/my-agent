@@ -221,12 +221,17 @@
 
   function getProgress() {
     const proj = leaderState && leaderState.project;
+    if (!proj?.activeRun && getActiveDraft()) {
+      return { done: 1, total: 4, running: false, label: '待你批准' };
+    }
     const pRun = proj && (proj.activeRun || proj.lastRun);
     if (pRun) {
       if (pRun.workSteps) {
         const { done, total } = pRun.workSteps;
         const step = proj.activeRun ? Math.min(total, done + 1) : done;
-        return { done: step, total, running: Boolean(proj.activeRun), label: `第 ${step}/${total} 步` };
+        const label = proj.activeRun ? `第 ${step}/${total} 步`
+          : ({ completed: '已完成', failed: '未完成', cancelled: '已停止' }[pRun.status] || '已结束');
+        return { done: step, total, running: Boolean(proj.activeRun), label };
       }
       const total = Math.max(1, Number(pRun.maxRounds) || 4);
       const done = Math.min(total, Math.max(1, Number(pRun.currentRound) || (pRun.status === 'completed' ? total : 1)));
@@ -237,10 +242,6 @@
       const total = planRun.tasks.length;
       const done = planRun.tasks.filter((t) => t.status === 'completed' || t.status === 'succeeded' || t.status === 'done').length;
       return { done, total, running: Boolean(leaderState.activePlanRun), label: `第 ${done}/${total} 步` };
-    }
-    const activeD = getActiveDraft();
-    if (activeD) {
-      return { done: 1, total: 4, running: false, label: '待你批准' };
     }
     return null;
   }
@@ -296,6 +297,8 @@
     const sourceView = opts.sourceView === 'leader' ? 'leader' : 'main';
     const requestId = window.crypto.randomUUID();
     if (mode === 'plan') planSourceBySpace.set(spaceId, sourceView);
+    const log = document.getElementById(sourceView === 'main' ? 'group-log' : 'leader-log');
+    window.__scrollChatToBottom?.(log, true);
     pendingChat = { spaceId, sourceView, requestId, text: clean, attachments, retryId: opts.retryId,
       providerId: opts.providerId || resolveLeaderProviderId(),
       progress: { started: Date.now(), text: '', reasoning: '', planning: mode === 'plan' } };
@@ -342,7 +345,7 @@
         });
       }
       if (pendingChat?.requestId === requestId) pendingChat = null;
-      if (res?.draftingCard && mode === 'plan') {
+      if (res?.draftingCard) {
         draftingRequestsBySpace.set(spaceId, {
           text: clean, opts: { sourceView, images, attachments, providerId }, cardId: res.draftingCard.cardId,
         });
@@ -356,17 +359,6 @@
       await loadLeaderState();
       if (typeof safe(() => loadMemberCollabView) === 'function') {
         try { await loadMemberCollabView(); } catch (_) {}
-      }
-      if (sourceView === 'main') {
-        const gl = document.getElementById('group-log');
-        if (gl && typeof window.__scrollChatToBottom === 'function') {
-          window.__scrollChatToBottom(gl, true);
-        }
-      } else {
-        const ll = document.getElementById('leader-log');
-        if (ll && typeof window.__scrollChatToBottom === 'function') {
-          window.__scrollChatToBottom(ll, true);
-        }
       }
       return res;
     } catch (err) {
@@ -1112,6 +1104,8 @@
           container.appendChild(msg);
         }
       } else if (entry.kind === 'work_progress') {
+        if (entry.progressDone || entry.runId !== project?.activeRun?.runId ||
+          logs.some(item => item.kind === 'delivery' && item.runId === entry.runId)) continue;
         const row = document.createElement('div');
         row.className = 'v32-act';
         row.dataset.workProgress = 'true';
@@ -1124,10 +1118,10 @@
         const { msg, body } = createLeaderReply(entry.providerId || resolveLeaderProviderId());
         body.classList.add('v32-delivery');
         body.textContent = entry.text;
-        for (const file of entry.deliverables || []) {
+        for (const file of [...(entry.deliverables || []), ...(entry.pendingReviewFiles || [])]) {
           const row = document.createElement('div');
           row.className = 'v32-pa';
-          row.appendChild(document.createTextNode(file));
+          row.appendChild(document.createTextNode(file + (entry.pendingReviewFiles?.includes(file) ? '（待评审）' : '')));
           for (const [action, label] of [['open', '打开文件'], ['reveal', '在访达中显示']]) {
             const btn = document.createElement('button');
             btn.className = 'v32-btn';
@@ -1426,54 +1420,54 @@
 
     const leaderLog = ensureLeaderLogEl();
     if (leaderLog) {
-      renderLeaderCardsInto(leaderLog, {
+      const render = () => renderLeaderCardsInto(leaderLog, {
         view: 'leader',
         includeFullLog: true,
         includeWelcome: true,
         includeDraftAndClarify: planSource === 'leader',
         includeRunAndApproval: true,
       });
-      if (typeof window.__scrollChatToBottom === 'function') {
-        window.__scrollChatToBottom(leaderLog, false);
-      }
+      if (window.__preserveChatScroll) window.__preserveChatScroll(leaderLog, render);
+      else render();
     }
 
     const slot = ensureGroupLeaderSlot();
     if (slot) {
       if (isProj) {
-        // C8 ⑤：主群提需求/出计划时，项目经理回复、开工前问题、计划卡、进度、合并卡全部在主群；
-        // 若用户在项目经理私聊里出计划（planSource === 'leader'），计划卡弹在私聊，进度和合并卡仍进主群。
-        renderLeaderCardsInto(slot, {
-          view: 'main',
-          includeFullLog: true,
-          includeWelcome: false,
-          includeDraftAndClarify: planSource !== 'leader',
-          includeRunAndApproval: true,
-        });
-        if (typeof restoreProjectGroupTimeline === 'function') restoreProjectGroupTimeline();
-        const proj = leaderState?.project;
-        const hasDesktopPlan = proj?.draft?.desktopWork || proj?.activeRun?.desktopWork || proj?.lastRun?.desktopWork;
-        const bubbles = (groupEventBubblesBySpace.get(curSp) || []).filter(bubble =>
-          !hasDesktopPlan || !['plan_proposed', 'task_started', 'dispatch_started', 'merge_published'].includes(bubble.type));
-        if (bubbles.length && root.UiC4Cards && typeof root.UiC4Cards.renderEventBubble === 'function') {
-          const bWrap = document.createElement('div');
-          bWrap.id = 'v32-c4-bubbles';
-          bWrap.className = 'v32-c4-bubbles';
-          bubbles.forEach((b) => {
-            bWrap.appendChild(root.UiC4Cards.renderEventBubble(b, { onResume: resumeWriterFromCard, onStop: stopResumeCard }));
-          });
-          const delivery = slot.querySelector('.v32-delivery')?.closest('.v32-leader-reply');
-          slot.insertBefore(bWrap, delivery || null);
-        }
-        slot.style.display = slot.childElementCount > 0 ? 'block' : 'none';
         const gl = document.getElementById('group-log');
-        if (gl && slot.childElementCount > 0) {
-          const welcome = gl.querySelector('[data-welcome="true"]');
-          if (welcome) welcome.remove();
-          if (typeof window.__scrollChatToBottom === 'function') {
-            window.__scrollChatToBottom(gl, false);
+        const render = () => {
+          // C8 ⑤：主群提需求/出计划时，项目经理回复、开工前问题、计划卡、进度、合并卡全部在主群；
+          // 若用户在项目经理私聊里出计划（planSource === 'leader'），计划卡弹在私聊，进度和合并卡仍进主群。
+          renderLeaderCardsInto(slot, {
+            view: 'main',
+            includeFullLog: true,
+            includeWelcome: false,
+            includeDraftAndClarify: planSource !== 'leader',
+            includeRunAndApproval: true,
+          });
+          if (typeof restoreProjectGroupTimeline === 'function') restoreProjectGroupTimeline();
+          const proj = leaderState?.project;
+          const hasDesktopPlan = proj?.draft?.desktopWork || proj?.activeRun?.desktopWork || proj?.lastRun?.desktopWork;
+          const bubbles = (groupEventBubblesBySpace.get(curSp) || []).filter(bubble =>
+            !hasDesktopPlan || !['plan_proposed', 'task_started', 'dispatch_started', 'merge_published'].includes(bubble.type));
+          if (bubbles.length && root.UiC4Cards && typeof root.UiC4Cards.renderEventBubble === 'function') {
+            const bWrap = document.createElement('div');
+            bWrap.id = 'v32-c4-bubbles';
+            bWrap.className = 'v32-c4-bubbles';
+            bubbles.forEach((b) => {
+              bWrap.appendChild(root.UiC4Cards.renderEventBubble(b, { onResume: resumeWriterFromCard, onStop: stopResumeCard }));
+            });
+            const delivery = slot.querySelector('.v32-delivery')?.closest('.v32-leader-reply');
+            slot.insertBefore(bWrap, delivery || null);
           }
-        }
+          slot.style.display = slot.childElementCount > 0 ? 'block' : 'none';
+          if (gl && slot.childElementCount > 0) {
+            const welcome = gl.querySelector('[data-welcome="true"]');
+            if (welcome) welcome.remove();
+          }
+        };
+        if (gl && window.__preserveChatScroll) window.__preserveChatScroll(gl, render);
+        else render();
       } else {
         slot.textContent = '';
         slot.style.display = 'none';

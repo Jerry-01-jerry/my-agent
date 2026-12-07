@@ -354,7 +354,7 @@ function createSecretStore({
           providerId: id,
           apiKey: decrypted,
           model: entry.model || undefined,
-          baseUrl: entry.baseUrl || undefined,
+          baseUrl: entry.baseUrl || (id === 'kimi' ? require('./kimi').SETTINGS_DEFAULT_URL : undefined),
           source: entry.keyEnc.enc === 'safeStorage' ? 'safeStorage' : 'stored',
         };
       }

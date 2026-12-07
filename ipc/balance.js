@@ -223,7 +223,7 @@ function createBalanceService({
       const fetchOpts = httpGet ? { httpGet } : {};
       const official = id === 'deepseek'
         ? await fetchDeepSeekBalance(cred.apiKey, fetchOpts)
-        : await fetchKimiBalance(cred.apiKey, fetchOpts);
+        : await fetchKimiBalance(cred.apiKey, { ...fetchOpts, baseUrl: cred.baseUrl });
 
       if (official && official.status === 'ok' && typeof official.amount === 'number') {
         const currency = official.currency || 'CNY';

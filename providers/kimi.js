@@ -9,6 +9,7 @@ const LABEL = 'Kimi';
 const KEY_ENV = 'MOONSHOT_API_KEY';
 const MODEL_ENV = 'MOONSHOT_MODEL';
 const DEFAULT_URL = 'https://api.moonshot.ai/v1/chat/completions';
+const SETTINGS_DEFAULT_URL = 'https://api.moonshot.cn/v1/chat/completions';
 const DEFAULT_MODEL = 'kimi-k3.1-pro';
 // 模型上下文窗口（token），取自官方定价/文档与 docs/guide/02-keys-and-price.md（kimi-k3.1-pro = 1,048,576）
 const MODEL_CONTEXT_WINDOWS = Object.freeze({
@@ -180,6 +181,7 @@ module.exports = {
   keyEnv: KEY_ENV,
   modelEnv: MODEL_ENV,
   DEFAULT_MODEL,
+  SETTINGS_DEFAULT_URL,
   MODEL_CONTEXT_WINDOWS,
   RATE_WINDOW_MS,
   RATE_LIMIT_MAX,

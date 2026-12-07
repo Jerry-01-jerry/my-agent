@@ -1574,6 +1574,7 @@ function createCodexWorker({
           : /\b(?:cat|sed|head|tail)\s/.test(command) ? '正在读文件…' : '正在运行命令…';
         pushEvent({ type: 'tool_start', label });
       } else if (ev.type === 'item.completed' && ev.item) {
+        if (ev.item.type === 'command_execution') pushEvent({ type: 'tool_end' });
         if (ev.item.type === 'agent_message' && typeof ev.item.text === 'string') {
           lastText = ev.item.text;
           if (transcript.length < 200) {

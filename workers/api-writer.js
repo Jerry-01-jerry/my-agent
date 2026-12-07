@@ -3078,8 +3078,9 @@ async function runApiWriterLoop({
       }
       // W1 ②b：记下本轮每个调用的签名（工具名 + 参数），用于抓「原地打转」
       spinSigsThisTurn.push(`${fnName}|${tc && tc.function && typeof tc.function.arguments === 'string' ? tc.function.arguments : ''}`);
-      onEvent({ type: 'tool_start', name: fnName, providerId: activeProviderId,
-        ...(typeof parsedArgs?.path === 'string' ? { path: redactSecrets(parsedArgs.path, secrets).slice(0, 200) } : {}) });
+      const toolEvent = { name: fnName, providerId: activeProviderId,
+        ...(typeof parsedArgs?.path === 'string' ? { path: redactSecrets(parsedArgs.path, secrets).slice(0, 200) } : {}) };
+      onEvent({ type: 'tool_start', ...toolEvent });
       let toolResult;
       if (parsedArgs === null) {
         toolResult = {
@@ -3090,6 +3091,7 @@ async function runApiWriterLoop({
       } else {
         toolResult = await toolExec.executeTool(fnName, parsedArgs);
       }
+      onEvent({ type: 'tool_end', ...toolEvent, ok: Boolean(toolResult?.ok) });
       if (!toolResult || toolResult.ok === true || !FORMAT_TOOL_ERROR_CODES.has(toolResult.error)) {
         turnHadOnlyFormatErrors = false;
       }

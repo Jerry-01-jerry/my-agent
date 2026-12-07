@@ -96,6 +96,7 @@
   let outroOverlayOpen = false;
   let pendingOutroPayload = null;
   let pendingGlobalDm = null;
+  let pendingNewCasual = false;
   let pendingEnterLeaderDm = false;
   let peekTimer = null;
   let atMentions = []; // [{ id, label }]
@@ -178,9 +179,19 @@
       localStorage.setItem(CASUAL_HISTORY_KEY, JSON.stringify((list || []).slice(0, 20)));
     } catch (_) {}
   }
+  function casualHistoryProvider(item) {
+    return item.providerId || item.messages?.find(message => message.role === 'assistant' && message.provider)?.provider || '__legacy__';
+  }
+
   function startNewCasualConversation() {
     const data = safe(() => spacesData) || [];
     const casual = data.find((s) => s.isCasual);
+    if (!casual) return;
+    if (casual.spaceId !== safe(() => currentSpaceId)) {
+      pendingNewCasual = true;
+      safe(() => window.api.spaceSelect({ spaceId: casual.spaceId }));
+      return;
+    }
     // 将当前闲聊窗口内已有消息归档到本机历史，避免丢失旧对话
     const activeThread = $('#log .single-thread.active') || $('#log');
     if (activeThread) {
@@ -197,18 +208,19 @@
       });
       if (msgs.length > 0 && !activeCasualHistoryId) {
         const firstUser = msgs.find((m) => m.role === 'user');
-        const title = (firstUser ? firstUser.text : msgs[0].text).slice(0, 18) || '历史对话';
+        const title = (firstUser ? firstUser.text : msgs[0].text).slice(0, 18) || '私聊记录';
+        const selected = safe(() => selection);
+        const providerId = selected && !['auto', 'group', '__legacy__'].includes(selected)
+          ? selected : casualHistoryProvider({ messages: msgs });
         const list = readCasualHistory();
-        list.unshift({ id: 'ch_' + Date.now().toString(36), title, createdAt: Date.now(), messages: msgs });
+        list.unshift({ id: 'ch_' + Date.now().toString(36), providerId, title, createdAt: Date.now(), messages: msgs });
         writeCasualHistory(list);
       }
     }
     activeCasualHistoryId = null;
     activeView = 'chat';
-    if (casual && casual.spaceId !== safe(() => currentSpaceId)) {
-      safe(() => window.api.spaceSelect({ spaceId: casual.spaceId }));
-    }
-    const host = $('#log .single-thread.active') || $('#log');
+    const host = safe(() => activateSingleThread(selection === '__legacy__' ? 'auto' : selection));
+    if (safe(() => selection) === '__legacy__') window.selectSingleMember('auto');
     if (host) {
       host.textContent = '';
       const w = document.createElement('div');
@@ -222,14 +234,23 @@
       box.value = '';
       box.focus();
     }
-    refreshAll();
+    safe(() => refreshComposer());
   }
   function openCasualHistoryItem(id) {
     const item = readCasualHistory().find((c) => c.id === id);
     if (!item) return;
+    const providerId = casualHistoryProvider(item);
+    const casual = (safe(() => spacesData) || []).find(space => space.isCasual);
+    if (!casual) return;
+    if (casual.spaceId !== safe(() => currentSpaceId)) {
+      pendingGlobalDm = { id: providerId, historyId: id };
+      window.api.spaceSelect({ spaceId: casual.spaceId });
+      return;
+    }
     activeCasualHistoryId = item.id;
     activeView = 'chat';
-    const host = $('#log .single-thread.active') || $('#log');
+    window.selectSingleMember(providerId, { history: true });
+    const host = safe(() => activateSingleThread('__archived__'));
     if (host) {
       host.textContent = '';
       (item.messages || []).forEach((m) => {
@@ -255,6 +276,8 @@
         }
       });
     }
+    syncViewVisibility();
+    window.__scrollChatToBottom?.($('#log'), true);
     refreshAll();
   }
 
@@ -520,11 +543,13 @@
     return [...pinned, ...entries.filter(entry => !pinnedSet.has(entry.id))];
   }
 
-  function clickMember(id) {
-    if (id !== '__legacy__' && !safe(() => providerAvailable(id))) {
+  function clickMember(id, { allowUnavailable = false } = {}) {
+    if (!allowUnavailable && id !== '__legacy__' && !safe(() => providerAvailable(id))) {
       openSettingsModal('acc');
       return;
     }
+    const fromHistory = activeCasualHistoryId !== null;
+    activeCasualHistoryId = null;
     activeView = 'chat';
     if (safe(() => selection) === 'group') {
       const autoBtn = $('.mode-btn[data-provider="auto"]');
@@ -532,7 +557,7 @@
     }
     syncViewVisibility();
     if (typeof window.selectSingleMember === 'function') {
-      window.selectSingleMember(id);
+      window.selectSingleMember(id, { reload: fromHistory, allowUnavailable });
     } else {
       const btn = $('.member-item[data-member="' + id + '"]');
       if (btn) btn.click();
@@ -541,20 +566,16 @@
   }
 
   function openGlobalDm(id) {
-    if (id !== '__legacy__' && !safe(() => providerAvailable(id))) {
-      openSettingsModal('acc');
-      return;
-    }
     const data = safe(() => spacesData) || [];
     const casual = data.find((s) => s.isCasual);
     if (!casual) return;
     activeView = 'chat';
     if (casual.spaceId !== safe(() => currentSpaceId)) {
-      pendingGlobalDm = id;
+      pendingGlobalDm = { id };
       safe(() => window.api.spaceSelect({ spaceId: casual.spaceId }));
       return;
     }
-    clickMember(id);
+    clickMember(id, { allowUnavailable: true });
   }
 
   // ── 折叠 / 悬停揭开 ──────────────────────────────────────────────
@@ -2254,8 +2275,30 @@
       elAllAiBar.appendChild(btn);
     }
 
+    const drawerScroll = elGlobalDrawer.scrollTop;
+    const history = readCasualHistory();
+    const recordOwners = new Set([...history.map(casualHistoryProvider), ...(window.casualDmMemberIds || [])]);
+    const shown = new Set(entries.map(entry => entry.id));
+    const drawerEntries = entries.concat(getAllGlobalAiEntries().filter(entry => recordOwners.has(entry.id) && !shown.has(entry.id)));
+    const knownIds = new Set(drawerEntries.map(entry => entry.id));
+    const appendRecords = providerId => {
+      for (const item of history) {
+        const owner = casualHistoryProvider(item);
+        if ((knownIds.has(owner) ? owner : '__legacy__') !== providerId) continue;
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'v32-row v32-ai-history' + (activeCasualHistoryId === item.id ? ' on' : '');
+        button.dataset.casualHistoryId = item.id;
+        const title = document.createElement('span');
+        title.className = 'v32-row-label';
+        title.textContent = item.title || '私聊记录';
+        button.append(ic(SVG.history), title);
+        button.addEventListener('click', () => openCasualHistoryItem(item.id));
+        elGlobalDrawer.appendChild(button);
+      }
+    };
     elGlobalDrawer.textContent = '';
-    for (const { id, availability, isCustom, label: displayLabel } of entries) {
+    for (const { id, availability, isCustom, label: displayLabel } of drawerEntries) {
       const row = document.createElement('button');
       row.type = 'button';
       row.className = 'v32-row' + (inCasual && activeView === 'chat' && sel === id ? ' on' : '');
@@ -2285,6 +2328,7 @@
         renderAllAiRow();
       });
       elGlobalDrawer.appendChild(row);
+      appendRecords(id);
     }
 
     // C8 ①：若存在无法归属到具体 AI 的旧共用记录，单独展示「旧记录」入口，不丢任何一条消息
@@ -2310,6 +2354,8 @@
       legacyRow.addEventListener('click', () => openGlobalDm('__legacy__'));
       elGlobalDrawer.appendChild(legacyRow);
     }
+    appendRecords('__legacy__');
+    elGlobalDrawer.scrollTop = drawerScroll;
   }
 
   // ── 渲染项目树（项目 → 主群 / 圆桌 / 办公室 / 私聊） ──────────────
@@ -2407,27 +2453,6 @@
     });
     sec.append(sp, addBtn);
     elSideGrow.appendChild(sec);
-
-    // X10 #37：左栏展示闲聊历史对话，点按可回到旧对话
-    const casualHist = readCasualHistory();
-    if (casualHist.length > 0) {
-      const hSec = document.createElement('div');
-      hSec.className = 'v32-sub';
-      hSec.textContent = '历史对话';
-      elSideGrow.appendChild(hSec);
-      casualHist.slice(0, 6).forEach((item) => {
-        const hRow = document.createElement('button');
-        hRow.type = 'button';
-        hRow.className = 'v32-row' + (activeCasualHistoryId === item.id ? ' on' : '');
-        hRow.dataset.casualHistoryId = item.id;
-        const lbl = document.createElement('span');
-        lbl.className = 'v32-row-label';
-        lbl.textContent = item.title || '历史对话';
-        hRow.appendChild(lbl);
-        hRow.addEventListener('click', () => openCasualHistoryItem(item.id));
-        elSideGrow.appendChild(hRow);
-      });
-    }
 
     const projectSpaces = spaces.filter((s) => !s.isCasual);
     const casualSpace = spaces.find((s) => s.isCasual);
@@ -3340,6 +3365,7 @@
       refreshAll();
     });
     wrap('onSwitchSpace', () => {
+      activeCasualHistoryId = null;
       if (pendingEnterLeaderDm) {
         pendingEnterLeaderDm = false;
         enterLeaderDm();
@@ -3349,9 +3375,13 @@
       if (window.UiLeaderInline) window.UiLeaderInline.loadLeaderState();
       refreshAll();
       if (pendingGlobalDm) {
-        const id = pendingGlobalDm;
+        const { id, historyId } = pendingGlobalDm;
         pendingGlobalDm = null;
-        clickMember(id);
+        if (historyId) openCasualHistoryItem(historyId);
+        else clickMember(id, { allowUnavailable: true });
+      } else if (pendingNewCasual && safe(() => currentSpaceId) === 'casual') {
+        pendingNewCasual = false;
+        startNewCasualConversation();
       }
     });
 
@@ -3429,6 +3459,7 @@
       startNewCasualConversation,
       listCasualHistory: readCasualHistory,
       openCasualHistoryItem,
+      isShowingCasualHistory: () => safe(() => currentSpaceId) === 'casual' && activeCasualHistoryId !== null,
       clearPendingImages,
       pickImagesViaDialog,
       renderMessageThumbs,

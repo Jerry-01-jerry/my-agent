@@ -1108,6 +1108,13 @@
   window.__scrollChatToBottom = scrollChatToBottom;
   window.__isChatNearBottom = isChatNearBottom;
   window.__bindAutoPinTracker = bindAutoPinTracker;
+  window.__preserveChatScroll = (el, render) => {
+    const top = el.scrollTop;
+    const pinned = chatPinState.get(el) !== false && isChatNearBottom(el);
+    render();
+    if (pinned) scrollChatToBottom(el, true);
+    else el.scrollTop = top;
+  };
   bindAutoPinTracker(log);
   bindAutoPinTracker(groupLog);
 
@@ -2271,11 +2278,11 @@
     // 单聊模式
     groupContinueBtn.style.display = 'none';
     groupStopBtn.style.display = 'none';
-    if (selection === '__legacy__') {
+    if (selection === '__legacy__' || window.V32Shell?.isShowingCasualHistory?.()) {
       box.disabled = true;
       send.disabled = true;
       recheck.disabled = isSending || Boolean(groupActiveRun);
-      box.placeholder = '旧记录仅供查看，发新消息请点左栏任意 AI';
+      box.placeholder = '这段记录仅供查看。点左栏 AI 头像可以继续私聊。';
       return;
     }
     const available = providerAvailable(selection);
@@ -2337,21 +2344,9 @@
     });
   }
 
-  function selectSingleMember(id) {
+  function selectSingleMember(id, { history = false, reload = false, allowUnavailable = false } = {}) {
     if (!id || id === 'group') return false;
-    if (id === '__legacy__') {
-      const prevSel = selection;
-      selection = '__legacy__';
-      modeBySpace.set(currentSpaceId, '__legacy__');
-      providerHint.textContent = '';
-      if (prevSel !== '__legacy__') {
-        activateSingleThread('__legacy__');
-        loadSingleStateSnapshot('__legacy__');
-      }
-      refreshComposer();
-      return true;
-    }
-    if (!providerAvailable(id)) {
+    if (!history && !allowUnavailable && id !== '__legacy__' && !providerAvailable(id)) {
       showProviderHint(id);
       return false;
     }
@@ -2359,12 +2354,14 @@
     selection = id;
     modeBySpace.set(currentSpaceId, id);
     providerHint.textContent = '';
-    if (prevSel !== id) {
+    if (history) {
+      singleLoadSeq += 1;
+    } else if (prevSel !== id || reload) {
       activateSingleThread(id);
       loadSingleStateSnapshot(id);
     }
     refreshComposer();
-    box.focus();
+    if (!history) box.focus({ preventScroll: true });
     return true;
   }
   window.selectSingleMember = selectSingleMember;
@@ -2536,6 +2533,7 @@
 
   async function loadSingleStateSnapshot(memberOverride) {
     if (typeof window.api.singleGetState !== 'function') return;
+    if (window.V32Shell?.isShowingCasualHistory?.()) return;
     const reqRev = currentSelectionRevision;
     const reqSeq = ++singleLoadSeq;
     const targetMember = typeof memberOverride === 'string' && memberOverride && memberOverride !== 'group'
@@ -2553,6 +2551,7 @@
       currentSingleSessionId = snap.sessionId || null;
       hasLegacySingleMessages = Boolean(snap.hasLegacyMessages);
       window.hasLegacySingleMessages = hasLegacySingleMessages;
+      if (currentSpaceId === 'casual') window.casualDmMemberIds = snap.dmMemberIds || [];
       renderFullSingleMessages(snap.messages || [], snap.summary || null, targetMember);
       if (window.V32Shell && typeof window.V32Shell.refreshAll === 'function') {
         window.V32Shell.refreshAll();
@@ -2572,7 +2571,8 @@
   async function ask(retry = null) {
     const text = retry ? '' : box.value.trim();
     const hasStagedImgs = Boolean(window.V32Shell && typeof window.V32Shell.hasStagedImages === 'function' && window.V32Shell.hasStagedImages());
-    if ((!text && !hasStagedImgs && !retry) || isSending || !providerAvailable(selection)) return;
+    if ((!text && !hasStagedImgs && !retry) || isSending || !providerAvailable(selection) ||
+      window.V32Shell?.isShowingCasualHistory?.()) return;
 
     singleLoadSeq += 1; // 立即作废尚未返回的历史快照加载，防止覆盖刚发出的消息
     const requestId = newRequestId();

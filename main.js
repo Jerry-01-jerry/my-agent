@@ -121,6 +121,10 @@ function getActiveSecretStore() {
   return (c2Services && c2Services.secretStore) || null;
 }
 
+function getProjectHostConfig() {
+  return loadHostReviewerConfig(undefined, { secretStore: getActiveSecretStore() });
+}
+
 function getSecretStoreHostConfig(providerId, { storedOnly = false } = {}) {
   const id = typeof providerId === 'string' ? providerId.trim().toLowerCase() : '';
   if (!id) return null;
@@ -140,7 +144,7 @@ function getSecretStoreHostConfig(providerId, { storedOnly = false } = {}) {
   }
   if (!storedOnly && id === 'zhipu') {
     try {
-      const host = loadHostReviewerConfig();
+      const host = getProjectHostConfig();
       if (host && host.zhipu && host.zhipu.apiKey) return host.zhipu;
     } catch (_) {}
   }
@@ -191,7 +195,7 @@ function friendlyError(code) {
 function collectKnownSecrets() {
   const secrets = [];
   try {
-    const host = loadHostReviewerConfig();
+    const host = getProjectHostConfig();
     for (const cfg of Object.values(host || {})) {
       if (!cfg || typeof cfg !== 'object') continue;
       for (const rawSecret of [cfg.apiKey, cfg.token]) {
@@ -426,7 +430,7 @@ function broadcastReviewerUpdate(dto) {
 }
 
 function buildDefaultCliReviewerList(cbModel, zpModel = getZhipuModel()) {
-  const hostCfg = loadHostReviewerConfig();
+  const hostCfg = getProjectHostConfig();
   const zpAvail = getZhipuProjectAvailability((hostCfg && hostCfg.zhipu) || null);
   const zpReady = Boolean(zpAvail && zpAvail.available === true);
   return [
@@ -549,7 +553,7 @@ async function refreshCliReviewerStatus({ force = false } = {}) {
   cliReviewerProbeInFlight = (async () => {
     try {
       const [list, backupWriters] = await Promise.all([
-        getCliReviewerStatus({ codebuddyModel: cbModel, zhipuModel: zpModel, hostConfigMap: loadHostReviewerConfig() }),
+        getCliReviewerStatus({ codebuddyModel: cbModel, zhipuModel: zpModel, hostConfigMap: getProjectHostConfig() }),
         getBackupWriterStatus().catch(() => buildDefaultBackupWriterList()),
       ]);
       cachedCliReviewerStatus = list;
@@ -724,23 +728,24 @@ function partitionSingleMessages(messages) {
 
   return {
     assigned,
+    casualOwners: assigned.map((id, index) => {
+      const message = list[index];
+      if (id !== 'auto') return id;
+      return assistantSpeakerByReqId.get(message?.requestId) || 'auto';
+    }),
     legacyCount,
     hasLegacy: legacyCount > 0,
   };
 }
 
-function filterSingleMessagesForThread(messages, memberId) {
+function filterSingleMessagesForThread(messages, memberId, { casual = false, partition = null } = {}) {
   const list = Array.isArray(messages) ? messages : [];
   if (typeof memberId !== 'string' || !memberId.trim()) {
     return list;
   }
   const target = memberId.trim();
-  const { assigned } = partitionSingleMessages(list);
-  const out = [];
-  for (let i = 0; i < list.length; i++) {
-    if (assigned[i] === target) out.push(list[i]);
-  }
-  return out;
+  const { assigned, casualOwners } = partition || partitionSingleMessages(list);
+  return list.filter((_message, index) => assigned[index] === target || (casual && casualOwners[index] === target));
 }
 
 function broadcastQuotaUpdate(dto) {
@@ -821,7 +826,7 @@ const qoderSandboxWriter = sharedWorkerRegistry.getSandboxWriter('qoder');
 
 const quotaService = createQuotaService({
   storePath: path.join(userDataDir, 'quota.json'),
-  getHostConfig: () => loadHostReviewerConfig(),
+  getHostConfig: getProjectHostConfig,
   ...(typeof global.__TEST_QUOTA_HTTP_GET__ === 'function' ? { httpGet: global.__TEST_QUOTA_HTTP_GET__ } : {}),
   onUpdate: broadcastQuotaUpdate,
 });
@@ -899,14 +904,14 @@ function createGroupChatWithIdentity(groupDeps = {}) {
     getIdentityCards: () => readIdentityCardsForSpace(groupDeps.spaceId),
     callChat: ({ providerId, prov, messages, options }) => {
       const leader = spacesManager.getRuntime(groupDeps.spaceId)?.leader;
-      if (!leader?.getState().autonomyEventsV2) return prov.chat(messages, options);
+      const cfg = getSecretStoreHostConfig(providerId, { storedOnly: true });
+      const send = opts => cfg && typeof prov.projectChat === 'function'
+        ? prov.projectChat(messages, { ...opts, hostConfig: cfg })
+        : prov.chat(messages, opts);
+      if (!leader?.getState().autonomyEventsV2) return send(options);
       const model = projectConversationModel(providerId, prov, options.mode);
       const budgeted = { ...options, maxTokens: 4096, ...(model !== 'codex-cli' ? { model } : {}) };
-      const cfg = getSecretStoreHostConfig(providerId, { storedOnly: true });
-      const send = () => cfg && typeof prov.projectChat === 'function' && !prov.getApiKey?.()
-        ? prov.projectChat(messages, { ...budgeted, hostConfig: cfg })
-        : prov.chat(messages, budgeted);
-      return leader.projectManager.callOwnerChat({ provider: providerId, model, messages, options: budgeted, send });
+      return leader.projectManager.callOwnerChat({ provider: providerId, model, messages, options: budgeted, send: () => send(budgeted) });
     },
   });
 }
@@ -2064,7 +2069,7 @@ const spacesManager = createSpacesManager({
     getProjectProviderStatus,
     // P1：主进程将普通模式已加载的 DeepSeek/Kimi 配置作为 hostConfig 注入项目复核；
     // key 只留在主进程内的 HTTP 请求，绝不写入 process.env、codex 子进程、测试进程、日志或 renderer。
-    getHostConfigMap: () => loadHostReviewerConfig(),
+    getHostConfigMap: getProjectHostConfig,
     getNotionConfig: () => loadHostNotionConfig(),
     notionFetch: (...args) =>
       typeof global.__TEST_NOTION_FETCH__ === 'function'
@@ -2748,16 +2753,23 @@ ipcMain.handle('project:openDeliverable', async (event, payload = {}) => {
   const binding = meta?.binding;
   if (!binding || meta.bindingStatus !== 'ok' || !revalidateBinding(binding).ok) return { ok: false };
   if (!['open', 'reveal'].includes(payload.action) || typeof payload.file !== 'string') return { ok: false };
-  const entry = spacesManager.getRuntime(scope.spaceId).leader.getState().log
-    .find(item => item.id === payload.entryId && item.kind === 'delivery');
-  if (!entry?.deliverables?.includes(payload.file)) return { ok: false };
-  const file = enumerateProjectFiles(binding).files?.find(item => item.relPath === payload.file && item.size > 0);
-  if (!file) return { ok: false };
+  const leader = spacesManager.getRuntime(scope.spaceId).leader;
+  const entry = leader.getState().log.find(item => item.id === payload.entryId && item.kind === 'delivery');
+  let absPath;
+  if (entry?.deliverables?.includes(payload.file)) {
+    absPath = enumerateProjectFiles(binding).files?.find(item => item.relPath === payload.file && item.size > 0)?.absPath;
+  } else if (entry?.pendingReviewFiles?.includes(payload.file)) {
+    absPath = leader.projectManager.getPendingReviewDocument(entry.runId, payload.file);
+  }
+  if (!absPath) return { ok: false };
+  if (IS_TEST_MODE && typeof global.__TEST_OPEN_DELIVERABLE_HOOK__ === 'function') {
+    return global.__TEST_OPEN_DELIVERABLE_HOOK__({ action: payload.action, spaceId: scope.spaceId, file: payload.file, absPath });
+  }
   if (payload.action === 'reveal') {
-    shell.showItemInFolder(file.absPath);
+    shell.showItemInFolder(absPath);
     return { ok: true };
   }
-  return { ok: !(await shell.openPath(file.absPath)) };
+  return { ok: !(await shell.openPath(absPath)) };
 });
 
 ipcMain.handle('space:admitMembers', (event, payload = {}) => {
@@ -2860,9 +2872,7 @@ ipcMain.handle('single:getState', (event, scope) => {
   if (!rt) return { ok: false, error: 'SPACE_NOT_FOUND' };
   const meta = spacesManager.getSpaceMeta(spaceId);
   const part = partitionSingleMessages(rt.single.messages);
-  const filteredMsgs = memberId
-    ? rt.single.messages.filter((_m, idx) => part.assigned[idx] === memberId)
-    : rt.single.messages;
+  const filteredMsgs = filterSingleMessagesForThread(rt.single.messages, memberId, { partition: part, casual: meta?.isCasual });
   const threadSummary = memberId && memberId !== 'auto'
     ? (rt.single.summariesByThread && rt.single.summariesByThread[memberId]) || null
     : rt.single.summary;
@@ -2874,6 +2884,7 @@ ipcMain.handle('single:getState', (event, scope) => {
     sessionId: rt.single.sessionId,
     messages: filteredMsgs.map((m) => ({ ...m })),
     hasLegacyMessages: part.hasLegacy,
+    ...(meta?.isCasual ? { dmMemberIds: [...new Set(part.casualOwners)].filter(id => id !== 'auto' && id !== LEGACY_THREAD_ID) } : {}),
     legacyCount: part.legacyCount,
     summary: threadSummary ? { compressedCount: threadSummary.compressedCount || 0, throughSeq: threadSummary.throughSeq || 0 } : null,
     busy: Boolean(rt.single.activeRequest),
@@ -3785,7 +3796,7 @@ ipcMain.handle('chat', async (event, historyOrPayload, selectionArg = 'auto', re
     : null;
   const dataOrigin = capturedBinding ? 'project_local' : 'public';
   const isProjectChat = capturedSpaceId !== 'casual' && rt.leader.getState().autonomyEventsV2;
-  const threadMessages = filterSingleMessagesForThread(rt.single.messages, threadKey);
+  const threadMessages = filterSingleMessagesForThread(rt.single.messages, threadKey, { casual: spaceMeta?.isCasual });
   const retryId = !isLegacyCall && historyOrPayload.retryId;
   const retryIndex = retryId ? threadMessages.findIndex(m => m.id === retryId && m.role === 'assistant' && m.provider) : -1;
   const retryReply = threadMessages[retryIndex];
@@ -4178,12 +4189,7 @@ ipcMain.handle('chat', async (event, historyOrPayload, selectionArg = 'auto', re
             ...chatOptions,
             hostConfig: { ...zhipuCfg, model: zhipuCfg.model || getZhipuModel() },
           });
-        } else if (
-          IDS.includes(currentProvider) &&
-          typeof prov.projectChat === 'function' &&
-          typeof prov.getApiKey === 'function' &&
-          !prov.getApiKey()
-        ) {
+        } else if (IDS.includes(currentProvider) && typeof prov.projectChat === 'function') {
           const storedCfg = getSecretStoreHostConfig(currentProvider, { storedOnly: true });
           return storedCfg
             ? await prov.projectChat(messages, { ...chatOptions, hostConfig: storedCfg })

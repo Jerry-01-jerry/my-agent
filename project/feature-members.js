@@ -36,9 +36,10 @@ function parseReviewReceipt(raw, acceptance, tasks) {
 }
 
 function createFeatureMembers({ getRoster, getProvider, getExecutor, config, invoke, run, reviewer, redact, mcp = null,
-  pricingTable, writerCandidates = [], onWriterNotice = () => {}, onProgress = () => {},
+  pricingTable, writerCandidates = [], onWriterNotice = () => {}, onProgress = () => {}, onProgressSettled = () => {},
   onExternalFailure = () => {}, isExternalUnavailable = () => false, onWriterTakeover = () => {},
-  onReviewStart = () => {}, onReviewFinished = () => {}, taskTimeoutMs }) {
+  onReviewStart = () => {}, onReviewFinished = () => {}, onReviewSettled = () => {},
+  onReviewAuthFailure = () => {}, taskTimeoutMs }) {
   // 默认放行用户启用的 MCP（api-writer 自己读配置并只加载 enabled 的服务器）。
   // 宿主可显式传 mcp:{ enableMcp, configPath, servers } 覆盖。
   const mcpOptions = mcp && typeof mcp === 'object' ? {
@@ -133,14 +134,20 @@ function createFeatureMembers({ getRoster, getProvider, getExecutor, config, inv
         ...(Number.isInteger(task.maxToolCalls) ? { maxToolCalls: task.maxToolCalls } : {}),
         resumeState: checkpoint?.resume, resumeFromDisk: false, fallbackModels,
         onEvent(ev) {
-          if (ev.type === 'tool_start') {
+          if (ev.type === 'tool_start' || ev.type === 'tool_end') {
             const name = ev.path ? redact(ev.path) : '';
-            const verb = {
-              list_files: '正在查看文件列表', read_file: '正在读', grep_files: '正在找文件',
-              write_file: '正在写', edit_file: '正在改', hashline_edit: '正在改',
-              run_command: '正在运行命令', create_pptx: '正在制作演示文稿', create_report: '正在制作报告',
+            const verbs = {
+              list_files: ['正在查看文件列表', '已查看文件列表'], read_file: ['正在读', '已读'],
+              grep_files: ['正在找文件', '已查找文件'], write_file: ['正在写', '已写入'],
+              edit_file: ['正在改', '已修改'], hashline_edit: ['正在改', '已修改'],
+              run_command: ['正在运行命令', '命令已结束'], create_pptx: ['正在制作演示文稿', '已制作演示文稿'],
+              create_report: ['正在制作报告', '已制作报告'],
             }[ev.name];
-            if (verb) onProgress(ev.providerId || task.providerId, name ? verb + ' ' + name : verb + '…');
+            if (verbs && ev.type === 'tool_start') onProgress(ev.providerId || task.providerId, name ? verbs[0] + ' ' + name : verbs[0] + '…');
+            if (verbs && ev.type === 'tool_end') {
+              if (ev.ok) onProgress(ev.providerId || task.providerId, name ? verbs[1] + ' ' + name : verbs[1]);
+              else onProgressSettled();
+            }
           }
           if (ev.type === 'model_switched' && ev.toProviderId !== member.id) onWriterTakeover(ev.toProviderId, task);
           if (ev.type === 'retry' || ev.type === 'model_switched') {
@@ -181,6 +188,7 @@ function createFeatureMembers({ getRoster, getProvider, getExecutor, config, inv
           const progress = ev => {
             if (ev.type === 'changed') onProgress(member.id, '已写入 ' + redact(ev.path));
             if (ev.type === 'tool_start') onProgress(member.id, ev.label);
+            if (ev.type === 'tool_end') onProgressSettled();
           };
           handle.events?.on?.(progress);
           try { return await handle.result; }
@@ -220,16 +228,12 @@ function createFeatureMembers({ getRoster, getProvider, getExecutor, config, inv
   async function review({ feature, tasks, acceptance, diff, test }) {
     const selection = reviewer(tasks);
     if (!selection) throw Error('没有可用于该功能的已授权异厂复核员');
-    const member = pick(selection.providerId, 'reviewer', selection.model);
-    onReviewStart(member.id, feature);
-    onProgress(member.id, '正在检查交付…');
     const writers = new Set(tasks.map(t => t.writerFamily));
     for (const call of run.featureEvidence.calls) {
       if (call.role === 'writer' && call.model && tasks.some(t => t.id === call.taskId)) {
         writers.add(resolveModelVendorPolicy(call.model, call.member).vendor);
       }
     }
-    if (writers.has(resolveModelVendorPolicy(selection.model, member.vendor).vendor)) throw Error('复核员与功能写手同厂');
     const messages = [
       { role: 'system', content: '对照验收条目、实际测试退出码及完整改动，审查整个功能一次。只报 P1（不可用或回归）和 P2（用户实际会遇到的问题）。每项定位到负责的 taskId 与该任务文件 path。返回 JSON {"findings":[{"severity":"P1","taskId":"T1","path":"a.js","detail":"具体现象"}],"checked":["验收项ID"]}。无问题则 findings 为空。' },
       { role: 'user', content: redact(JSON.stringify({ feature, tasks: tasks.map(({ id, instruction, writeScope, acceptanceIds }) => ({ id, instruction, writeScope, acceptanceIds })),
@@ -237,28 +241,63 @@ function createFeatureMembers({ getRoster, getProvider, getExecutor, config, inv
         steps: (test.steps || []).map(s => ({ exitCode: s.exitCode, stdout: s.stdout, stderr: s.stderr })),
         files: diff.files.map(({ path, status, diffText }) => ({ path, status, diffText })) })) },
     ];
-    const send = sendChat(member, { ...selection, feature: feature.name }, 'reviewer');
     const receipts = run.featureEvidence.reviewReceipts ||= [];
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      const res = verified(await send(messages), member.id, 'reviewer', selection.model);
-      if (writers.has(res.family)) throw Error('复核员实际回显与功能写手同厂');
-      const raw = redact(String(res.message?.content || ''));
-      const record = { feature: feature.name, model: res.observedModel, attempt, raw };
-      receipts.push(record);
-      let parsed;
-      try { parsed = parseReviewReceipt(raw, acceptance, tasks); }
-      catch (err) {
-        record.error = err.message;
-        if (attempt === 2) throw Error('功能审查回执重答失败：' + err.message);
-        messages.push({ role: 'assistant', content: raw }, { role: 'user', content: JSON.stringify({
-          validationError: err.message, request: '根据同一批证据，重新提交完整 JSON 回执。' }) });
-        continue;
+    const candidates = [selection, ...(run.desktopReviewers || [])].filter(candidate =>
+      !writers.has(resolveModelVendorPolicy(candidate.model, candidate.providerId).vendor));
+    if (!candidates.length) throw Error('没有可用的异厂评审专家');
+    const first = candidates[0];
+    const firstVendor = resolveModelVendorPolicy(first.model, first.providerId).vendor;
+    const fallback = candidates.find(candidate => candidate.providerId !== first.providerId &&
+      resolveModelVendorPolicy(candidate.model, candidate.providerId).vendor !== firstVendor);
+    let authFailure;
+    for (const candidate of [first, fallback].filter(Boolean)) {
+      const member = pick(candidate.providerId, 'reviewer', candidate.model);
+      const send = sendChat(member, { ...candidate, feature: feature.name }, 'reviewer');
+      const input = messages.slice();
+      onReviewStart(member.id, feature);
+      onProgress(member.id, '正在检查交付…');
+      try {
+        for (let attempt = 1; attempt <= 2; attempt++) {
+          const result = await send(input);
+          if (run.desktopWork && !result?.ok && (['AUTH', 'NO_KEY'].includes(result?.error) ||
+            result?.status === 401 || /Invalid Authentication/i.test(result?.detail || ''))) {
+            authFailure = { member, detail: redact(result.detail || result.error),
+              fallbackId: candidate === first ? fallback?.providerId : undefined };
+            break;
+          }
+          const res = verified(result, member.id, 'reviewer', candidate.model);
+          if (writers.has(res.family)) throw Error('复核员实际回显与功能写手同厂');
+          const raw = redact(String(res.message?.content || ''));
+          const record = { feature: feature.name, model: res.observedModel, attempt, raw };
+          receipts.push(record);
+          let parsed;
+          try { parsed = parseReviewReceipt(raw, acceptance, tasks); }
+          catch (err) {
+            record.error = err.message;
+            if (attempt === 2) throw Error('功能审查回执重答失败：' + err.message);
+            input.push({ role: 'assistant', content: raw }, { role: 'user', content: JSON.stringify({
+              validationError: err.message, request: '根据同一批证据，重新提交完整 JSON 回执。' }) });
+            continue;
+          }
+          onReviewSettled();
+          onReviewFinished(member.id, feature, parsed.findings.length);
+          return { ok: true, reviewerProviderId: member.id, reviewerFamily: res.family, reviewerModel: res.observedModel,
+            calls: attempt, verdict: parsed.findings.length ? 'fail' : 'pass', findings: parsed.findings,
+            unmetAcceptanceIds: [], summary: parsed.findings.map(f => f.detail).join('、') };
+        }
+      } catch (error) {
+        if (!authFailure || run.signal.aborted) throw error;
+        authFailure.detail += '；备用评审：' + redact(error.message);
+        break;
+      } finally {
+        onReviewSettled();
       }
-      onReviewFinished(member.id, feature, parsed.findings.length);
-      return { ok: true, reviewerProviderId: member.id, reviewerFamily: res.family, reviewerModel: res.observedModel,
-        calls: attempt, verdict: parsed.findings.length ? 'fail' : 'pass', findings: parsed.findings,
-        unmetAcceptanceIds: [], summary: parsed.findings.map(f => f.detail).join('、') };
+      onReviewAuthFailure(authFailure.member.id, authFailure.fallbackId);
     }
+    if (run.signal.aborted) throw Error('项目已停止');
+    throw Object.assign(Error(authFailure.detail), { code: 'REVIEW_AUTH',
+      userFacing: (authFailure.member.label || getProvider(authFailure.member.id)?.label || authFailure.member.id) +
+        ' 的 key 无效，去设置里重贴，或换一位评审专家' });
   }
   return { write, review };
 }

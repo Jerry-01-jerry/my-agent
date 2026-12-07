@@ -241,6 +241,9 @@ function sanitizeLeaderLogForDisk(e, secrets) {
   if (e.kind === 'delivery') {
     out.technicalDetail = redactText(String(e.technicalDetail || ''), secrets);
     out.deliverables = (e.deliverables || []).filter(file => typeof file === 'string').map(file => redactText(file, secrets));
+    if (Array.isArray(e.pendingReviewFiles)) {
+      out.pendingReviewFiles = e.pendingReviewFiles.filter(file => typeof file === 'string').map(file => redactText(file, secrets));
+    }
     out.canContinue = Boolean(e.canContinue);
     if (e.continueContext && out.canContinue) {
       const { text, ownerWords, files } = e.continueContext;
@@ -252,6 +255,7 @@ function sanitizeLeaderLogForDisk(e, secrets) {
     }
   }
   if (e.kind === 'work_progress' && Number.isSafeInteger(e.repeatCount)) out.repeatCount = e.repeatCount;
+  if (e.kind === 'work_progress' && e.progressDone === true) out.progressDone = true;
 
   if (typeof e.providerId === 'string') out.providerId = e.providerId;
   if (typeof e.model === 'string') out.model = e.model;

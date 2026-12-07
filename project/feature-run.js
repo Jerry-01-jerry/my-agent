@@ -11,6 +11,7 @@ const { evaluateCandidate } = require('./candidate-gate');
 const { createSnapshot, verifyWorkingTreeMatchesSnapshot } = require('./snapshot');
 const { computeTestConfigFingerprint, diffTestConfigFingerprint } = require('./test-runner');
 const { initialWriterBudget } = require('./writer-resume');
+const { isDocumentPath, retainReviewDocuments, restoreReviewDocument } = require('./document-delivery');
 
 function requireOk(result) {
   if (!result?.ok) throw Error(result?.detail || result?.error || result?.code || '操作失败');
@@ -46,6 +47,12 @@ async function executeFeaturePlan({ run, backupBaseDir, write, review, ask, test
     fs.cpSync(dir, backup, { recursive: true });
     task.writerBudget ??= initialWriterBudget(task, run);
     const binding = bindCopy(run.binding, dir);
+    const restored = task.attempts === 0 && run.reviewSource
+      ? task.writeScope.filter(file => run.reviewSource.files.includes(file) && isDocumentPath(run.documentSpec, file)
+        && restoreReviewDocument(backupBaseDir, run.reviewSource.runId, binding, file))
+      : [];
+    const assignment = restored.length ? { ...task, instruction: task.instruction +
+      '\n已恢复上次待评审文件：' + restored.join('、') + '。先检查已有文件，只改还不满足要求的地方。' } : task;
     const upstream = task.dependsOn.map(id => summaries.get(id)).filter(Boolean);
     active++;
     evidence.peakWriters = Math.max(evidence.peakWriters, active);
@@ -60,7 +67,7 @@ async function executeFeaturePlan({ run, backupBaseDir, write, review, ask, test
         delete task.resume;
         delete task.errorCode;
         onUpdate();
-        result = await write(task, binding, feedback, upstream, checkpoint);
+        result = await write(assignment, binding, feedback, upstream, checkpoint);
         task.activeWriterId = result?.activeProviderId || task.providerId;
         task.activeWriterModel = result?.activeModel || task.model;
         check();
@@ -160,7 +167,17 @@ async function executeFeaturePlan({ run, backupBaseDir, write, review, ask, test
       }
       let checked = await inspect();
       const acceptance = run.acceptance.filter(a => featureTasks.some(t => t.acceptanceIds.includes(a.id)));
-      const verdict = await review({ feature, tasks: featureTasks, acceptance, diff: rd.diff, test: rd.testResult });
+      let verdict;
+      try {
+        verdict = await review({ feature, tasks: featureTasks, acceptance, diff: rd.diff, test: rd.testResult });
+      } catch (error) {
+        if (error.code === 'REVIEW_AUTH' && run.documentSpec && rd.testResult.passed && alive()) {
+          const files = rd.diff.files.filter(file => file.status !== 'deleted' && isDocumentPath(run.documentSpec, file.path))
+            .map(file => file.path);
+          run.pendingReviewFiles = retainReviewDocuments(backupBaseDir, run.runId, bindCopy(run.binding, checked.frozen.stagingDir), files);
+        }
+        throw error;
+      }
       check();
       evidence.reviews.push({ feature: feature.name, treeHash: checked.frozen.treeHash, model: verdict.reviewerModel, findings: verdict.findings });
       rd.reviewResult = verdict;
